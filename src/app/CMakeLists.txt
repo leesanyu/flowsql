@@ -41,6 +41,18 @@ add_custom_target(flowsql_runtime_config
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${FLOWSQL_RUNTIME_CONFIG_SOURCE_DIR}/agent-data-access
         ${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/agent-data-access
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${FLOWSQL_RUNTIME_CONFIG_SOURCE_DIR}/diagnosis-artifacts
+        ${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/diagnosis-artifacts
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        ${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/diagnosis-skills
+    COMMAND ${CMAKE_COMMAND}
+        "-DSOURCE=${FLOWSQL_RUNTIME_CONFIG_SOURCE_DIR}/diagnosis-skills/models.json"
+        "-DDESTINATION=${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/diagnosis-skills/models.json"
+        -P ${FLOWSQL_RUNTIME_CONFIG_INITIALIZER}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${FLOWSQL_RUNTIME_CONFIG_SOURCE_DIR}/diagnosis-skills/models.schema.json
+        ${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/diagnosis-skills/models.schema.json
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${FLOWSQL_NPI_PROTOCOLS_SOURCE}
         ${FLOWSQL_RUNTIME_CONFIG_OUTPUT_DIR}/protocols.yml

@@ -1,6 +1,9 @@
 """Real MCP client + independent adapter process; HTTP authority is an explicit fixture."""
 
 import asyncio
+import base64
+import hashlib
+import io
 import json
 import os
 import socket
@@ -9,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -16,6 +20,7 @@ import httpx
 import pytest
 from flowsql_mcp.config import ConfigurationError, McpConfig
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
 
 from mcp import ClientSession
 
@@ -43,6 +48,15 @@ def upstream():
             Path(__file__).parents[3] / "config/agent-data-access/api.schema.json"
         ).read_text()
     )
+    artifacts = json.loads(
+        (
+            Path(__file__).parents[3] / "config/diagnosis-artifacts/api.schema.json"
+        ).read_text()
+    )
+    for tool in artifacts["tools"]:
+        for schema in ("inputSchema", "outputSchema"):
+            tool[schema]["definitions"] = artifacts["definitions"]
+    contract["tools"].extend(artifacts["tools"])
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -67,7 +81,26 @@ def upstream():
                     },
                 )
             elif self.path == "/data-access/tools":
-                value = {"tools": contract["tools"]}
+                value = {
+                    "tools": [
+                        tool
+                        for tool in contract["tools"]
+                        if getattr(self.server, "apps_available", True)
+                        or tool["name"] != "get_report"
+                    ]
+                }
+            elif self.path == "/artifacts/apps.html":
+                data = getattr(
+                    self.server,
+                    "apps_html",
+                    "<!doctype html><title>FlowSQL report app</title>",
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             elif body["name"] == "list_sources":
                 value = {
                     "sources": [
@@ -90,6 +123,23 @@ def upstream():
                     "total_sources": 1,
                     "offset": 0,
                     "has_more": False,
+                }
+            elif body["name"] == "get_report":
+                value = {
+                    "report_id": body["arguments"]["report_id"],
+                    "revision": 1,
+                    "owner": "alice" if token.endswith(ALICE_FLOW) else "bob",
+                    "saved_at_ms": 1,
+                    "title": "fixture",
+                    "context": {
+                        "revision": "ctx",
+                        "purpose": "fixture",
+                        "observation": "historical",
+                    },
+                    "evidence_ids": [],
+                    "blocks": [],
+                    "findings": [],
+                    "author": {"kind": "program"},
                 }
             elif body["name"] == "cancel_operation":
                 value = {
@@ -219,6 +269,54 @@ def adapter(tmp_path, upstream, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_authenticated_apps_resource_and_deployed_capability(adapter, upstream):
+    url, calls, _, _ = adapter
+    _, _, authority = upstream
+    async with (
+        httpx.AsyncClient(
+            headers={"Authorization": "Bearer " + ALICE_MCP}, trust_env=False
+        ) as client,
+        streamable_http_client(url, http_client=client) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        tools = (await session.list_tools()).tools
+        report = next(tool for tool in tools if tool.name == "get_report")
+        assert report.meta["ui"]["resourceUri"] == "ui://flowsql/report"
+        assert all(
+            tool.meta is None or "ui" not in tool.meta
+            for tool in tools
+            if tool.name != "get_report"
+        )
+        resources = (await session.list_resources()).resources
+        assert [(str(r.uri), r.mimeType) for r in resources] == [
+            ("ui://flowsql/report", "text/html;profile=mcp-app")
+        ]
+        result = await session.read_resource("ui://flowsql/report")
+        assert "FlowSQL report app" in result.contents[0].text
+        assert result.contents[0].meta["ui"]["csp"]["connectDomains"] == []
+        assert (
+            ALICE_FLOW not in result.contents[0].text
+            and ALICE_MCP not in result.contents[0].text
+        )
+        assert any(
+            token == "Bearer " + ALICE_FLOW and path == "/artifacts/apps.html"
+            for token, path, _ in calls
+        )
+        with pytest.raises(McpError, match="RESOURCE_NOT_FOUND"):
+            await session.read_resource("ui://flowsql/other")
+        authority.apps_available = False
+        assert (await session.list_resources()).resources == []
+        assert "get_report" not in {t.name for t in (await session.list_tools()).tools}
+        with pytest.raises(McpError, match="RESOURCE_NOT_FOUND"):
+            await session.read_resource("ui://flowsql/report")
+        authority.apps_available = True
+        authority.apps_html = "x" * (4 * 1024 * 1024 + 1)
+        with pytest.raises(McpError, match="UI_RESOURCE_LIMIT"):
+            await session.read_resource("ui://flowsql/report")
+
+
+@pytest.mark.anyio
 async def test_real_client_discovery_identity_errors_and_cancellation(adapter):
     url, calls, _, _ = adapter
     for token, principal in ((ALICE_MCP, "alice"), (BOB_MCP, "bob")):
@@ -232,14 +330,25 @@ async def test_real_client_discovery_identity_errors_and_cancellation(adapter):
             initialized = await session.initialize()
             assert initialized.protocolVersion == "2025-11-25"
             listed = await session.list_tools()
-            assert {"list_sources", "query", "read_result", "cancel_operation"} <= {
-                t.name for t in listed.tools
-            }
+            assert {
+                "list_sources",
+                "query",
+                "read_result",
+                "cancel_operation",
+                "get_report",
+                "save_evidence",
+            } <= {t.name for t in listed.tools}
             result = await session.call_tool("list_sources", {})
             assert (
                 result.structuredContent["sources"][0]["fixture_principal"] == principal
             )
             assert result.structuredContent["total_sources"] == 1
+            report = await session.call_tool(
+                "get_report", {"report_id": "saved-fixture"}
+            )
+            assert report.structuredContent["report_id"] == "saved-fixture"
+            assert report.structuredContent["revision"] == 1
+            assert report.structuredContent["owner"] == principal
             rejected = await session.call_tool(
                 "query", {"request_id": "denied", "source_ref": {}, "workflow": []}
             )
@@ -381,6 +490,21 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             }
         )
     )
+    artifact_config = tmp_path / "artifacts.json"
+    artifact_config.write_text(
+        json.dumps(
+            {
+                "state_path": str(tmp_path / "artifacts.db"),
+                "contract_file": str(
+                    root / "config/diagnosis-artifacts/api.schema.json"
+                ),
+                "subjects": [
+                    {"principal": name, "permissions": ["read", "write"]}
+                    for name in ("alice", "bob")
+                ],
+            }
+        )
+    )
     plugins = [
         {
             "name": str(output / "libflowsql_config_channel.so"),
@@ -396,6 +520,10 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             "option": f"data_dir={frames};operator_db_path={tmp_path}/catalog.db",
         },
         {"name": str(output / "libflowsql_data_access.so")},
+        {
+            "name": str(output / "libflowsql_diagnosis_artifacts.so"),
+            "option": f"config_file={artifact_config}",
+        },
     ]
     service_option = json.dumps(
         {
@@ -532,6 +660,101 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             )
             assert [cell["value"] for cell in data["rows"][0]] == ["11", "2", "3"]
             assert data["basis"]["source"]["source_ref"] == sales["source_ref"]
+            saved = await session_call(
+                session,
+                "save_evidence",
+                {
+                    "request_id": "persist-business",
+                    "result_ref": operation["result_ref"],
+                },
+            )
+            evidence = await session_call(
+                session, "get_evidence", {"evidence_id": saved["evidence_id"]}
+            )
+            assert evidence["rows"] == data["rows"]
+            assert evidence["content_sha256"] == data["content_sha256"]
+            report = await session_call(
+                session,
+                "save_report",
+                {
+                    "request_id": "persist-report",
+                    "expected_revision": 0,
+                    "report": {
+                        "title": "通用统计结果",
+                        "context": {
+                            "revision": "ctx",
+                            "purpose": "MCP roundtrip",
+                            "observation": "historical",
+                        },
+                        "evidence_ids": [saved["evidence_id"]],
+                        "blocks": [
+                            {
+                                "block_id": "table",
+                                "kind": "table",
+                                "evidence_id": saved["evidence_id"],
+                                "mapping": {},
+                            }
+                        ],
+                        "findings": [],
+                        "author": {"kind": "program"},
+                    },
+                },
+            )
+            persisted_report = await session_call(
+                session, "get_report", {"report_id": report["report_id"]}
+            )
+            assert (
+                persisted_report["owner"] == "alice"
+                and persisted_report["revision"] == 1
+            )
+            export_arguments = {
+                "request_id": "mcp-offline-report",
+                "report_id": report["report_id"],
+                "revision": 1,
+                "format": "markdown",
+            }
+            exported = await session_call(session, "export_report", export_arguments)
+            retry_export = await session_call(
+                session, "export_report", export_arguments
+            )
+            assert retry_export["operation_id"] == exported["operation_id"]
+            deadline = time.monotonic() + 15
+            while (
+                exported["status"] in ("queued", "running")
+                and time.monotonic() < deadline
+            ):
+                await asyncio.sleep(0.02)
+                exported = await session_call(
+                    session,
+                    "get_artifact_operation",
+                    {"request_id": "mcp-offline-report"},
+                )
+            assert exported["status"] == "completed", exported
+            parts, offset = [], 0
+            while True:
+                chunk = await session_call(
+                    session,
+                    "read_artifact_export",
+                    {
+                        "operation_id": exported["operation_id"],
+                        "offset": offset,
+                        "limit": 1024,
+                    },
+                )
+                parts.append(base64.b64decode(chunk["data_base64"], validate=True))
+                assert chunk["next_offset"] == offset + len(parts[-1])
+                offset = chunk["next_offset"]
+                if not chunk["has_more"]:
+                    break
+            package = b"".join(parts)
+            assert len(package) == exported["byte_size"]
+            assert hashlib.sha256(package).hexdigest() == exported["content_sha256"]
+            with zipfile.ZipFile(io.BytesIO(package)) as archive:
+                assert json.loads(archive.read("report.json")) == persisted_report
+                assert (
+                    json.loads(archive.read("evidence/0.json"))["rows"] == data["rows"]
+                )
+                assert "通用统计结果" in archive.read("report.md").decode()
             async with httpx.AsyncClient(trust_env=False) as direct:
                 response = await direct.post(
                     flow_url + "/data-access/call",
@@ -551,6 +774,15 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                     headers={"Authorization": "Bearer " + BOB_FLOW},
                 )
                 assert bob.status_code == 404
+                artifact_denied = await direct.post(
+                    flow_url + "/data-access/call",
+                    json={
+                        "name": "get_evidence",
+                        "arguments": {"evidence_id": saved["evidence_id"]},
+                    },
+                    headers={"Authorization": "Bearer " + BOB_FLOW},
+                )
+                assert artifact_denied.status_code == 404
                 bypass = await direct.post(
                     flow_url + "/scheduler/batch/submit",
                     json={"sql_text": "DELETE FROM sales"},
@@ -606,6 +838,19 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             assert float(frame_data["rows"][0][0]["value"]) == 31
             assert frame_data["basis"]["snapshot_id"]
             assert not frame_data["basis"]["numeric_display"]
+            saved_frame = await session_call(
+                session,
+                "save_evidence",
+                {"request_id": "persist-frame", "result_ref": snapshot["result_ref"]},
+            )
+            frame_evidence = await session_call(
+                session, "get_evidence", {"evidence_id": saved_frame["evidence_id"]}
+            )
+            assert frame_evidence["rows"] == frame_data["rows"]
+            assert (
+                frame_evidence["basis"]["snapshot_id"]
+                == frame_data["basis"]["snapshot_id"]
+            )
         child.terminate()
         child.wait(timeout=5)
         assert flow.poll() is None
@@ -622,6 +867,16 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                 session, "read_result", {"result_ref": operation["result_ref"]}
             )
             assert reread["content_sha256"] == data["content_sha256"]
+            durable = await session_call(
+                session, "get_evidence", {"evidence_id": saved["evidence_id"]}
+            )
+            assert durable["rows"] == data["rows"]
+            assert (
+                await session_call(
+                    session, "get_report", {"report_id": report["report_id"]}
+                )
+                == persisted_report
+            )
             retry = await session_call(session, "query", query)
             assert retry["operation_id"] == operation["operation_id"]
         assert len(fake_calls) == fake_count, (

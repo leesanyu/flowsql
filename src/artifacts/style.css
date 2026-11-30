@@ -1,0 +1,144 @@
+:root {
+  font-family: "Noto Sans CJK SC", system-ui, sans-serif;
+  color: #18334c;
+  background: #f4f7fa;
+  font-size: 14px;
+}
+body {
+  margin: 0;
+}
+header,
+main,
+aside {
+  max-width: 1120px;
+  margin: auto;
+  padding: 24px;
+}
+header {
+  border-bottom: 1px solid #ccd8e2;
+}
+strong {
+  font-size: 22px;
+}
+form,
+.chart-controls,
+.table-controls {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+input,
+select,
+button {
+  font: inherit;
+  border: 1px solid #acbdcd;
+  border-radius: 5px;
+  padding: 7px 10px;
+  background: white;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:hover {
+  border-color: #2e70af;
+  background: #eaf3ff;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+section {
+  background: white;
+  border: 1px solid #dce4eb;
+  border-radius: 8px;
+  margin: 18px 0;
+  padding: 20px;
+  overflow: auto;
+}
+h1 {
+  font-size: 25px;
+}
+h2 {
+  font-size: 18px;
+}
+p {
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.scope-note {
+  color: #50687d;
+}
+.artifact-chart {
+  height: 520px;
+  min-width: 700px;
+  position: relative;
+}
+.brush-overlay {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  z-index: 2;
+}
+.brush-rectangle {
+  position: absolute;
+  background: #3188c544;
+  border: 1px solid #276dad;
+  pointer-events: none;
+}
+.chart-controls {
+  margin: 12px 0;
+}
+details {
+  margin: 18px 0;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+}
+th,
+td {
+  border-bottom: 1px solid #e2e9ee;
+  text-align: left;
+  padding: 8px;
+  white-space: nowrap;
+}
+th {
+  background: #f1f5f8;
+}
+td {
+  font-variant-numeric: tabular-nums;
+}
+.table-controls input {
+  max-width: 200px;
+}
+.table-controls input[aria-label="下界"],
+.table-controls input[aria-label="上界"] {
+  max-width: 130px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+*[role="alert"] {
+  color: #a51a2a;
+}
+.empty-state {
+  color: #687887;
+}
+[hidden] {
+  display: none !important;
+}

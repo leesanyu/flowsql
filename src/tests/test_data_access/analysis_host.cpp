@@ -31,11 +31,11 @@ int main(int argc, char** argv) {
             assert(loader->Unload() == 0);
         }
     } libraries{loader};
-    const char* names[]{
+    std::vector<const char*> names{
         "libflowsql_config_channel.so", "libflowsql_builtin.so",  "libflowsql_catalog.so", "libflowsql_binaddon.so",
         "libflowsql_baseline.so",       "libflowsql_database.so", "libflowsql_npi.so",     "libflowsql_pcapfile.so",
         "libflowsql_flow_labeling.so",  "libflowsql_scheduler.so"};
-    const std::vector<std::string> options{
+    std::vector<std::string> options{
         "db_path=" + root + "/config.db",
         "",
         "data_dir=" + root + "/frames;operator_db_path=" + root + "/catalog.db",
@@ -46,9 +46,29 @@ int main(int argc, char** argv) {
         "db_path=" + root + "/pcap.db",
         "",
         ""};
+    Json option(rapidjson::kObjectType);
+    auto& a = option.GetAllocator();
+    option.AddMember("port", std::stoi(argv[2]), a);
+    Set(option, "policy_file", root + "/policy.json", a);
+    Set(option, "state_path", root + "/access.db", a);
+    Set(option, "contract_file", std::string(FLOWSQL_SOURCE_DIR) + "/../config/agent-data-access/api.schema.json", a);
+    if (std::filesystem::exists(root + "/artifacts.json")) {
+        Value origins(rapidjson::kArrayType);
+        Value origin;
+        origin.SetString(("http://127.0.0.1:" + std::string(argv[2])).c_str(), a);
+        origins.PushBack(origin, a);
+        option.AddMember("browser_origins", origins, a);
+    }
+    names.push_back("libflowsql_data_access.so");
+    options.push_back(Encode(option));
+    if (std::filesystem::exists(root + "/artifacts.json")) {
+        names.push_back("libflowsql_diagnosis_artifacts.so");
+        options.push_back("config_file=" + root + "/artifacts.json");
+    }
     std::vector<const char*> pointers;
     for (const auto& option : options) pointers.push_back(option.c_str());
-    assert(loader->Load(get_absolute_process_path(), names, pointers.data(), 10) == 0 && loader->StartAll() == 0);
+    assert(loader->Load(get_absolute_process_path(), names.data(), pointers.data(), names.size()) == 0 &&
+           loader->StartAll() == 0);
     auto* databases = static_cast<IDatabaseFactory*>(loader->First(IID_DATABASE_FACTORY));
     assert(databases);
     for (const char* name : {"business", "results"}) {
@@ -134,14 +154,6 @@ int main(int argc, char** argv) {
             return 0;
         });
     }
-    Json option(rapidjson::kObjectType);
-    auto& a = option.GetAllocator();
-    option.AddMember("port", std::stoi(argv[2]), a);
-    Set(option, "policy_file", root + "/policy.json", a);
-    Set(option, "state_path", root + "/access.db", a);
-    Set(option, "contract_file", std::string(FLOWSQL_SOURCE_DIR) + "/../config/agent-data-access/api.schema.json", a);
-    access::DataAccessPlugin access;
-    assert(access.Option(Encode(option).c_str()) == 0 && access.Load(loader) == 0 && access.Start() == 0);
     std::cout << "ACCESS_READY" << std::endl;
     std::string line;
     while (std::getline(std::cin, line) && line != "quit") {
@@ -162,5 +174,4 @@ int main(int argc, char** argv) {
             result.AddMember("result", Copy(access::Parse(response), result.GetAllocator()), result.GetAllocator());
         std::cout << "ACCESS_REPLY " << Encode(result) << std::endl;
     }
-    assert(access.Stop() == 0);
 }

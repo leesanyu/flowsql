@@ -66,6 +66,8 @@ Kafka 分发优先从固定摘要的官方 Kafka 4.1.0 镜像提取并核对版�
 
 默认配置是 [environment.json](../config/testing/environment.json)，每套用例的服务、库角色、运行位置与共享资源在 [dependencies.json](../config/testing/dependencies.json)。`--config /absolute/path/environment.json` 或 `FLOWSQL_TEST_CONFIG` 可切换运行时配置，无需重新 CMake/编译。严格拒绝未知、缺失、重复字段。`managed=false` 使用显式外部测试资源，只做预检与声明的业务测试，不建库或调整账号；Kafka 外部模式提供私有 `FLOWSQL_TEST_KAFKA_MANIFEST`，其结构与受管 profiles.json 相同，包含完整连接、凭证引用、Topic 和信任配置。
 
+诊断测试通过本配置的 `models` 路径引用产品 [models.json](../config/diagnosis-skills/models.json)，不接受内联模型对象；模型、推理强度、Base URL、API Key 引用和费用单价只有这一来源。路径相对测试环境文件，秘密文件路径相对模型文件；运行时冻结两份文档，设置步骤见[诊断模型配置](diagnosis-skills.md#配置模型与-api-地址)。更换模型不改变数据库/Kafka受管资源身份；纯配置、包及数值测试无需模型服务，真实宿主测试按选择的模型执行。
+
 默认测试资源归属独立 `flowsql_test` 项目，数据库按 driver/npm/source/target/production 隔离；相同角色的共享表由清单中的资源锁串行保护。Kafka Broker、KDC、HTTPS token/JWKS 同处一个独立网络，证书 SAN 与 principal 匹配实际服务地址。真实矩阵的服务/Topic/ACL/票据使用独立运行身份，完成或取消释放本轮进程和客户端。已存在同名用户容器、网络或卷不能冒充受管资源。
 
 临时数据库验收项目（`flowsql_empty_*`）在本轮成功或异常退出时自动移除其容器、卷和网络，准备部分失败也执行回收；清理错误使测试失败。可复用的主测试项目在普通测试后保留，避免每次重新初始化。显式清理 Docker 测试资源使用：

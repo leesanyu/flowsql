@@ -1,0 +1,9 @@
+# A source-independent historical reader. To produce new query results, add the
+# source plugins and channel configuration from agent-data-access/deploy.example.yaml.
+services:
+  - name: artifacts
+    option: '{"host":"127.0.0.1","port":18805,"policy_file":"/etc/flowsql/data-access-policy.json","contract_file":"config/agent-data-access/api.schema.json","state_path":"/var/lib/flowsql/data-access.db","browser_origins":["http://127.0.0.1:18805"]}'
+    plugins:
+      - name: libflowsql_data_access.so
+      - name: libflowsql_diagnosis_artifacts.so
+        option: 'config_file=/etc/flowsql/artifacts.json'

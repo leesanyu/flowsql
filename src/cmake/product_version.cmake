@@ -19,7 +19,7 @@ add_custom_target(flowsql_version
     VERBATIM)
 
 # Stamp every product shared library without exporting a symbol or changing its ABI.
-file(GENERATE OUTPUT "${FLOWSQL_VERSION_DIR}/build_record.cpp" CONTENT
+file(CONFIGURE OUTPUT "${FLOWSQL_VERSION_DIR}/build_record.cpp" CONTENT
     "#include \"flowsql_build_info.h\"\n[[gnu::used]] static const char record[] = FLOWSQL_PRODUCT_RECORD;\n")
 function(flowsql_stamp_product_libraries directory)
     get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)

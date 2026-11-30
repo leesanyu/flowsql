@@ -10,11 +10,42 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[3]/"tools"))
-from test_environment.config import EnvironmentError
-from test_environment.runner import case, select, preflight, main
+from diagnosis_models import DEFAULT_MODELS
+from test_environment.config import DEFAULT_CONFIG, EnvironmentError
+from test_environment.runner import case, select, preflight, main, frozen_configuration, scrub
 from test_environment.config import Config
 
 class RunnerTests(unittest.TestCase):
+    def test_frozen_model_key_keeps_original_binding_and_is_redacted(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / "environment.json"
+            key = directory / "private-key"
+            key.write_text("private-model-sentinel")
+            key.chmod(0o600)
+            data = json.loads(DEFAULT_CONFIG.read_text())
+            models = json.loads(DEFAULT_MODELS.read_text())
+            models["codex"].update(base_url="https://example.test/v1", api_key_ref="file:private-key")
+            data["models"] = "models.json"
+            (directory / "models.json").write_text(json.dumps(models))
+            path.write_text(json.dumps(data))
+            config = Config(path)
+            model_snapshot = directory / "snapshot" / "models.json"
+            frozen = frozen_configuration(config, model_snapshot)
+            frozen_models = json.loads(model_snapshot.read_text())
+            self.assertEqual(frozen_models["codex"]["api_key_ref"], "file:" + str(key.resolve()))
+            self.assertEqual(config.models.data["codex"]["api_key_ref"], "file:private-key")
+            self.assertNotIn("private-model-sentinel", json.dumps(frozen))
+            snapshot = directory / "snapshot" / "environment.json"
+            snapshot.parent.mkdir(exist_ok=True)
+            snapshot.write_text(json.dumps(frozen))
+            loaded = Config(snapshot)
+            self.assertEqual(loaded.models.secret(), "private-model-sentinel")
+            models["codex"]["model"] = "changed-after-freeze"
+            (directory / "models.json").write_text(json.dumps(models))
+            self.assertEqual(loaded.models.data["codex"]["model"], "gpt-6.1-sol")
+            self.assertEqual(scrub("failure private-model-sentinel", loaded), "failure [REDACTED]")
+
     def test_selection_and_missing_registration(self):
         declaration={"integration":{}}
         with patch("test_environment.runner.dependencies",return_value=declaration):

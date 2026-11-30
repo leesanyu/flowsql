@@ -50,7 +50,17 @@ DataAccessPlugin::~DataAccessPlugin() { Stop(); }
 int DataAccessPlugin::Option(const char* text) {
     try {
         const auto option = Parse(text ? text : "{}");
-        Keys(option, {"host", "port", "policy_file", "contract_file", "state_path"});
+        Keys(option, {"host", "port", "policy_file", "contract_file", "state_path", "browser_origins"});
+        browser_origins_.clear();
+        if (option.HasMember("browser_origins")) {
+            if (!option["browser_origins"].IsArray() || option["browser_origins"].Size() > 16)
+                throw AccessError("CONFIGURATION_ERROR", "browser_origins must be a bounded array");
+            for (const auto& origin : option["browser_origins"].GetArray()) {
+                if (!origin.IsString() || !std::regex_match(Text(origin), std::regex("https?://[A-Za-z0-9.\\[\\]:-]+")))
+                    throw AccessError("CONFIGURATION_ERROR", "browser origin must be an exact http(s) origin");
+                browser_origins_.push_back(Text(origin));
+            }
+        }
         host_ = Get(option, "host", host_);
         port_ = Bound(option, "port", port_, 1, 65535);
         state_path_ = Required(option, "state_path");
@@ -189,14 +199,60 @@ const Subject& DataAccessPlugin::Authenticate(const httplib::Request& request) c
     }
     throw AccessError("UNAUTHENTICATED", "a credential issued for this data-access service is required", 401);
 }
+static void ValidateArguments(const Value& specification, const Value& arguments) {
+    rapidjson::SchemaDocument schema(specification["inputSchema"]);
+    rapidjson::SchemaValidator validator(schema);
+    if (!arguments.Accept(validator))
+        throw AccessError("INVALID_REQUEST", "arguments do not match the published tool schema");
+}
+Json DataAccessPlugin::Invoke(const std::string& principal, const std::string& tool, const Value& arguments) {
+    for (const auto& subject : subjects_)
+        if (subject.principal == principal) {
+            for (const auto& specification : contract_["tools"].GetArray())
+                if (Get(specification, "name") == tool) {
+                    ValidateArguments(specification, arguments);
+                    return Call(subject, tool, arguments);
+                }
+            throw AccessError("UNSUPPORTED_OPERATION", "gateway only invokes data-access tools", 422);
+        }
+    throw AccessError("FORBIDDEN", "unknown service principal", 403);
+}
 void DataAccessPlugin::Route(const httplib::Request& request, httplib::Response& response) {
     try {
+        const bool browser = request.has_header("Origin");
+        if (browser) {
+            const auto origin = request.get_header_value("Origin");
+            if (std::find(browser_origins_.begin(), browser_origins_.end(), origin) == browser_origins_.end())
+                throw AccessError("FORBIDDEN", "browser origin is not allowed", 403);
+            response.set_header("Access-Control-Allow-Origin", origin);
+            response.set_header("Vary", "Origin");
+            if (request.method == "OPTIONS") {
+                const auto method = request.get_header_value("Access-Control-Request-Method");
+                if (method != "POST" && method != "GET")
+                    throw AccessError("FORBIDDEN", "browser method is not allowed", 403);
+                response.set_header("Access-Control-Allow-Methods", "GET, POST");
+                response.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type");
+                response.status = 204;
+                return;
+            }
+        }
         const auto& subject = Authenticate(request);
-        if (request.has_header("Origin")) throw AccessError("FORBIDDEN", "browser origin is not allowed", 403);
+        Json tools(rapidjson::kArrayType);
+        if (!browser)
+            for (const auto& tool : contract_["tools"].GetArray())
+                tools.PushBack(Copy(tool, tools.GetAllocator()), tools.GetAllocator());
+        std::map<std::string, IAccessToolModule*> handlers;
+        for (auto* module : modules_) {
+            auto available = module->Tools(subject.principal);
+            for (const auto& tool : available.GetArray()) {
+                handlers.emplace(Get(tool, "name"), module);
+                tools.PushBack(Copy(tool, tools.GetAllocator()), tools.GetAllocator());
+            }
+        }
         Json output;
         if (request.path == "/data-access/tools") {
             output.SetObject();
-            output.AddMember("tools", Copy(contract_["tools"], output.GetAllocator()), output.GetAllocator());
+            output.AddMember("tools", Copy(tools, output.GetAllocator()), output.GetAllocator());
         } else {
             const auto input = Parse(request.body);
             Keys(input, {"name", "arguments"});
@@ -204,15 +260,15 @@ void DataAccessPlugin::Route(const httplib::Request& request, httplib::Response&
             if (!input.HasMember("arguments") || !input["arguments"].IsObject())
                 throw AccessError("INVALID_REQUEST", "object arguments are required");
             const Value* specification = nullptr;
-            for (const auto& item : contract_["tools"].GetArray())
+            for (const auto& item : tools.GetArray())
                 if (Get(item, "name") == tool) specification = &item;
             if (!specification) throw AccessError("UNSUPPORTED_OPERATION", "unknown tool", 422);
-            rapidjson::SchemaDocument schema((*specification)["inputSchema"]);
-            rapidjson::SchemaValidator validator(schema);
-            if (!input["arguments"].Accept(validator))
-                throw AccessError("INVALID_REQUEST", "arguments do not match the published tool schema");
-            output = Call(subject, tool, input["arguments"]);
+            ValidateArguments(*specification, input["arguments"]);
+            const auto handler = handlers.find(tool);
+            output = handler == handlers.end() ? Call(subject, tool, input["arguments"])
+                                               : handler->second->Invoke(subject.principal, tool, input["arguments"]);
         }
+        response.set_header("Cache-Control", "no-store");
         response.set_content(Encode(output), "application/json");
     } catch (const AccessError& error) {
         Json output(rapidjson::kObjectType);
@@ -229,6 +285,22 @@ void DataAccessPlugin::Route(const httplib::Request& request, httplib::Response&
 int DataAccessPlugin::Start() {
     if (subjects_.empty()) return -1;
     try {
+        modules_.clear();
+        if (querier_)
+            querier_->Traverse(IID_ACCESS_TOOL_MODULE, [this](void* value) {
+                modules_.push_back(static_cast<IAccessToolModule*>(value));
+                return 0;
+            });
+        for (const auto& subject : subjects_) {
+            std::set<std::string> names;
+            for (const auto& tool : contract_["tools"].GetArray()) names.insert(Get(tool, "name"));
+            for (auto* module : modules_) {
+                const auto tools = module->Tools(subject.principal);
+                for (const auto& tool : tools.GetArray())
+                    if (!names.insert(Required(tool, "name")).second || !tool.HasMember("inputSchema"))
+                        throw AccessError("CONFIGURATION_ERROR", "duplicate or invalid module tool");
+            }
+        }
         store_ = std::make_unique<AccessStore>(state_path_);
     } catch (const AccessError& error) {
         std::fprintf(stderr, "DataAccess startup: %s\n", error.what());
@@ -239,8 +311,35 @@ int DataAccessPlugin::Start() {
     server_.set_write_timeout(5);
     server_.Get("/health",
                 [](const auto&, auto& response) { response.set_content(R"({"status":"ok"})", "application/json"); });
+    web_modules_.clear();
+    querier_->Traverse(IID_ACCESS_WEB_MODULE, [&](void* value) {
+        web_modules_.push_back(static_cast<IAccessWebModule*>(value));
+        return 0;
+    });
+    server_.Get("/artifacts", [](const auto&, auto& response) { response.set_redirect("/artifacts/"); });
+    server_.Get("/artifacts/.*", [this](const auto& request, auto& response) {
+        try {
+            std::string mime, body;
+            for (const auto* module : web_modules_)
+                if (module->Asset(request.path, &mime, &body)) {
+                    response.set_header("Cache-Control", "no-store");
+                    response.set_header("X-Content-Type-Options", "nosniff");
+                    response.set_header(
+                        "Content-Security-Policy",
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: "
+                        "data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
+                    response.set_content(body, mime);
+                    return;
+                }
+            response.status = 404;
+        } catch (const AccessError& e) {
+            response.status = e.status;
+            response.set_content("reader unavailable", "text/plain");
+        }
+    });
     server_.Get("/data-access/tools", [this](const auto& req, auto& rsp) { Route(req, rsp); });
     server_.Post("/data-access/call", [this](const auto& req, auto& rsp) { Route(req, rsp); });
+    server_.Options("/data-access/(tools|call)", [this](const auto& req, auto& rsp) { Route(req, rsp); });
     if (!server_.bind_to_port(host_, port_)) return -1;
     listener_ = std::thread([this] { server_.listen_after_bind(); });
     server_.wait_until_ready();
@@ -287,4 +386,5 @@ Json DataAccessPlugin::Call(const Subject& subject, const std::string& tool, con
 BEGIN_PLUGIN_REGIST(flowsql::access::DataAccessPlugin)
 ____INTERFACE(flowsql::IID_PLUGIN, flowsql::IPlugin)
 ____INTERFACE(flowsql::IID_PLUGIN_EXTERNAL_ENTRY, flowsql::IPlugin)
+____INTERFACE(flowsql::IID_ACCESS_GATEWAY, flowsql::IAccessGateway)
 END_PLUGIN_REGIST()

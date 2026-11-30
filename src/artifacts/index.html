@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>FlowSQL 报告阅读</title>
+    <link rel="stylesheet" href="/artifacts/style.css" />
+    <script type="module" src="/artifacts/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>FlowSQL · 保存报告</strong>
+      <p>读取历史证据；筛选、缩放与选择仅作用于保存范围。</p>
+      <form>
+        <label
+          >报告 ID <input name="report" required autocomplete="off" /></label
+        ><label
+          >修订
+          <input
+            name="revision"
+            type="number"
+            min="1"
+            placeholder="最新保存修订" /></label
+        ><label
+          >访问凭证
+          <input
+            name="token"
+            type="password"
+            required
+            autocomplete="off" /></label
+        ><button>读取报告</button
+        ><button type="button" id="logout">清除</button>
+      </form>
+      <p role="status" aria-live="polite">请输入获准主体的访问凭证。</p>
+    </header>
+    <main></main>
+    <aside>
+      <h2>已保存选区</h2>
+      <button id="copy">复制追问</button>
+      <pre id="selection"></pre>
+    </aside>
+  </body>
+</html>

@@ -85,6 +85,8 @@ def initialize_credentials(config):
 def fingerprint(config):
     # Persist only public configuration identity. Secret equality is verified through authentication.
     data=json.loads(json.dumps(config.data))
+    # Model settings do not change database/Kafka fixture resources.
+    del data["models"]
     for item in [*data["databases"].values(),data["kafka"]]:
         if item["password_ref"].startswith("file:"):
             item["password_ref"]="file:"+str(config.secret_path(item["password_ref"]))

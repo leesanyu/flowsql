@@ -111,6 +111,7 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/services/scheduler ${CMAKE_BINARY_DIR}/sche
 # Stage 3: Database 数据库通道服务
 add_subdirectory(${CMAKE_SOURCE_DIR}/services/database ${CMAKE_BINARY_DIR}/database)
 add_subdirectory(${CMAKE_SOURCE_DIR}/services/data_access ${CMAKE_BINARY_DIR}/data_access)
+add_subdirectory(${CMAKE_SOURCE_DIR}/services/diagnosis_artifacts ${CMAKE_BINARY_DIR}/diagnosis_artifacts)
 
 # Stage 12: Stream 流式通道服务
 add_subdirectory(${CMAKE_SOURCE_DIR}/services/stream ${CMAKE_BINARY_DIR}/stream)
@@ -131,6 +132,17 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/services/router ${CMAKE_BINARY_DIR}/router)
 
 # 通用入口（flowsql 可执行文件）
 add_subdirectory(${CMAKE_SOURCE_DIR}/app ${CMAKE_BINARY_DIR}/app)
+
+add_custom_target(diagnosis_skills_package
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../tools/diagnosis_skills.py package
+        --output ${CMAKE_BINARY_DIR}/output/flowsql-dns-diagnosis.tar.gz
+    COMMENT "Build reproducible DNS diagnosis skill package"
+    VERBATIM)
+add_custom_target(diagnosis_host_package
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/../tools/diagnosis_skills.py host-package
+        --output ${CMAKE_BINARY_DIR}/output/flowsql-diagnosis-host.tar.gz
+    COMMENT "Build external diagnosis host tools, configuration and skills"
+    VERBATIM)
 
 if(BUILD_TESTING)
     if(FLOWSQL_FLOW_LABELING_AVAILABLE)
@@ -153,6 +165,8 @@ if(BUILD_TESTING)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_sql_workflow ${CMAKE_BINARY_DIR}/test_sql_workflow)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_database ${CMAKE_BINARY_DIR}/test_database)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_data_access ${CMAKE_BINARY_DIR}/test_data_access)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_diagnosis_skills ${CMAKE_BINARY_DIR}/test_diagnosis_skills)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_diagnosis_artifacts ${CMAKE_BINARY_DIR}/test_diagnosis_artifacts)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_stream ${CMAKE_BINARY_DIR}/test_stream)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_builtin ${CMAKE_BINARY_DIR}/test_builtin)
     add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_task ${CMAKE_BINARY_DIR}/test_task)

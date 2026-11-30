@@ -16,6 +16,7 @@ import urllib.parse
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
+from diagnosis_models import ModelError
 from test_environment.config import BACKENDS, Config, EnvironmentError, STATE, dependencies
 from test_environment.cleanup import cleanup_project, project_activity
 from test_environment.fixture import (deployment, fingerprint, kafka_matrix, lock, prepare_databases,
@@ -57,12 +58,29 @@ def select(names, mode, pattern=None):
 
 def scrub(text, config=None):
     if config:
-        for reference in [db["password_ref"] for db in config.data["databases"].values()] + [config.data["kafka"]["password_ref"]]:
+        references = [db["password_ref"] for db in config.data["databases"].values()] + [config.data["kafka"]["password_ref"]]
+        for reference in references:
             try:
                 text = text.replace(config.secret(reference), "[REDACTED]")
             except EnvironmentError:
                 pass
+        try:
+            model_secret = config.models.secret()
+            if model_secret is not None:
+                text = text.replace(model_secret, "[REDACTED]")
+        except ModelError:
+            pass
     return text
+
+
+def frozen_configuration(config, models_path):
+    data = json.loads(json.dumps(config.data))
+    for db in [*data["databases"].values(), data["kafka"]]:
+        if db["password_ref"].startswith("file:"):
+            db["password_ref"] = "file:" + str(config.secret_path(db["password_ref"]))
+    private_write(models_path, json.dumps(config.models.frozen_data()))
+    data["models"] = str(Path(models_path).resolve())
+    return data
 
 
 def kafka_probe(config, location, profile, manifest):
@@ -245,7 +263,7 @@ def artifacts():
 
 
 def sources():
-    listing=subprocess.run(["git","ls-files","--cached","--others","--exclude-standard","src","tools","config/testing"],
+    listing=subprocess.run(["git","ls-files","--cached","--others","--exclude-standard","src","tools","config/testing","config/diagnosis-skills"],
                            cwd=REPO,capture_output=True,text=True,check=True)
     return {name:hashlib.sha256((REPO/name).read_bytes()).hexdigest() for name in sorted(set(listing.stdout.splitlines()))
             if (REPO/name).is_file()}
@@ -273,16 +291,11 @@ def run(mode, config_path, location, pattern, jobs):
             activity.enter_context(project_activity(config.data["project"]))
             # Freeze the public runtime config for this run. References remain private external bindings.
             frozen=STATE / "runs" / run_id / "environment.json"
-            data=json.loads(json.dumps(config.data))
-            for db in data["databases"].values():
-                if db["password_ref"].startswith("file:"):
-                    db["password_ref"]="file:"+str(config.secret_path(db["password_ref"]))
-            if data["kafka"]["password_ref"].startswith("file:"):
-                data["kafka"]["password_ref"]="file:"+str(config.secret_path(data["kafka"]["password_ref"]))
+            data=frozen_configuration(config, frozen.with_name("models.json"))
             # Managed identity refers to the canonical config, so preserve its paths instead of changing identity.
             private_write(frozen,json.dumps(data))
             environment["FLOWSQL_TEST_CONFIG"]=str(frozen)
-            summary["configuration"]={"schema_version":1,"project":config.data["project"]}
+            summary["configuration"]={"schema_version":1,"project":config.data["project"], "models_sha256": hashlib.sha256(json.dumps(config.models.frozen_data(), sort_keys=True).encode()).hexdigest()}
             preflight(config,[d for d in selected if "kafka" not in d["services"]],location,prepare=True,write=True)
         expression="^("+"|".join(re.escape(name) for name in names)+")$"
         result=subprocess.run(["ctest","--test-dir",str(REPO/"build"),"-R",expression,"--output-on-failure",
@@ -292,7 +305,7 @@ def run(mode, config_path, location, pattern, jobs):
         print(scrub(result.stdout+result.stderr,config),end="",flush=True)
         actual={}
         for path in (STATE/"runs"/run_id).glob("*.json"):
-            if path.name=="environment.json":continue
+            if path.name in ("environment.json", "models.json"):continue
             item=json.loads(path.read_text());actual[item["name"]]=item
         for name in names:
             item=actual.get(name)

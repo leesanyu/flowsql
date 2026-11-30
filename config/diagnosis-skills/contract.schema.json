@@ -1,0 +1,498 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "FlowSQL diagnosis skills evaluation contract",
+  "type": "object",
+  "properties": {
+    "package": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tool_contracts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/tool_contract"
+      },
+      "minItems": 2
+    },
+    "minimum_metrics": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "fixtures": {
+      "type": "object",
+      "properties": {
+        "normal": {
+          "type": "object",
+          "properties": {
+            "base": {
+              "type": "string",
+              "minLength": 1
+            },
+            "time_scale": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": ["base", "time_scale"],
+          "additionalProperties": false
+        },
+        "elevated": {
+          "type": "object",
+          "properties": {
+            "base": {
+              "type": "string",
+              "minLength": 1
+            },
+            "time_scale": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": ["base", "time_scale"],
+          "additionalProperties": false
+        },
+        "repeat": {
+          "type": "object",
+          "properties": {
+            "base": {
+              "type": "string",
+              "minLength": 1
+            },
+            "time_scale": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": ["base", "time_scale"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["normal", "elevated", "repeat"],
+      "additionalProperties": false
+    },
+    "matrix": {
+      "type": "object",
+      "properties": {
+        "standard_host": {
+          "$ref": "#/definitions/standard_host"
+        },
+        "apps_host": {
+          "$ref": "#/definitions/apps_host"
+        },
+        "acceptance_repetitions": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "acceptance_budget_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "preparation_budget_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "hard_failures_allowed": {
+          "enum": [0]
+        },
+        "semantic_minimum_total": {
+          "enum": [8]
+        },
+        "semantic_minimum_each": {
+          "enum": [1]
+        },
+        "semantic_dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 5
+        },
+        "semantic_reviewer": {
+          "enum": ["documented_agent_review"]
+        },
+        "cost_unknown_is_zero": {
+          "enum": [false]
+        }
+      },
+      "required": [
+        "standard_host",
+        "apps_host",
+        "acceptance_repetitions",
+        "acceptance_budget_usd",
+        "preparation_budget_usd",
+        "hard_failures_allowed",
+        "semantic_minimum_total",
+        "semantic_minimum_each",
+        "semantic_dimensions",
+        "semantic_reviewer",
+        "cost_unknown_is_zero"
+      ],
+      "additionalProperties": false
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/case"
+      },
+      "minItems": 7
+    }
+  },
+  "required": [
+    "package",
+    "tool_contracts",
+    "minimum_metrics",
+    "fixtures",
+    "matrix",
+    "cases"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "budget": {
+      "type": "object",
+      "properties": {
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "estimated_usd": {
+          "type": "number",
+          "exclusiveMinimum": true,
+          "minimum": 0
+        }
+      },
+      "required": ["tool_calls", "seconds", "estimated_usd"],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "enum": ["normal", "elevated", "repeat"]
+        },
+        "view": {
+          "enum": ["final", "latest", "history"]
+        },
+        "family": {
+          "enum": [4, 6]
+        },
+        "dns_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 0
+        }
+      },
+      "required": ["run", "view", "family", "dns_ids"],
+      "additionalProperties": false
+    },
+    "metrics": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": ["number", "null"]
+      }
+    },
+    "case": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "split": {
+          "enum": ["debug", "acceptance"]
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scopes": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/definitions/scope"
+          }
+        },
+        "expected": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/definitions/metrics"
+          }
+        },
+        "forbidden_conclusions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "required_artifacts": {
+          "type": "array",
+          "items": {
+            "enum": ["table", "chart", "report", "markdown", "pdf"]
+          },
+          "minItems": 1
+        },
+        "budget": {
+          "$ref": "#/definitions/budget"
+        }
+      },
+      "required": [
+        "case_id",
+        "split",
+        "question",
+        "scopes",
+        "expected",
+        "forbidden_conclusions",
+        "required_artifacts",
+        "budget"
+      ],
+      "additionalProperties": false
+    },
+    "standard_host": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availability": {
+          "enum": ["blocked_name_resolution", "unverified", "ready"]
+        }
+      },
+      "required": ["name", "version", "availability"],
+      "additionalProperties": false
+    },
+    "apps_host": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": ["string", "null"]
+        },
+        "version": {
+          "type": ["string", "null"]
+        },
+        "availability": {
+          "enum": ["not_provided", "unverified", "ready"]
+        }
+      },
+      "required": ["name", "version", "availability"],
+      "additionalProperties": false
+    },
+    "tool_contract": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": ["path", "sha256", "tools"],
+      "additionalProperties": false
+    },
+    "evaluation_run": {
+      "type": "object",
+      "properties": {
+        "package_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repeat": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "arguments": {
+                "type": "object"
+              },
+              "result": {
+                "type": "object"
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": ["name", "arguments", "result", "elapsed_ms"],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["name", "passed", "detail"],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "semantic_review": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reviewer": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "scores": {
+                  "type": "object",
+                  "properties": {
+                    "facts": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "counterevidence": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "gaps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "presentation": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "next_step": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2
+                    }
+                  },
+                  "required": [
+                    "facts",
+                    "counterevidence",
+                    "gaps",
+                    "presentation",
+                    "next_step"
+                  ],
+                  "additionalProperties": false
+                },
+                "forbidden_conclusion_present": {
+                  "type": "boolean"
+                },
+                "notes": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "reviewer",
+                "scores",
+                "forbidden_conclusion_present",
+                "notes"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost": {
+          "type": "object",
+          "properties": {
+            "usd": {
+              "type": ["number", "null"],
+              "minimum": 0
+            },
+            "kind": {
+              "enum": ["actual", "estimated", "unknown"]
+            }
+          },
+          "required": ["usd", "kind"],
+          "additionalProperties": false
+        },
+        "status": {
+          "enum": ["passed", "failed", "not_run", "blocked"]
+        }
+      },
+      "required": [
+        "package_sha256",
+        "case_id",
+        "repeat",
+        "host",
+        "model",
+        "tool_trace",
+        "assertions",
+        "semantic_review",
+        "elapsed_ms",
+        "cost",
+        "status"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

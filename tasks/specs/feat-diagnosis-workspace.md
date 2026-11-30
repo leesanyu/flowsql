@@ -1,7 +1,7 @@
 # Feature：交互诊断工作台与探索联动（diagnosis-workspace）
 
 状态：`[ ]` 规划草案，未实施；优先级 P1；创建日期：2026-11-25；更新日期：2026-11-26。
-所属 [诊断 Epic](epic-llm-skill-diagnosis.md)：F5；依赖 [F1](../archive/feat-agent-data-access.md)、[F2](feat-diagnosis-artifacts.md)、[F4](feat-diagnosis-agent.md) 及现有探索页面。
+所属 [诊断 Epic](epic-llm-skill-diagnosis.md)：F5；依赖 [F1](../archive/feat-agent-data-access.md)、[F2](../archive/feat-diagnosis-artifacts.md)、[F4](feat-diagnosis-agent.md) 及现有探索页面。
 
 ## 业务意图与 Non-Goals
 

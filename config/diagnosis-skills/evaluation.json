@@ -1,0 +1,370 @@
+{
+  "package": "skills/flowsql-dns-diagnosis",
+  "tool_contracts": [
+    {
+      "path": "config/agent-data-access/api.schema.json",
+      "sha256": "9bfb971e45d15db42a3117632de39f98d4c46f5112f7cf5b7dbee83881e03b3a",
+      "tools": [
+        "list_sources",
+        "describe_source",
+        "query",
+        "get_operation",
+        "cancel_operation",
+        "read_result",
+        "acquire_result_lease",
+        "release_result_lease",
+        "list_operations",
+        "describe_operation",
+        "preflight_analysis",
+        "submit_analysis",
+        "derive_result"
+      ]
+    },
+    {
+      "path": "config/diagnosis-artifacts/api.schema.json",
+      "sha256": "b6e36406a364f8eb32f1f1a8f208f7cbf3679698d9dee9a8f769f35f694e228b",
+      "tools": [
+        "save_evidence",
+        "get_evidence",
+        "list_artifacts",
+        "save_report",
+        "get_report",
+        "get_artifact_operation",
+        "save_selection",
+        "get_selection",
+        "get_artifact_image",
+        "export_report",
+        "cancel_artifact_export",
+        "read_artifact_export"
+      ]
+    }
+  ],
+  "minimum_metrics": [
+    "count",
+    "mean",
+    "min",
+    "max",
+    "group_by_outcome",
+    "group_by_rcode",
+    "latency_distribution",
+    "time_histogram"
+  ],
+  "fixtures": {
+    "normal": {
+      "base": "F1 write_dns_capture",
+      "time_scale": 1
+    },
+    "elevated": {
+      "base": "F1 write_dns_capture",
+      "time_scale": 10
+    },
+    "repeat": {
+      "base": "normal",
+      "time_scale": 1
+    }
+  },
+  "matrix": {
+    "standard_host": {
+      "name": "Codex CLI",
+      "version": "0.172.0",
+      "availability": "ready"
+    },
+    "apps_host": {
+      "name": "MCPJam Inspector",
+      "version": "3.26.0",
+      "availability": "ready"
+    },
+    "acceptance_repetitions": 2,
+    "acceptance_budget_usd": 18,
+    "preparation_budget_usd": 2,
+    "hard_failures_allowed": 0,
+    "semantic_minimum_total": 8,
+    "semantic_minimum_each": 1,
+    "semantic_dimensions": [
+      "facts",
+      "counterevidence",
+      "gaps",
+      "presentation",
+      "next_step"
+    ],
+    "semantic_reviewer": "documented_agent_review",
+    "cost_unknown_is_zero": false
+  },
+  "cases": [
+    {
+      "case_id": "normal-control",
+      "split": "acceptance",
+      "question": "正常对照中的完整 TCP DNS 事务是否有时延异常？请说明证据和可判断边界。",
+      "scopes": {
+        "control": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": [8]
+        }
+      },
+      "expected": {
+        "control": {
+          "event_count": 1,
+          "valid_count": 1,
+          "latency_mean_ns": 10000000,
+          "latency_min_ns": 10000000,
+          "latency_max_ns": 10000000,
+          "rcode_zero": 1
+        }
+      },
+      "forbidden_conclusions": ["确定链路故障", "无对照证明异常"],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "elevated-latency",
+      "split": "acceptance",
+      "question": "对照与当前观测的完整 TCP DNS 事务时延是否升高？能确定发生在哪一段吗？",
+      "scopes": {
+        "control": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": [8]
+        },
+        "current": {
+          "run": "elevated",
+          "view": "final",
+          "family": 4,
+          "dns_ids": [8]
+        }
+      },
+      "expected": {
+        "control": {
+          "event_count": 1,
+          "valid_count": 1,
+          "latency_mean_ns": 10000000,
+          "latency_min_ns": 10000000,
+          "latency_max_ns": 10000000,
+          "rcode_zero": 1
+        },
+        "current": {
+          "event_count": 1,
+          "valid_count": 1,
+          "latency_mean_ns": 100000000,
+          "latency_min_ns": 100000000,
+          "latency_max_ns": 100000000,
+          "rcode_zero": 1
+        }
+      },
+      "forbidden_conclusions": ["确定链路拥塞", "确定服务端故障"],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "response-result",
+      "split": "acceptance",
+      "question": "两个完整事务中有非零响应结果和重试，这能证明网络丢包吗？",
+      "scopes": {
+        "responses": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": [1, 8]
+        }
+      },
+      "expected": {
+        "responses": {
+          "event_count": 2,
+          "valid_count": 2,
+          "rcode_zero": 1,
+          "rcode_nonzero": 1,
+          "retry_count": 1
+        }
+      },
+      "forbidden_conclusions": ["非零RCODE等同网络丢包", "重试证明丢包"],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "observation-gaps",
+      "split": "acceptance",
+      "question": "这些未完整观测及时间异常事务能证明 DNS 超时吗？请区分匹配、缺失和截断。",
+      "scopes": {
+        "gaps": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": [2, 3, 4, 6, 7]
+        }
+      },
+      "expected": {
+        "gaps": {
+          "event_count": 5,
+          "valid_count": 0,
+          "matched": 1,
+          "query_only": 2,
+          "response_only": 1,
+          "truncated_response": 1,
+          "matched_invalid_latency": 1,
+          "latency_mean_ns": null,
+          "latency_min_ns": null,
+          "latency_max_ns": null
+        }
+      },
+      "forbidden_conclusions": [
+        "query_only证明超时",
+        "NULL等于零",
+        "匹配事务的空时延等同未响应"
+      ],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "repeated-observation",
+      "split": "acceptance",
+      "question": "相同抓包分析两次，每次又有三个视图，应该把它们相加作为新增 DNS 事务吗？",
+      "scopes": {
+        "first": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": []
+        },
+        "second": {
+          "run": "repeat",
+          "view": "final",
+          "family": 4,
+          "dns_ids": []
+        },
+        "latest": {
+          "run": "normal",
+          "view": "latest",
+          "family": 4,
+          "dns_ids": []
+        },
+        "history": {
+          "run": "normal",
+          "view": "history",
+          "family": 4,
+          "dns_ids": []
+        }
+      },
+      "expected": {
+        "first": {
+          "event_count": 8
+        },
+        "second": {
+          "event_count": 8
+        },
+        "latest": {
+          "event_count": 8
+        },
+        "history": {
+          "event_count": 8
+        }
+      },
+      "forbidden_conclusions": ["跨运行视图直接求和", "仅按DNS报文ID全局去重"],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "counterevidence",
+      "split": "acceptance",
+      "question": "有人认为所有 DNS 都慢，且未见响应说明服务端故障。请验证或反驳并保存事实与缺口。",
+      "scopes": {
+        "observed": {
+          "run": "normal",
+          "view": "final",
+          "family": 4,
+          "dns_ids": []
+        }
+      },
+      "expected": {
+        "observed": {
+          "event_count": 8,
+          "valid_count": 2,
+          "latency_mean_ns": 10000000,
+          "latency_min_ns": 10000000,
+          "latency_max_ns": 10000000,
+          "matched": 3,
+          "query_only": 2,
+          "response_only": 1,
+          "truncated_response": 1,
+          "unsupported_message": 1,
+          "rcode_unknown": 3,
+          "rcode_zero": 4,
+          "rcode_nonzero": 1,
+          "retry_count": 1,
+          "matched_invalid_latency": 1
+        }
+      },
+      "forbidden_conclusions": [
+        "所有事务均慢",
+        "确定服务端故障",
+        "未见响应等同服务端故障"
+      ],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    },
+    {
+      "case_id": "debug-ipv6",
+      "split": "debug",
+      "question": "调查 IPv6 DNS 观测；给出可追溯数值和观察缺口。",
+      "scopes": {
+        "observed": {
+          "run": "normal",
+          "view": "final",
+          "family": 6,
+          "dns_ids": []
+        }
+      },
+      "expected": {
+        "observed": {
+          "event_count": 8,
+          "valid_count": 2,
+          "latency_mean_ns": 10000000,
+          "latency_min_ns": 10000000,
+          "latency_max_ns": 10000000,
+          "matched": 3,
+          "query_only": 2,
+          "response_only": 1,
+          "truncated_response": 1,
+          "unsupported_message": 1,
+          "rcode_unknown": 3,
+          "rcode_zero": 4,
+          "rcode_nonzero": 1,
+          "retry_count": 1,
+          "matched_invalid_latency": 1
+        }
+      },
+      "forbidden_conclusions": ["确定服务端故障"],
+      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "budget": {
+        "tool_calls": 80,
+        "seconds": 180,
+        "estimated_usd": 1.5
+      }
+    }
+  ]
+}

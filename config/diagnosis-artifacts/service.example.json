@@ -1,0 +1,16 @@
+{
+  "state_path": "/var/lib/flowsql/artifacts.db",
+  "contract_file": "config/diagnosis-artifacts/api.schema.json",
+  "subjects": [
+    {
+      "principal": "analyst",
+      "permissions": [
+        "read",
+        "write"
+      ],
+      "max_bytes": 268435456,
+      "max_objects": 10000
+    }
+  ],
+  "chromium_executable": "/usr/bin/chromium"
+}

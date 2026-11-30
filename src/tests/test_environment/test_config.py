@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from diagnosis_models import DEFAULT_MODELS
 from test_environment.config import Config, DEFAULT_CONFIG, EnvironmentError, dependencies
 
 BINARY = sys.argv.pop() if len(sys.argv) > 1 and not sys.argv[-1].startswith("-") else None
@@ -22,6 +23,8 @@ class ConfigurationTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.path = self.root / "environment.json"
         self.data = json.loads(DEFAULT_CONFIG.read_text())
+        self.models = json.loads(DEFAULT_MODELS.read_text())
+        self.data["models"] = "models.json"
         for db in self.data["databases"].values():
             db["password_ref"] = "file:secret"
         self.data["kafka"]["password_ref"] = "file:secret"
@@ -31,6 +34,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def save(self):
         self.path.write_text(json.dumps(self.data))
+        (self.root / "models.json").write_text(json.dumps(self.models))
 
     def test_runtime_location_and_role(self):
         config = Config(self.path)
@@ -45,12 +49,19 @@ class ConfigurationTests(unittest.TestCase):
                        lambda d: d.update(schema_version=True),
                        lambda d: d["databases"]["mysql"]["endpoints"]["native"].update(port="3306")]:
             self.data = json.loads(DEFAULT_CONFIG.read_text())
+            self.data["models"] = "models.json"
             mutate(self.data)
             self.save()
             with self.assertRaises(EnvironmentError):
                 Config(self.path)
         self.path.write_text('{"schema_version":1,"schema_version":1}')
         with self.assertRaisesRegex(EnvironmentError, "duplicate JSON field"):
+            Config(self.path)
+
+    def test_inline_model_object_is_rejected(self):
+        self.data["models"] = self.models
+        self.save()
+        with self.assertRaisesRegex(EnvironmentError, "models must reference"):
             Config(self.path)
 
     def test_missing_and_private_credentials_do_not_leak(self):
@@ -71,6 +82,49 @@ class ConfigurationTests(unittest.TestCase):
         self.save()
         with self.assertRaises(EnvironmentError):
             Config(self.path)
+
+    def test_model_selection_is_runtime_configuration(self):
+        self.models = {
+            "codex": {
+                "model": "test-model", "profile": "test-provider", "reasoning_effort": "medium",
+                "base_url": "https://example.test/v1", "api_key_ref": "env:FLOWSQL_TEST_MODEL_KEY",
+                "pricing": {"model": "test-model", "input_usd": 2, "cached_input_usd": 0.5,
+                            "output_usd": 8, "basis": "test tariff"},
+            },
+            "apps": {"model_id": "test-model", "model_label": "Test Model", "provider": "custom"},
+        }
+        self.save()
+        self.assertEqual(Config(self.path).models.data, self.models)
+        self.models["codex"].update(profile=None, pricing=None)
+        self.save()
+        self.assertIsNone(Config(self.path).models.data["codex"]["pricing"])
+
+    def test_invalid_model_or_price_configuration_fails_before_calls(self):
+        original = json.loads(DEFAULT_MODELS.read_text())
+        for mutate in [
+            lambda d: d.pop("codex"),
+            lambda d: d["codex"].update(model=""),
+            lambda d: d["codex"].update(api_key="secret-sentinel"),
+            lambda d: d["codex"].update(profile="../another"),
+            lambda d: d["codex"].update(reasoning_effort=""),
+            lambda d: d["codex"].update(base_url="https://user:secret-sentinel@example.test/v1"),
+            lambda d: d["codex"].update(base_url="https://example.test/v1?key=secret-sentinel"),
+            lambda d: d["codex"].update(base_url="file:///tmp/model"),
+            lambda d: d["codex"].update(api_key_ref="plain-secret-sentinel"),
+            lambda d: d["codex"].update(base_url=None, api_key_ref="env:FLOWSQL_TEST_MODEL_KEY"),
+            lambda d: d["codex"]["pricing"].update(model="different-model"),
+            lambda d: d["codex"]["pricing"].update(input_usd=-1),
+            lambda d: d["codex"]["pricing"].update(input_usd=True),
+            lambda d: d["codex"]["pricing"].update(output_usd=float("inf")),
+            lambda d: d["apps"].update(model_id=""),
+            lambda d: d["apps"].update(provider=None),
+        ]:
+            self.models = copy.deepcopy(original)
+            mutate(self.models)
+            self.save()
+            with self.assertRaises(EnvironmentError) as error:
+                Config(self.path)
+            self.assertNotIn("secret-sentinel", str(error.exception))
 
     @unittest.skipUnless(BINARY, "C++ helper is exercised by its CMake target")
     def test_cpp_helper_uses_same_runtime_config_and_private_reference(self):

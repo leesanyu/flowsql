@@ -3,6 +3,7 @@
 #pragma once
 
 #include <common/iplugin.h>
+#include <framework/interfaces/iaccess_tools.h>
 #include <framework/interfaces/idatabase_exploration.h>
 #include <framework/interfaces/idatabase_factory.h>
 #include <framework/interfaces/idataframe_snapshot.h>
@@ -22,12 +23,6 @@ using Json = dataset::Json;
 using Value = dataset::Value;
 using Alloc = dataset::Alloc;
 
-struct AccessError : std::runtime_error {
-    std::string code;
-    int status;
-    AccessError(std::string code, std::string message, int status = 400)
-        : std::runtime_error(std::move(message)), code(std::move(code)), status(status) {}
-};
 __attribute__((visibility("default"))) Json Parse(const std::string& text);
 std::string Required(const Value& value, const char* key);
 uint64_t Bound(const Value& value, const char* key, uint64_t fallback, uint64_t low, uint64_t high);
@@ -54,7 +49,7 @@ struct Running {
     std::thread thread;
 };
 
-class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin {
+class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin, public IAccessGateway {
  public:
     DataAccessPlugin();
     ~DataAccessPlugin() override;
@@ -63,6 +58,7 @@ class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin {
     int Start() override;
     int Stop() override;
     int Unload() override;
+    Json Invoke(const std::string& principal, const std::string& tool, const Value& arguments) override;
 
  private:
     const Subject& Authenticate(const httplib::Request&) const;
@@ -83,6 +79,7 @@ class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin {
     Source AnalysisInput(const Subject&, const Value&);
     Json Compute(const Subject&, const Source&, const Value&, const std::shared_ptr<Running>&);
     void Run(const Subject&, Source, std::string, const std::shared_ptr<Running>&);
+    Json DeriveResult(const Subject&, const Value&);
     Json Cancel(const Subject&, const std::string&);
     bool Permitted(const Source&, const std::string& operation) const;
     void Route(const httplib::Request&, httplib::Response&);
@@ -92,6 +89,9 @@ class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin {
     int port_ = 18805;
     Json contract_, policy_;
     std::vector<Subject> subjects_;
+    std::vector<std::string> browser_origins_;
+    std::vector<IAccessToolModule*> modules_;
+    std::vector<IAccessWebModule*> web_modules_;
     httplib::Server server_;
     std::thread listener_;
     std::unique_ptr<AccessStore> store_;

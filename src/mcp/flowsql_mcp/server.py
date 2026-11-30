@@ -19,11 +19,12 @@ from mcp.server.auth.middleware.bearer_auth import (
 )
 from mcp.server.auth.provider import AccessToken
 from mcp.server.lowlevel import Server
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import McpError
-from mcp.types import CallToolRequest, ErrorData, ServerResult, Tool
-from pydantic import AnyHttpUrl
+from mcp.types import CallToolRequest, ErrorData, Resource, ServerResult, Tool
+from pydantic import AnyHttpUrl, AnyUrl
 from starlette.applications import Starlette
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import JSONResponse
@@ -32,6 +33,9 @@ from starlette.routing import Route
 from .backend import BackendError, FlowSqlBackend
 from .config import McpConfig
 from .protocol import tool_result
+
+REPORT_UI = "ui://flowsql/report"
+UI_MIME = "text/html;profile=mcp-app"
 
 
 class DeploymentTokens:
@@ -57,7 +61,7 @@ def create_app(config: McpConfig) -> Starlette:
     server = Server("flowsql-data-access")
     client = httpx.AsyncClient(
         base_url=config.upstream_url,
-        timeout=httpx.Timeout(35, connect=3),
+        timeout=httpx.Timeout(65, connect=3),
         limits=httpx.Limits(max_connections=20),
         follow_redirects=False,
         trust_env=False,
@@ -70,8 +74,7 @@ def create_app(config: McpConfig) -> Starlette:
         assert identity is not None
         return bindings[identity.client_id].upstream_token
 
-    @server.list_tools()
-    async def tools() -> list[Tool]:
+    async def published_tools() -> list[Tool]:
         # The HTTP service is the authority for both schemas and deployed modules.
         try:
             response = await backend.request(credential())
@@ -80,6 +83,43 @@ def create_app(config: McpConfig) -> Starlette:
                 ErrorData(code=-32000, message=error.code, data=error.payload())
             ) from error
         return [Tool.model_validate(item) for item in response["tools"]]
+
+    @server.list_tools()
+    async def tools() -> list[Tool]:
+        available = await published_tools()
+        for tool in available:
+            if tool.name == "get_report":
+                tool.meta = {**(tool.meta or {}), "ui": {"resourceUri": REPORT_UI}}
+        return available
+
+    async def report_available() -> bool:
+        return any(tool.name == "get_report" for tool in await published_tools())
+
+    @server.list_resources()
+    async def resources() -> list[Resource]:
+        if not await report_available():
+            return []
+        return [
+            Resource(uri=AnyUrl(REPORT_UI), name="FlowSQL report", mimeType=UI_MIME)
+        ]
+
+    @server.read_resource()
+    async def resource(uri: AnyUrl) -> list[ReadResourceContents]:
+        if str(uri) != REPORT_UI or not await report_available():
+            raise McpError(ErrorData(code=-32002, message="RESOURCE_NOT_FOUND"))
+        try:
+            html = await backend.report_ui(credential())
+        except BackendError as error:
+            raise McpError(
+                ErrorData(code=-32000, message=error.code, data=error.payload())
+            ) from error
+        return [
+            ReadResourceContents(
+                html,
+                UI_MIME,
+                {"ui": {"csp": {"connectDomains": [], "resourceDomains": []}}},
+            )
+        ]
 
     async def call(request: CallToolRequest) -> ServerResult:
         try:

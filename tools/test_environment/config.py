@@ -6,6 +6,8 @@ import os
 import re
 from pathlib import Path
 
+from diagnosis_models import ModelConfiguration, ModelError
+
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO / "config/testing/environment.json"
 STATE = Path(os.environ.get("FLOWSQL_TEST_STATE", f"/tmp/flowsql-test-{os.getuid()}"))
@@ -51,7 +53,7 @@ class Config:
         except (OSError, ValueError):
             raise EnvironmentError("config_invalid", "parse") from None
         d = self.data
-        fields(d, ("schema_version", "project", "managed", "budgets", "images", "databases", "kafka"), "root")
+        fields(d, ("schema_version", "project", "managed", "budgets", "images", "databases", "kafka", "models"), "root")
         if type(d["schema_version"]) is not int or d["schema_version"] != 1 or type(d["managed"]) is not bool:
             raise EnvironmentError("config_invalid", "schema", detail="version or managed")
         identifier(d["project"], "project")
@@ -96,6 +98,12 @@ class Config:
             identifier(kafka[key], "kafka." + key)
         if kafka["topic"] == kafka["second_topic"]:
             raise EnvironmentError("config_invalid", "schema", "kafka", "Topic identities must differ")
+        if not isinstance(d["models"], str) or not d["models"].strip():
+            raise EnvironmentError("config_invalid", "schema", detail="models must reference a model configuration file")
+        try:
+            self.models = ModelConfiguration(self.path.parent / d["models"])
+        except ModelError as error:
+            raise EnvironmentError(error.category, "model", detail=error.detail) from None
 
     @staticmethod
     def validate_reference(reference):

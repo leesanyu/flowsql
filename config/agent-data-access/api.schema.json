@@ -665,7 +665,8 @@
               "kind": {
                 "enum": [
                   "query",
-                  "analysis"
+                  "analysis",
+                  "calculation"
                 ]
               },
               "status": {
@@ -758,7 +759,8 @@
               "kind": {
                 "enum": [
                   "query",
-                  "analysis"
+                  "analysis",
+                  "calculation"
                 ]
               },
               "status": {
@@ -850,7 +852,8 @@
               "kind": {
                 "enum": [
                   "query",
-                  "analysis"
+                  "analysis",
+                  "calculation"
                 ]
               },
               "status": {
@@ -956,8 +959,26 @@
                     "name",
                     "field_id",
                     "native_type",
-                    "nullable"
-                  ]
+                    "nullable",
+                    "logical_type"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "field_id": {
+                      "type": "string"
+                    },
+                    "native_type": {
+                      "type": "string"
+                    },
+                    "logical_type": {
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               },
               "rows": {
@@ -1662,7 +1683,8 @@
               "kind": {
                 "enum": [
                   "query",
-                  "analysis"
+                  "analysis",
+                  "calculation"
                 ]
               },
               "status": {
@@ -1711,6 +1733,181 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
+      }
+    },
+    {
+      "name": "derive_result",
+      "description": "Compute ratio, explicit-bin histogram or type-7 box statistics from one owned complete result. No source requery. IEEE754 float64 arithmetic; original typed values remain unchanged.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "result_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "calculation": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "ratio",
+                  "histogram",
+                  "box"
+                ]
+              },
+              "field_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "group_by": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "uniqueItems": true,
+                "maxItems": 8
+              },
+              "denominator_field_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "boundaries": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 257
+              }
+            },
+            "required": [
+              "kind",
+              "field_id"
+            ],
+            "additionalProperties": false,
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "ratio"
+                    ]
+                  }
+                },
+                "required": [
+                  "denominator_field_id"
+                ]
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "histogram"
+                    ]
+                  }
+                },
+                "required": [
+                  "boundaries"
+                ]
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "box"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "result_ref",
+          "calculation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "request_id",
+              "arguments_sha256",
+              "kind",
+              "status"
+            ],
+            "properties": {
+              "operation_id": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "arguments_sha256": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "query",
+                  "analysis",
+                  "calculation"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "cancelling",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted",
+                  "reconcile_required"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "error": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       }
     }
   ]

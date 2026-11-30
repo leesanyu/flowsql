@@ -1,0 +1,21 @@
+{
+  "codex": {
+    "model": "gpt-6.1-sol",
+    "profile": null,
+    "reasoning_effort": "low",
+    "base_url": "https://api.kbsfdxc.com/backend-api/codex",
+    "api_key_ref": "env:FLOWSQL_MODEL_API_KEY",
+    "pricing": {
+      "model": "gpt-6.1-sol",
+      "input_usd": 4,
+      "cached_input_usd": 0.2,
+      "output_usd": 20,
+      "basis": "2026-11-30 F3 estimate tariff; operator must verify provider prices; actual bill unknown"
+    }
+  },
+  "apps": {
+    "model_id": "gpt-6.1-sol",
+    "model_label": "GPT-6.1 Sol",
+    "provider": "openai"
+  }
+}

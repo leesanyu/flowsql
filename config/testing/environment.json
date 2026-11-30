@@ -78,6 +78,7 @@
       }
     }
   },
+  "models": "../diagnosis-skills/models.json",
   "kafka": {
     "version": "4.1.0",
     "distribution_url": "https://archive.apache.org/dist/kafka/4.1.0/kafka_2.13-4.1.0.tgz",

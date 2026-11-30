@@ -909,6 +909,124 @@
       "role": "source",
       "location": "native",
       "resources": []
+    },
+    "test_artifact_store": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_artifact_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_result_statistics": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_artifact_renderer": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_artifact_browser": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_artifact_exports": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_artifact_export_renderer": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_artifact_worker": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_artifact_access": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_artifact_export_browser": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_skills": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_dns_fixture": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_standard_host": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_host_boundaries": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_apps_host": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_evaluation": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_evaluation_unit": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
     }
   }
 }

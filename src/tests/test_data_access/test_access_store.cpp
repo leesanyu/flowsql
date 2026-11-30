@@ -14,7 +14,7 @@ void Error(const std::string& code, F action) {
     bool rejected = false;
     try {
         action();
-    } catch (const AccessError& e) {
+    } catch (const flowsql::AccessError& e) {
         rejected = e.code == code;
     }
     assert(rejected);

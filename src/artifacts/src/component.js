@@ -1,0 +1,579 @@
+import * as echarts from "echarts";
+import { buildModel, formatCell, compareCells, fieldFormat } from "./model.js";
+export {
+  buildModel,
+  formatCell,
+  compareCells,
+  fieldFormat,
+  selectionPrompt,
+  selectionModelContext,
+} from "./model.js";
+const element = (tag, text, attrs = {}) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+};
+export function createArtifactClient({ endpoint = "", token, transport }) {
+  const call =
+    transport ||
+    (async (name, args) => {
+      const response = await fetch(endpoint + "/data-access/call", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({ name, arguments: args }),
+        credentials: "omit",
+        cache: "no-store",
+        signal: AbortSignal.timeout(65000),
+      });
+      const body = await response.json();
+      if (!response.ok || body.error) {
+        const error = Error(body.error?.message || "读取失败");
+        error.code = body.error?.code;
+        throw error;
+      }
+      return body;
+    });
+  const evidence = async (id) => {
+    let offset = 0,
+      limit = 1000,
+      output;
+    while (true) {
+      let page;
+      try {
+        page = await call("get_evidence", { evidence_id: id, offset, limit });
+      } catch (error) {
+        if (error.code !== "RESULT_PAGE_LIMIT" || limit === 1) throw error;
+        limit = Math.max(1, Math.floor(limit / 2));
+        continue;
+      }
+      if (!output) output = { ...page, rows: [] };
+      output.rows.push(...page.rows);
+      offset += page.rows.length;
+      if (!page.has_more) break;
+    }
+    return output;
+  };
+  const downloadExport = async (operation, { onProgress = () => {} } = {}) => {
+    const chunks = [];
+    let offset = 0;
+    while (true) {
+      const page = await call("read_artifact_export", {
+        operation_id: operation.operation_id,
+        offset,
+        limit: 65536,
+      });
+      const raw = atob(page.data_base64),
+        bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+      if (
+        page.next_offset !== offset + bytes.length ||
+        (page.has_more && !bytes.length)
+      )
+        throw Error("导出下载的分块不完整");
+      chunks.push(bytes);
+      offset = page.next_offset;
+      onProgress(offset, operation.byte_size);
+      if (!page.has_more) break;
+    }
+    const blob = new Blob(chunks, { type: operation.mime_type });
+    const digest = [
+      ...new Uint8Array(
+        await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()),
+      ),
+    ]
+      .map((value) => value.toString(16).padStart(2, "0"))
+      .join("");
+    if (
+      blob.size !== operation.byte_size ||
+      digest !== operation.content_sha256
+    )
+      throw Error("导出下载的大小或 SHA256 不一致");
+    return { blob, file_name: operation.file_name };
+  };
+  return { call, evidence, downloadExport };
+}
+function dataTable(host, block, evidence, select) {
+  const ids = block.fields?.length
+    ? block.fields
+    : evidence.fields.map((f) => f.field_id);
+  const columns = ids.map((id) =>
+      evidence.fields.findIndex((f) => f.field_id === id),
+    ),
+    pageSize = 50;
+  let page = 0,
+    sortColumn = null,
+    direction = 1;
+  const controls = element("div", undefined, { class: "table-controls" }),
+    filter = element("input", undefined, {
+      "aria-label": "在保存数据内筛选",
+      placeholder: "在保存数据内筛选",
+    });
+  const field = element("select", undefined, { "aria-label": "筛选字段" }),
+    low = element("input", undefined, {
+      "aria-label": "下界",
+      placeholder: "下界（含）",
+    }),
+    high = element("input", undefined, {
+      "aria-label": "上界",
+      placeholder: "上界（含）",
+    });
+  field.append(element("option", "全部字段", { value: "" }));
+  for (const c of columns)
+    field.append(
+      element(
+        "option",
+        evidence.fields[c].name || evidence.fields[c].field_id,
+        { value: String(c) },
+      ),
+    );
+  const previous = element("button", "上一页"),
+    next = element("button", "下一页"),
+    status = element("span"),
+    table = element("table");
+  controls.append(filter, field, low, high, previous, next, status);
+  host.append(controls, table);
+  const render = () => {
+    if ((low.value || high.value) && field.value === "") {
+      status.textContent = "应用范围前请选择筛选字段";
+      return;
+    }
+    let rows = evidence.rows
+      .map((row, rowIndex) => ({ row, rowIndex }))
+      .filter(({ row }) => {
+        const candidates = field.value === "" ? columns : [Number(field.value)];
+        return candidates.some((c) => {
+          const cell = row[c],
+            text = formatCell(
+              cell,
+              fieldFormat(block, evidence.fields[c].field_id),
+            );
+          if (
+            filter.value &&
+            !text.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase())
+          )
+            return false;
+          if (low.value || high.value) {
+            if (cell === null) return false;
+            const typed = (value) => ({ type: cell.type, value });
+            if (low.value && compareCells(cell, typed(low.value)) < 0)
+              return false;
+            if (high.value && compareCells(cell, typed(high.value)) > 0)
+              return false;
+          }
+          return true;
+        });
+      });
+    if (sortColumn !== null)
+      rows.sort(
+        (a, b) =>
+          direction * compareCells(a.row[sortColumn], b.row[sortColumn]) ||
+          a.rowIndex - b.rowIndex,
+      );
+    page = Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
+    table.replaceChildren();
+    const head = element("thead"),
+      header = element("tr");
+    header.append(element("th", "选择"));
+    for (const c of columns) {
+      const th = element("th"),
+        f = evidence.fields[c],
+        button = element("button", f.name || f.field_id);
+      button.onclick = () => {
+        direction = sortColumn === c ? -direction : 1;
+        sortColumn = c;
+        render();
+      };
+      th.append(button);
+      header.append(th);
+    }
+    head.append(header);
+    table.append(head);
+    const body = element("tbody");
+    for (const item of rows.slice(page * pageSize, (page + 1) * pageSize)) {
+      const tr = element("tr"),
+        td = element("td"),
+        choose = element("button", "选择此行", {
+          "data-row-index": item.rowIndex,
+        });
+      choose.onclick = () => select([item.rowIndex]);
+      td.append(choose);
+      tr.append(td);
+      for (const c of columns)
+        tr.append(
+          element(
+            "td",
+            formatCell(
+              item.row[c],
+              fieldFormat(block, evidence.fields[c].field_id),
+            ),
+          ),
+        );
+      body.append(tr);
+    }
+    table.append(body);
+    status.textContent =
+      `${rows.length} / ${evidence.rows.length} 行；第 ${page + 1} 页` +
+      (filter.value || low.value || high.value ? "（仅展示筛选）" : "");
+    previous.disabled = page === 0;
+    next.disabled = (page + 1) * pageSize >= rows.length;
+  };
+  previous.onclick = () => {
+    --page;
+    render();
+  };
+  next.onclick = () => {
+    ++page;
+    render();
+  };
+  for (const input of [filter, low, high, field])
+    input.oninput = () => {
+      page = 0;
+      try {
+        render();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    };
+  render();
+}
+export function renderBlock(
+  host,
+  block,
+  evidence,
+  { onSelection = () => {} } = {},
+) {
+  const title = element("h2", block.title || block.kind);
+  host.append(title);
+  if (block.kind === "text") {
+    host.append(element("p", block.text));
+    return { dispose() {} };
+  }
+  const pick = (rows) =>
+    onSelection({
+      block_id: block.block_id,
+      evidence_id: block.evidence_id,
+      rows: [...new Set(rows)].sort((a, b) => a - b),
+    });
+  if (block.kind === "table") {
+    dataTable(host, block, evidence, pick);
+    return { dispose() {} };
+  }
+  const model = buildModel(block, evidence),
+    canvas = element("div", undefined, {
+      class: "artifact-chart",
+      "data-kind": block.kind,
+    });
+  host.append(element("p", model.note, { class: "scope-note" }), canvas);
+  if (!evidence.rows.length)
+    host.append(
+      element("p", "保存结果为空，无可绘制数据", { class: "empty-state" }),
+    );
+  const chart = echarts.init(canvas, null, { renderer: "svg" });
+  chart.setOption(model.option);
+  const controller = {
+    chart,
+    model,
+    dispose() {
+      observer.disconnect();
+      chart.dispose();
+    },
+  };
+  host.artifactView = controller;
+  chart.on("click", (event) => {
+    if (event.data?.rowIndex !== undefined) pick([event.data.rowIndex]);
+  });
+  chart.on("legendselectchanged", (event) => {
+    const data = chart
+      .getOption()
+      .series.filter((s) => event.selected[s.name] !== false)
+      .flatMap((s) => s.data || []);
+    const rows = data.map((v) => v.rowIndex).filter((v) => v !== undefined);
+    if (rows.length) pick(rows);
+  });
+  const tools = element("div", undefined, { class: "chart-controls" }),
+    clear = element("button", "重置缩放"),
+    brush = element("button", "框选范围", { "aria-pressed": "false" });
+  clear.onclick = () =>
+    chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+  tools.append(clear);
+  if (["line", "scatter", "stack", "heatmap"].includes(block.kind))
+    tools.append(brush);
+  const brushOverlay = element("div", undefined, {
+      class: "brush-overlay",
+      hidden: "",
+    }),
+    rectangle = element("div", undefined, { class: "brush-rectangle" });
+  brushOverlay.append(rectangle);
+  canvas.append(brushOverlay);
+  let start;
+  brush.onclick = () => {
+    const active = brushOverlay.hidden;
+    brushOverlay.hidden = !active;
+    brush.setAttribute("aria-pressed", String(active));
+  };
+  brushOverlay.onpointerdown = (event) => {
+    const bounds = canvas.getBoundingClientRect();
+    start = [event.clientX - bounds.left, event.clientY - bounds.top];
+    brushOverlay.setPointerCapture(event.pointerId);
+    rectangle.style.cssText = `left:${start[0]}px;top:${start[1]}px;width:0;height:0`;
+  };
+  brushOverlay.onpointermove = (event) => {
+    if (!start) return;
+    const bounds = canvas.getBoundingClientRect(),
+      end = [event.clientX - bounds.left, event.clientY - bounds.top];
+    rectangle.style.cssText = `left:${Math.min(start[0], end[0])}px;top:${Math.min(start[1], end[1])}px;width:${Math.abs(end[0] - start[0])}px;height:${Math.abs(end[1] - start[1])}px`;
+  };
+  brushOverlay.onpointerup = (event) => {
+    if (!start) return;
+    const bounds = canvas.getBoundingClientRect(),
+      end = [event.clientX - bounds.left, event.clientY - bounds.top],
+      rows = [];
+    for (const p of model.projections) {
+      if (p.value.some((v) => v === null)) continue;
+      const [x, y] = chart.convertToPixel(
+        { seriesIndex: p.seriesIndex },
+        p.value,
+      );
+      if (
+        x >= Math.min(start[0], end[0]) &&
+        x <= Math.max(start[0], end[0]) &&
+        (block.kind === "line" ||
+          block.kind === "stack" ||
+          (y >= Math.min(start[1], end[1]) && y <= Math.max(start[1], end[1])))
+      )
+        rows.push(p.rowIndex);
+    }
+    start = null;
+    brushOverlay.hidden = true;
+    brush.setAttribute("aria-pressed", "false");
+    if (rows.length) pick(rows);
+  };
+  const observer = new ResizeObserver(() => chart.resize());
+  observer.observe(canvas);
+  host.append(tools);
+  const data = element("details"),
+    summary = element("summary", "对应完整数据（分页）");
+  data.append(summary);
+  dataTable(data, block, evidence, pick);
+  host.append(data);
+  return controller;
+}
+export async function renderReport(
+  host,
+  report,
+  client,
+  { onSelection = () => {} } = {},
+) {
+  host.replaceChildren();
+  host.append(
+    element("h1", report.title),
+    element(
+      "p",
+      `历史报告 · 修订 ${report.revision} · ${report.context.purpose}`,
+    ),
+  );
+  let disposed = false,
+    operation;
+  const exports = element("div", undefined, { class: "artifact-exports" }),
+    exportStatus = element("p", "", {
+      "data-export-status": "",
+      "aria-live": "polite",
+    }),
+    cancel = element("button", "取消导出", { "data-export-cancel": "" });
+  cancel.disabled = true;
+  const exportButtons = ["markdown", "pdf"].map((format) => {
+    const button = element(
+      "button",
+      format === "pdf" ? "导出 PDF" : "导出 Markdown 包",
+      { "data-export-format": format },
+    );
+    button.onclick = async () => {
+      const request = crypto.randomUUID();
+      operation = null;
+      exportButtons.forEach((b) => (b.disabled = true));
+      exportStatus.dataset.requestId = request;
+      exportStatus.textContent = `提交导出 · 报告修订 ${report.revision} · 请求 ${request}`;
+      try {
+        operation = await client.call("export_report", {
+          request_id: request,
+          report_id: report.report_id,
+          revision: report.revision,
+          format,
+        });
+        while (
+          ["queued", "running", "cancelling"].includes(operation.status) &&
+          !disposed
+        ) {
+          const label = {
+            queued: "排队中",
+            running: "生成中",
+            cancelling: "正在取消",
+          }[operation.status];
+          exportStatus.textContent = `${label} · 修订 ${report.revision} · 请求 ${request}`;
+          cancel.disabled = operation.status === "cancelling";
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          if (disposed) return;
+          operation = await client.call("get_artifact_operation", {
+            request_id: request,
+          });
+        }
+        cancel.disabled = true;
+        if (disposed) return;
+        if (operation.status === "cancelled") {
+          exportStatus.textContent = "导出已取消";
+          return;
+        }
+        if (operation.status !== "completed")
+          throw Error(operation.error_code || operation.status);
+        const downloaded = await client.downloadExport(operation, {
+          onProgress: (bytes, total) => {
+            exportStatus.textContent = `下载中 ${bytes}/${total} 字节 · 修订 ${report.revision}`;
+          },
+        });
+        if (disposed) return;
+        const url = URL.createObjectURL(downloaded.blob);
+        const link = element("a", "", {
+          href: url,
+          download: downloaded.file_name,
+        });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        exportStatus.textContent = `已开始下载 ${downloaded.file_name} · 修订 ${report.revision} · 服务端文件有效至 ${new Date(operation.expires_at_ms).toLocaleString()}`;
+      } catch (error) {
+        exportStatus.textContent = `导出失败：${error.message} · 请求 ${request}`;
+      } finally {
+        cancel.disabled = true;
+        exportButtons.forEach((b) => (b.disabled = false));
+      }
+    };
+    return button;
+  });
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try {
+      await client.call("cancel_artifact_export", {
+        operation_id: operation.operation_id,
+      });
+    } catch (error) {
+      exportStatus.textContent = "取消失败：" + error.message;
+    }
+  };
+  exports.append(...exportButtons, cancel, exportStatus);
+  host.append(exports);
+  const cache = new Map(),
+    controllers = [];
+  for (const block of report.blocks) {
+    const section = element("section", undefined, {
+      "data-block-id": block.block_id,
+    });
+    host.append(section);
+    try {
+      if (block.kind === "text") {
+        controllers.push(renderBlock(section, block, null));
+        continue;
+      }
+      if (!cache.has(block.evidence_id))
+        cache.set(block.evidence_id, await client.evidence(block.evidence_id));
+      const evidence = cache.get(block.evidence_id);
+      const select = async (selection) => {
+        if (selection.rows.length > 1000) {
+          section.append(
+            element("p", "选区超过 1,000 行，请缩小范围", { role: "alert" }),
+          );
+          return;
+        }
+        try {
+          const saved = await client.call("save_selection", {
+            request_id: crypto.randomUUID(),
+            report_id: report.report_id,
+            report_revision: report.revision,
+            block_id: block.block_id,
+            rows: selection.rows,
+          });
+          const exact = await client.call("get_selection", {
+            selection_id: saved.selection_id,
+          });
+          await onSelection(exact, evidence);
+        } catch (error) {
+          section.append(element("p", error.message, { role: "alert" }));
+        }
+      };
+      controllers.push(
+        renderBlock(section, block, evidence, { onSelection: select }),
+      );
+      section.append(
+        element(
+          "p",
+          `证据 ${block.evidence_id} · ${evidence.total_rows} 行 · SHA256 ${evidence.content_sha256}`,
+        ),
+      );
+      if (block.kind !== "table") {
+        const download = element("button", "下载静态 SVG");
+        download.onclick = async () => {
+          download.disabled = true;
+          try {
+            const image = await client.call("get_artifact_image", {
+              report_id: report.report_id,
+              revision: report.revision,
+              block_id: block.block_id,
+            });
+            const url = URL.createObjectURL(
+              new Blob([image.svg], { type: image.mime_type }),
+            );
+            const link = element("a", "", {
+              href: url,
+              download: block.block_id + ".svg",
+            });
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (error) {
+            section.append(element("p", error.message, { role: "alert" }));
+          } finally {
+            download.disabled = false;
+          }
+        };
+        section.append(download);
+      }
+    } catch (error) {
+      section.append(element("p", error.message, { role: "alert" }));
+    }
+  }
+  const findings = element("section");
+  host.append(findings);
+  findings.append(element("h2", "观察与解释"));
+  for (const finding of report.findings) {
+    findings.append(element("h3", finding.observation));
+    if (finding.explanation) findings.append(element("p", finding.explanation));
+    if (finding.candidate_causes?.length) {
+      findings.append(element("h4", "候选解释"));
+      const causes = element("ul");
+      for (const cause of finding.candidate_causes)
+        causes.append(element("li", cause));
+      findings.append(causes);
+    }
+    for (const [label, value] of [
+      ["反证", finding.counter_evidence],
+      ["缺口", finding.gaps],
+      ["下一步", finding.recommendation],
+    ]) {
+      if (value) findings.append(element("h4", label), element("p", value));
+    }
+    for (const claim of finding.claims) {
+      findings.append(
+        element(
+          "p",
+          `${claim.field_id} = ${formatCell(claim.value)}（证据 ${claim.evidence_id}，行 ${claim.row}）`,
+        ),
+      );
+    }
+  }
+  return {
+    dispose() {
+      disposed = true;
+      controllers.forEach((c) => c.dispose());
+    },
+  };
+}

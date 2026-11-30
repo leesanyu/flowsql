@@ -12,9 +12,22 @@ cmake -B build src
 cmake --build build --target flowsql flowsql_data_access flowsql_config_channel flowsql_builtin flowsql_catalog flowsql_database -j8
 ```
 
-构建会把工具 Schema 和部署样例复制到 `build/output/config/agent-data-access/`。部署目录需包含框架二进制及其 `.so` 依赖。
-在该目录创建权限为 0700 的 `meta/`、`dataframes/`；复制 `policy.example.json` 为 `meta/data-access-policy.json`，只保留实际批准的主体和来源。
-私有策略、数据库连接配置、状态及凭证不提交到 Git。运行时状态使用 POSIX 文件系统；同一状态文件只允许一个进程使用。
+构建会把工具 Schema 和部署样例复制到 `build/output/config/agent-data-access/`。框架二进制与 `.so` 依赖保留在构建或发布目录，
+运行数据使用独立的持久目录。以下以 `$HOME/.local/share/flowsql/data-access` 为本机运行目录：
+
+| 路径（相对运行目录） | 用途 |
+| --- | --- |
+| `config/agent-data-access/` | 工具 Schema、私有部署配置及 MCP 配置 |
+| `config/flowsql.yml` | 已登记的数据通道及稳定 `dataset_instance_id` |
+| `credentials.env` | 两个服务使用的私有环境变量文件，权限 0600 |
+| `meta/` | 私有策略、Config/Catalog 数据库及操作、结果和租约状态 |
+| `dataframes/` | Catalog 的持久数据文件 |
+
+首次初始化时创建权限为 0700 的运行目录及子目录，将 `api.schema.json`、`deploy.example.yaml`、`mcp.example.json`
+复制到 `config/agent-data-access/`；将 `policy.example.json` 复制为 `meta/data-access-policy.json`，只保留实际批准的主体和来源。
+配置路径按运行目录解析。私有策略、数据库连接配置、状态及凭证不提交到 Git，不放在 `/tmp` 或会被构建清理的目录。
+运行时状态使用 POSIX 文件系统；WSL 可放在 Linux 用户目录。同一状态文件只允许一个进程使用。
+后续启动复用原配置、凭证和数据库，不重新复制策略或生成数据集身份；迁移数据库时先停止相关服务并使用一致备份。
 
 数据库通道从 `config/flowsql.yml` 读取；复用管理侧已经建立的当前配置，保留各通道的 `dataset_instance_id`。
 以下是 SQLite 通道结构，路径由部署方选择，身份在首次登记时生成一次并保存：
@@ -49,11 +62,15 @@ channels:
 ```
 
 该主体放在策略根对象 `{"subjects":[...]}` 中。部署方通过私有环境文件或服务管理器提供至少 32 字符的随机凭证；凭证不写入命令行、工具参数或日志。
-启动样例：
+`credentials.env` 保存 `export FLOWSQL_ACCESS_ANALYST_TOKEN=...` 和不同的 `export FLOWSQL_MCP_ANALYST_TOKEN=...`，
+仅首次配置时生成并以 0600 权限保存，两个进程加载同一文件。准备好通道和策略后，在终端一启动受控服务：
 
 ```bash
-cd build/output
-./flowsql --config config/agent-data-access/deploy.example.yaml
+export FLOWSQL_REPO=/absolute/path/to/flowsql
+export FLOWSQL_ACCESS_HOME="$HOME/.local/share/flowsql/data-access"
+cd "$FLOWSQL_ACCESS_HOME"
+source credentials.env
+"$FLOWSQL_REPO/build/output/flowsql" --config config/agent-data-access/deploy.example.yaml
 ```
 
 该样例仅加载 Config、Builtin、Catalog、Database 和受控插件，监听 `127.0.0.1:18805`；未加载 NPM 也可查询业务表及 Catalog 的 DataFrame/CSV。
@@ -111,7 +128,7 @@ cd build/output
 
 ## 操作与结果交接
 
-提交先持久登记，立即返回 `operation_id/request_id/kind/status`。用 `get_operation` 按操作身份或请求身份查询；二者只提供一个。
+查询/分析提交先持久登记，立即返回 `operation_id/request_id/kind/status`。用 `get_operation` 按操作身份或请求身份查询；二者只提供一个。
 同主体、同请求身份、同参数返回原操作；参数不同返回 `REQUEST_CONFLICT`。提交响应丢失时先按 `request_id` 核对。
 MCP 断连、传输取消或 MCP 进程退出不取消业务任务。业务取消使用 `cancel_operation`，等待实际 `cancelled/failed/completed`。
 
@@ -138,9 +155,19 @@ content_sha256 = SHA256(UTF-8(integrity_header + LF + 每个 row_json + LF))
 ```
 
 `integrity_header` 只拼一次，行按 offset 顺序拼接；不要重序列化原文。核对整份摘要成功后再发布永久证据。
-服务不重新执行过期查询来补造数据；永久保存由调用方承担。
+结果字段同时发布 `logical_type` 与 `native_type`；聚合字段未声明原生类型时 `native_type` 为空。
+查询时完整、脱敏的来源说明保留在 `basis.source.description`，随结果内容一起核对摘要，历史保存不抓取当前说明替换。
+服务不重新执行过期查询来补造数据；可安装[证据与报告插件](diagnosis-artifacts.md)完成受控的持久转存。
+持久目录使配置、数据和操作记录在服务重启后保留，结果仍遵循以下 TTL，不等于永久保存查询结果。
 主体默认预算为 1000 行、8 MiB、5 秒、结果 1 小时；部署上限分别为 65536 行、64 MiB、30 秒、24 小时。
 最多 4 个执行中操作、每主体 64 个租约；结果存储每主体 128 MiB，操作登记表最多 10000 条，满额明确拒绝。
+
+`derive_result` 在同主体已有完整有界结果上同步计算，返回 `kind=calculation` 的完成操作和新 `result_ref`，不重新访问源库。
+参数为 `request_id/result_ref/calculation`；支持显式逐行分母的 `ratio`、显式箱界的 `histogram` 和 type-7 分位数/1.5 IQR 须的 `box`。
+直方图和箱线可用 `group_by` 显式分组。算法、参数、输入身份/摘要与样本数保存在 `basis.calculation`，原结果不变；
+计算采用安全范围内的 IEEE754 float64，零分母为 NULL，非数值或超出安全范围明确拒绝。
+继承主体行数/字节/时间预算，新结果有效期为 10 分钟，同请求重试返回原操作。
+图形映射、输出字段及持久保存示例见[诊断证据、图表与报告](diagnosis-artifacts.md#计算与图形映射)。
 
 ## 固定方案有限分析
 
@@ -166,32 +193,46 @@ RCODE 分布为 3→1、0→4、NULL→3；query_at_ns 两箱直方图排除 NUL
 
 ## 独立 MCP 安装与启动
 
-Python 3.10+，只安装独立包及其声明依赖：
+Python 3.10+，将独立包及其声明依赖安装在持久虚拟环境。以下使用系统 pip 向独立环境安装，系统 pip 需支持 `--python`：
 
 ```bash
-python3 -m venv /opt/flowsql-mcp
-/opt/flowsql-mcp/bin/pip install /absolute/path/to/flowsql/src/mcp
+export FLOWSQL_REPO=/absolute/path/to/flowsql
+python3 -m venv --without-pip "$HOME/.local/share/flowsql/mcp-venv"
+python3 -m pip --python "$HOME/.local/share/flowsql/mcp-venv/bin/python" install "$FLOWSQL_REPO/src/mcp"
 ```
 
 也可构建 wheel 后分发安装。MCP 依赖官方 SDK `>=1.30.0,<1.31`、httpx 和 uvicorn；
 使用 Streamable HTTP `2025-11-25`，监听 `/mcp`。它不导入 Worker/NPM，不直连数据库，不挂载 FlowSQL 数据目录，不加载 `.so`。
 
-复制 [MCP 配置样例](../config/agent-data-access/mcp.example.json) 到部署方私有目录：
+首次初始化时将 [MCP 配置样例](../config/agent-data-access/mcp.example.json) 放入上述运行目录的 `config/agent-data-access/`：
 
 - `upstream_url` 指向受控监听器；`public_url` 是客户端访问的完整 `/mcp` 地址。
 - 每个 `principal` 明确绑定 `token_env` 与 `upstream_token_env`。MCP 入站和 FlowSQL 下游凭证必须不同，主体在两端配置一致。
 - `host/port` 控制本地监听；`allowed_origins` 是精确 Origin 白名单，默认不允许浏览器 Origin；Host 依据 public_url 校验。
 - 远程对外地址使用 HTTPS，反向代理保留批准的 Host/Origin。此部署使用管理员签发的静态服务凭证，未提供 OAuth 授权服务器或动态客户端注册。
 
+在终端二启动 MCP，两个终端保持运行，按 `Ctrl+C` 停止对应服务：
+
 ```bash
-cd /tmp
-/opt/flowsql-mcp/bin/flowsql-mcp --config /etc/flowsql/mcp.json
+cd "$HOME/.local/share/flowsql/data-access"
+source credentials.env
+"$HOME/.local/share/flowsql/mcp-venv/bin/flowsql-mcp" --config config/agent-data-access/mcp.example.json
+```
+
+检查受控服务存活及 MCP 上游就绪：
+
+```bash
+curl -fsS http://127.0.0.1:18805/health
+curl -fsS http://127.0.0.1:18804/ready
 ```
 
 `GET /health` 为进程存活，`GET /ready` 会逐个检查已配置主体能否访问上游工具契约，上游错误返回 503。
 客户端连接 `public_url`，携带 MCP 专用 Bearer 凭证。工具由上游动态提供，业务错误放在 MCP `isError/structuredContent.error`，
 与 HTTP 的业务错误码一致；不会把 MCP 入站令牌直接传给不同受众的下游。
-请求和上游响应限 1 MiB，HTTP 等待 35 秒，最多 20 个上游连接；大目录/结果应分页。
+请求和上游响应限 1 MiB，HTTP 等待 65 秒，最多 20 个上游连接；大目录/结果应分页。
+受控入口按 IID 发现已部署的工具模块，并把真实认证主体传给模块；模块独立授权，未安装时不发布其工具。
+固定阅读资源使用单独的 `IAccessWebModule` IID 提供，报告内容仍通过已认证工具读取。
+C++ 入口的 `browser_origins` 默认为空；配置精确来源后，浏览器可用请求头 Bearer 调用获准模块工具，仍不能调用来源查询。
 重启 MCP 可按原请求/操作/结果身份重读，不影响 FlowSQL 任务归属。
 
 ## 验证范围

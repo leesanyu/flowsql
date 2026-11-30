@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from diagnosis_models import DEFAULT_MODELS
 from test_environment.config import Config, DEFAULT_CONFIG, EnvironmentError
 from test_environment.fixture import compose_document, fingerprint, initialize_credentials, private_write, runtime_command
 
@@ -19,6 +20,7 @@ class FixtureTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         data = json.loads(DEFAULT_CONFIG.read_text())
+        data["models"] = str(DEFAULT_MODELS)
         for db in data["databases"].values():
             db["password_ref"] = "env:TEST_ENVIRONMENT_SENTINEL"
         data["kafka"]["password_ref"] = "env:TEST_ENVIRONMENT_SENTINEL"
@@ -66,6 +68,14 @@ class FixtureTests(unittest.TestCase):
         before = fingerprint(self.config)
         with patch.dict(os.environ, TEST_ENVIRONMENT_SENTINEL="rotated-secret"):
             self.assertEqual(fingerprint(self.config), before)
+
+    def test_model_changes_keep_service_identity_but_endpoint_changes_invalidate_it(self):
+        before = fingerprint(self.config)
+        self.config.models.data["codex"].update(model="another-model", base_url="https://example.test/v1")
+        self.config.models.data["codex"]["pricing"]["model"] = "another-model"
+        self.assertEqual(fingerprint(self.config), before)
+        self.config.data["databases"]["mysql"]["endpoints"]["native"]["port"] += 1
+        self.assertNotEqual(fingerprint(self.config), before)
 
     def test_container_client_uses_service_network_and_no_secret_argv(self):
         args = runtime_command(self.config, ["test"], location="docker", env={"FLOWSQL_TEST_CONFIG": str(self.path)})

@@ -8,6 +8,10 @@
 
 - [FlowSQL 产品定位与近期投入方向分析报告（2026-09-29）](2026-09-29-flowsql-product-positioning-analysis.md)：比较托管离线平台与本地实时系统，记录条件化建议和验证方法；定位尚未确定。
 
+### 交互式异常诊断分析
+
+- [大模型与 Skills 交互式异常诊断分析报告（2026-11-25）](2026-11-25-llm-skill-diagnosis-analysis.md)：保留入口、内外 Agent、标准接口、交互表图及 Markdown/PDF 报告的完整调研结论；技术选型待实测。后续责任与依赖见[诊断 Epic](../../tasks/specs/epic-llm-skill-diagnosis.md)，归档不代表实现完成。
+
 ### Stage 设计文档（已被 Scrum 体系替代）
 - **stage1.md** - Sprint 1 设计文档（C++ 框架核心能力）
 - **stage2.md** - Sprint 2 设计文档（Python 桥接 + Web 管理）

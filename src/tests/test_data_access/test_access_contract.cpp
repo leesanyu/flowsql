@@ -12,14 +12,31 @@
 using namespace flowsql;
 using namespace flowsql::dataset;
 
+class ProbeModule : public IAccessToolModule {
+ public:
+    Json Tools(const std::string& principal) const override {
+        Json tools;
+        tools.Parse(principal == "alice" ? R"([{"name":"artifact_probe","description":"identity test",
+          "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}])"
+                                         : "[]");
+        return tools;
+    }
+    Json Invoke(const std::string& principal, const std::string&, const Value&) override {
+        Json output(rapidjson::kObjectType);
+        Set(output, "owner", principal, output.GetAllocator());
+        return output;
+    }
+};
 class TestQuerier : public IQuerier {
  public:
     database::DatabasePlugin database;
+    IAccessToolModule* module = nullptr;
     int Traverse(const Guid& iid, fntraverse visitor) override {
         if (auto* pointer = First(iid)) return visitor(pointer);
         return 0;
     }
     void* First(const Guid& iid) override {
+        if (!std::memcmp(&iid, &IID_ACCESS_TOOL_MODULE, sizeof(Guid))) return module;
         if (!std::memcmp(&iid, &IID_DATABASE_FACTORY, sizeof(Guid))) return static_cast<IDatabaseFactory*>(&database);
         if (!std::memcmp(&iid, &IID_DATABASE_CHANNEL_LEASE_PROVIDER, sizeof(Guid)))
             return static_cast<IDatabaseChannelLeaseProvider*>(&database);
@@ -171,6 +188,42 @@ int main() {
     assert(std::chrono::steady_clock::now() - cancellation_started < std::chrono::seconds(2));
     Set(query, "request_id", "after_cancel", query.GetAllocator());
     assert(Get(wait(Get(call("query", query), "operation_id")), "status") == "completed");
+    plugin.Stop();
+    // Without a module neither native nor browser entry advertises its tools.
+    const auto origins = access::Parse(R"({"origins":["http://localhost:19200"]})");
+    options.AddMember("browser_origins", Copy(origins["origins"], a), a);
+    assert(plugin.Option(Encode(options).c_str()) == 0);
+    assert(plugin.Start() == 0);
+    const httplib::Headers browser{{"Authorization", "Bearer alice-secret-for-contract-test-only-32"},
+                                   {"Origin", "http://localhost:19200"}};
+    auto absent = client.Get("/data-access/tools", browser);
+    assert(absent && absent->status == 200 && access::Parse(absent->body)["tools"].Empty());
+    plugin.Stop();
+    ProbeModule module;
+    querier.module = &module;
+    assert(plugin.Start() == 0);
+    auto installed = client.Get("/data-access/tools", browser);
+    assert(installed && installed->status == 200 && access::Parse(installed->body)["tools"].Size() == 1);
+    auto probe =
+        client.Post("/data-access/call", browser, R"({"name":"artifact_probe","arguments":{}})", "application/json");
+    assert(probe && probe->status == 200 && Get(access::Parse(probe->body), "owner") == "alice");
+    auto forged_owner = client.Post("/data-access/call", browser,
+                                    R"({"name":"artifact_probe","arguments":{"principal":"bob"}})", "application/json");
+    assert(forged_owner && forged_owner->status == 400);
+    auto source_browser =
+        client.Post("/data-access/call", browser, R"({"name":"list_sources","arguments":{}})", "application/json");
+    assert(source_browser && source_browser->status == 422);
+    auto evil = client.Get("/data-access/tools", {{"Authorization", "Bearer alice-secret-for-contract-test-only-32"},
+                                                  {"Origin", "http://evil.invalid"}});
+    assert(evil && evil->status == 403);
+    auto no_credential = client.Get("/data-access/tools", {{"Origin", "http://localhost:19200"}});
+    assert(no_credential && no_credential->status == 401);
+    auto preflight = client.Options("/data-access/call",
+                                    {{"Origin", "http://localhost:19200"}, {"Access-Control-Request-Method", "POST"}});
+    assert(preflight && preflight->status == 204);
+    assert(preflight->get_header_value("Access-Control-Allow-Origin") == "http://localhost:19200");
+    assert(Get(plugin.Invoke("alice", "list_sources", access::Parse("{}"))["sources"][0]["source_ref"], "source_id") !=
+           "");
     plugin.Stop();
     querier.database.Stop();
     // The private test fixture owns only files inside its unique temporary root.

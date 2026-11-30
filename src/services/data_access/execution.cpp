@@ -5,6 +5,7 @@
 
 #include <framework/interfaces/ischeduler_control_service.h>
 #include <services/visualization/dataframe_workflow.h>
+#include <services/visualization/result_statistics.h>
 #include <services/visualization/workflow.h>
 
 #include <algorithm>
@@ -121,15 +122,14 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
     auto locator = Parse(source.locator);
     Json payload, basis(rapidjson::kObjectType);
     auto& ba = basis.GetAllocator();
-    // Result provenance retains exact identities rather than copying the entire
-    // description/editor document twice into every page and its integrity header.
+    // Preserve the query-time description once. A later evidence save must never
+    // substitute current metadata for the meaning observed during this query.
     const auto provenance = [&](const Source& input) {
         auto value = SourceJson(input);
         const auto& detail = value["description"];
         if (detail.HasMember("semantics") && detail["semantics"].HasMember("basis"))
             value.AddMember("metadata_basis", Copy(detail["semantics"]["basis"], value.GetAllocator()),
                             value.GetAllocator());
-        value.RemoveMember("description");
         value.RemoveMember("capabilities");
         return value;
     };
@@ -227,7 +227,9 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
     if (observed.id != source.id ||
         (observed.revision != source.revision && Get(description, "schema_state") != "pending"))
         throw AccessError("SOURCE_CHANGED", "source changed during execution; result was not published", 409);
-    basis.AddMember("observed_source", Copy(provenance(observed), ba), ba);
+    auto observed_basis = provenance(observed);
+    observed_basis.RemoveMember("description");
+    basis.AddMember("observed_source", Copy(observed_basis, ba), ba);
     basis.AddMember("effective_workflow", Copy(payload, ba), ba);
     Set(basis, "scope", scope, ba);
     Set(basis, "operation_id", task->id, ba);
@@ -241,6 +243,7 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
         Set(column, "field_id", field.id, a);
         Set(column, "name", field.name, a);
         Set(column, "native_type", field.native_type, a);
+        Set(column, "logical_type", field.type, a);
         column.AddMember("nullable", field.nullable, a);
         columns.PushBack(column, a);
     }
@@ -411,7 +414,63 @@ Json DataAccessPlugin::Cancel(const Subject& subject, const std::string& id) {
     }
     return record;
 }
+Json DataAccessPlugin::DeriveResult(const Subject& subject, const Value& args) {
+    const auto request = Required(args, "request_id"), digest = Hash("calculation\n" + Canonical(args));
+    std::lock_guard<std::mutex> lock(tasks_mutex_);
+    try {
+        auto previous = store_->Find(subject.principal, "", request);
+        if (Get(previous, "arguments_sha256") != digest)
+            throw AccessError("REQUEST_CONFLICT", "request identity has different arguments", 409);
+        return previous;
+    } catch (const AccessError& e) {
+        if (e.code != "NOT_FOUND") throw;
+    }
+    const auto maximum = Bound(*subject.policy, "max_rows", 1000, 1, 65536);
+    const auto bytes = Bound(*subject.policy, "max_bytes", 8388608, 1024, 67108864);
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(Bound(*subject.policy, "timeout_ms", 5000, 1, 30000));
+    const auto ref = Required(args, "result_ref");
+    auto lease = store_->AcquireLease(subject.principal, ref, 60000);
+    const auto lease_id = Get(lease, "lease_id");
+    Json input;
+    try {
+        uint64_t offset = 0, limit = 1000;
+        do {
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw AccessError("TIMEOUT", "calculation input read timed out", 408);
+            Json page;
+            try {
+                page = store_->Read(subject.principal, ref, offset, limit, lease_id);
+            } catch (const AccessError& e) {
+                if (e.code != "RESULT_PAGE_LIMIT" || limit == 1) throw;
+                limit = std::max<uint64_t>(1, limit / 2);
+                continue;
+            }
+            if (page["total_rows"].GetUint64() > maximum || page["byte_count"].GetUint64() > bytes)
+                throw AccessError("RESULT_LIMIT", "calculation input exceeds subject budget", 413);
+            if (offset == 0) {
+                input.CopyFrom(page, input.GetAllocator());
+                input["rows"].Clear();
+            }
+            for (const auto& row : page["rows"].GetArray())
+                input["rows"].PushBack(Copy(row, input.GetAllocator()), input.GetAllocator());
+            offset += page["rows"].Size();
+            if (!page["has_more"].GetBool()) break;
+        } while (true);
+    } catch (...) {
+        store_->ReleaseLease(subject.principal, lease_id);
+        throw;
+    }
+    store_->ReleaseLease(subject.principal, lease_id);
+    auto output = visualization::CalculateResult(input, args["calculation"], deadline);
+    if (output["rows"].Size() > maximum || Encode(output).size() > bytes)
+        throw AccessError("RESULT_LIMIT", "calculation output exceeds subject budget", 413);
+    bool created;
+    auto record = store_->Register(subject.principal, request, digest, "calculation", &created);
+    return store_->Complete(subject.principal, Get(record, "operation_id"), output, 600000);
+}
 Json DataAccessPlugin::ExecuteCall(const Subject& subject, const std::string& tool, const Value& args) {
+    if (tool == "derive_result") return DeriveResult(subject, args);
     if (tool == "list_operations") return Operations(subject);
     if (tool == "describe_operation") {
         return DescribeOperation(subject, args["operation_ref"]);

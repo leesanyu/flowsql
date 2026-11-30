@@ -138,6 +138,34 @@ add_dependencies(identity flowsql_version)
         command('cmake', '--build', str(build))
         self.assertTrue(command(str(build / 'identity')).endswith(' 1'))
 
+    def test_fresh_subdirectory_library_has_build_record_before_generation(self):
+        (self.root / 'tools').mkdir()
+        (self.root / 'src/cmake').mkdir(parents=True)
+        (self.root / 'src/library').mkdir()
+        shutil.copyfile(ROOT / 'tools/product_version.py', self.root / 'tools/product_version.py')
+        shutil.copyfile(ROOT / 'src/cmake/product_version.cmake', self.root / 'src/cmake/product_version.cmake')
+        (self.root / 'src/library/example.cpp').write_text('int example() { return 1; }\n')
+        (self.root / 'src/library/CMakeLists.txt').write_text('add_library(flowsql_example SHARED example.cpp)\n')
+        (self.root / 'src/CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 3.28)
+include(cmake/product_version.cmake)
+project(fixture VERSION ${FLOWSQL_NUMERIC_VERSION} LANGUAGES CXX)
+if(NOT EXISTS "${FLOWSQL_VERSION_DIR}/build_record.cpp")
+    message(FATAL_ERROR "build record must exist during configuration")
+endif()
+add_subdirectory(library)
+flowsql_stamp_product_libraries("${CMAKE_SOURCE_DIR}")
+''')
+        build = self.root / 'build'
+        for command in (['cmake', '-B', str(build), 'src'], ['cmake', '--build', str(build)]):
+            subprocess.run(command, cwd=self.root, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        generated = build / 'generated/version/build_record.cpp'
+        before = (generated.read_bytes(), generated.stat().st_mtime_ns)
+        subprocess.run(['cmake', '-B', str(build), 'src'], cwd=self.root, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual((generated.read_bytes(), generated.stat().st_mtime_ns), before)
+        self.assertTrue((build / 'library/libflowsql_example.so').is_file())
+
     def test_worker_source_distribution_keeps_build_snapshot(self):
         package = self.root / 'src/python'
         (package / 'flowsql').mkdir(parents=True)

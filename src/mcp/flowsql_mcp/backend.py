@@ -21,6 +21,37 @@ class FlowSqlBackend:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
 
+    async def report_ui(self, token: str) -> str:
+        try:
+            async with self.client.stream(
+                "GET",
+                "/artifacts/apps.html",
+                headers={"Authorization": "Bearer " + token, "Accept": "text/html"},
+            ) as response:
+                if response.status_code != 200 or not response.headers.get(
+                    "content-type", ""
+                ).startswith("text/html"):
+                    raise BackendError(
+                        "UI_RESOURCE_UNAVAILABLE", "deployed report UI is unavailable"
+                    )
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > 4 * 1024 * 1024:
+                        raise BackendError(
+                            "UI_RESOURCE_LIMIT", "report UI exceeds 4 MiB"
+                        )
+                try:
+                    return content.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise BackendError(
+                        "UI_RESOURCE_INVALID", "report UI is not UTF-8"
+                    ) from error
+        except httpx.HTTPError as error:
+            raise BackendError(
+                "UI_RESOURCE_UNAVAILABLE", "report UI HTTP request failed"
+            ) from error
+
     async def request(
         self,
         token: str,

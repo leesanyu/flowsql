@@ -12,6 +12,10 @@ Linux 网卡与 Kafka 数据通道，提供 `npm.basic` 网络会话和协议分
 
 受控数据服务由同一框架加载 `flowsql_data_access` 插件，持有主体权限、执行预算、任务和结果；独立 Python MCP 服务通过该专用 HTTP 入口接入，可单独安装和启停，无需 Worker、Agent 或模型。见 [受控数据与 MCP 接入](docs/agent-data-access.md)。
 
+可选证据插件沿用同一 HTTP/MCP 入口，持久保存真实结果及报告修订，提供独立认证阅读页、表格、八类交互图形、静态 SVG 与持久选区，支持普通客户端编辑及 Markdown/PDF 离线导出；源库变化或服务重启后仍可重读。见[诊断证据、图表与报告](docs/diagnosis-artifacts.md)。
+
+外置诊断提供可复建的宿主接入包，正式管理模型/网关配置、秘密引用、接入CLI与DNS Skill；配置模板和工具随包分发，测试引用同一模型来源。见[外置 Agent 诊断与 Skills](docs/diagnosis-skills.md)。
+
 常用入口：[快速开始](#快速开始) · [SQL 采集、分析与输出指引](docs/sql-workflow.md) · [SQL 与阶段过滤](#sql-过滤能力) ·
 [实时网卡采集](#netadapter-实时网卡采集) · [Kafka 接入与发布](#kafka-接入与发布) ·
 [NPM 分析](#npmbasic-网络会话与协议分析) · [基线分析](#explorebaseliner-基线分析) ·
@@ -1429,6 +1433,8 @@ flowsql/
 ## 文档
 
 - [受控数据与 MCP 接入](docs/agent-data-access.md) — 来源与分析发现、主体授权、有界查询、固定方案分析、结果租约和独立 MCP 部署
+- [诊断证据、图表与报告](docs/diagnosis-artifacts.md) — 持久证据与报告修订、八类交互图形、独立阅读、选区、编辑及 Markdown/PDF 离线导出，已完成接入与权限验收
+- [外置 Agent 诊断与 Skills](docs/diagnosis-skills.md) — 通用 Agent Skill、DNS 调查方法、普通报告页与 MCP Apps 选择追问，以及正式模型配置、接入工具和可复建分发包
 - [通道与算子说明](docs/data-semantics.md) — 对象内保存、算子输入/参数/输出说明、默认 usage/显式 full、核查边界及 HTTP 客户端；兼容标准/字典、版本/绑定与导入导出
 
 - [SQL 采集、分析与输出：能力发现、执行入口与可复现示例](docs/sql-workflow.md)

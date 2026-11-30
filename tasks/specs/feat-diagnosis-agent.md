@@ -1,7 +1,7 @@
 # Feature：独立部署的专用诊断 Agent（diagnosis-agent）
 
 状态：`[ ]` 规划草案，未实施；优先级 P1；创建日期：2026-11-25；更新日期：2026-11-26。
-所属 [诊断 Epic](epic-llm-skill-diagnosis.md)：F4；依赖 [F1](../archive/feat-agent-data-access.md)、[F2](feat-diagnosis-artifacts.md) 及 [F3](feat-diagnosis-skills.md) 的技能包/评测契约；不以 F3 Apps 适配或 F5 工作台完成为前提。
+所属 [诊断 Epic](epic-llm-skill-diagnosis.md)：F4；依赖 [F1](../archive/feat-agent-data-access.md)、[F2](../archive/feat-diagnosis-artifacts.md) 及 [F3](../archive/feat-diagnosis-skills.md) 的技能包/评测契约；不以 F3 Apps 适配或 F5 工作台完成为前提。
 
 ## 业务意图与 Non-Goals
 

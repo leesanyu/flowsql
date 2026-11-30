@@ -1,30 +1,47 @@
-# 工作台：agent-data-access 已完成
+# 工作台：诊断模型配置与正式交付
 
-- 授权：用户要求连续完成整个 `agent-data-access` Feature，自动执行；不提交/推送，不扩展其它 Feature。
-- Feature：`tasks/archive/feat-agent-data-access.md`；最终 Atomic Slice：T4 部署说明、可运行样例及整体验收，状态：已完成。
-- 前检查点：真实分析正式清单 `20261127T073603Z-d54f117d` passed、2/2、零跳过、源码/产物稳定；含 PCAP/PCAPNG DNS 原始值/统计/直方图、Baseliner 数据库与 DataFrame、配置与隐式输入授权、响应丢失/重试、底层取消/超时、崩溃重启不重投、结果固定摘要和独立安装 MCP 重启。前面失败轮次不作完成证据。
-- 业务意图：使用者能从独立包和统一框架部署相同受控能力，获得可复核的完整验收清单；仅暴露专用认证监听器。
-- Non-Goals：不实现诊断 Agent/F2/F3、不新增 Kafka 数据面/网卡采集/镜像交付、不跑全仓测试、不处理其它 Feature 的既有 diff。
-- 允许文件：本工作台、`tasks/specs/feat-agent-data-access.md`、最终归档文件 `tasks/archive/feat-agent-data-access.md`、`tasks/product_backlog.md`、`README.md`、`docs/agent-data-access.md`、`config/agent-data-access/{policy.example.json,mcp.example.json,deploy.example.yaml}`、`src/app/CMakeLists.txt`、`src/mcp/tests/{analysis_probe.py,test_mcp_contract.py}`；仅修复实际验收暴露的夹具阻塞。若发现产品失败，先更新切片及允许文件再修改。
-- 公共契约：沿用已通过的 12 工具/JSON Schema；分析清单 derived_sources 带实际 provider 的 SourceRef；结果依据使用精确 metadata_basis 避免分页重复整个说明；无旧接口兼容层。
-- 文档交付：独立 Python 安装和仓库外启动、双受众凭证、HTTP/MCP 相同入口、查询子集/快照/无损类型/租约/摘要、固定分析及派生范围、超时与状态待核对、保护路由及远程 TLS 配置，明确已验证范围。
-- 验收构建：`cmake -B build src`；`cmake --build build --target flowsql flowsql_data_access test_access_contract test_access_store test_access_backends test_access_sources test_access_dataframe test_access_analysis_host test_visualization_dataframe_workflow test_visualization_workflow -j8`。受影响可视化插件上一检查点已编译，源码此后未改。
-- 完整清单：`FLOWSQL_TEST_STATE=/tmp/flowsql-access-test-state FLOWSQL_TEST_MCP_PYTHON=/tmp/flowsql-mcp-release/bin/python tools/test.sh all --config /tmp/flowsql-access-test-config/environment.json --location native --filter '^test_(access_(contract|store|mysql|postgres|clickhouse|sources|dataframe|analysis)|mcp_contract|visualization_dataframe_workflow|visualization_workflow)$' --jobs 1`。仅这些实际变更模块及共享计算回归，不运行无筛选 all。
-- 依赖与权限：四库使用统一运行时私有配置（仅隔离项目名与私有状态目录不同，凭证不入日志），标准入口 native 真实认证/库/权限预检；夹具只改自建表/视图。其余仅本地 SQLite、Arrow、已注册抓包、真实插件及 HTTP。Kafka/网卡仅目录无副作用测试，不准备 broker/设备。独立 MCP 虚拟环境含其声明依赖和测试客户端，生产包仓库外运行。
-- 额外交付验证：打包 wheel 并核对安装源；实际 `flowsql --config` 启动专用样例，无 Gateway/Router/SQL 路由，查询固定业务样例。C++ clang-format、Python 编译/静态检查、Schema/样例解析、Git diff 检查；本地证据在 `evidence/agent-data-access/`。
-- 停止条件：新增/既有冻结用例全部绿色且零跳过、源码产物摘要稳定、样例实际启动成功后，核对 A1～A9 证据并勾选 T1～T4，将规格文件归档、backlog 完成；不提前宣称完成。时间盒到期记录检查点并沿同一 T4 连续执行。
-- 静态检查补充：仓库实际 Ruff 规则发现本 Feature 新 Python 文件有未用导入、注解/导入格式、测试子进程与字典样式报警。允许文件增加 `src/mcp/flowsql_mcp/*.py`、`src/tests/test_data_access/{test_access_analysis.py,run_mcp_tests.py}`，只作该清单静态修正，契约不变；随后重建 wheel 并重新安装，完整回归仍覆盖全部 MCP/分析路径。
+- 用户授权：模型/网关/Skills 是产品组成部分，连续完成正式配置管理、可复建交付和管理归档；不只保留本机或临时目录的配置。
+- Feature：`diagnosis-model-release`；规格 `tasks/archive/feat-diagnosis-model-release.md`。
+- 业务意图：外置诊断部署者从仓库与分发包取得同一模型/网关配置、宿主接入工具和使用说明，配置与验收可追溯且发布不依赖开发机临时文件。
+- Non-Goals：不实施F4/F5、GUI或专用Agent；不改变Skill方法、DNS评分或业务权限；不发布、提交或推送；不将真实Key或本机绝对路径放入公共模板；不运行12次付费评测。
+- 唯一配置契约：产品 `config/diagnosis-skills/models.json` 承载 `codex/apps`；测试环境的 `models` 改为此文件的路径字符串，禁止同时接受旧内联模型对象。相对路径相对各自配置文件；冻结测试时同时冻结模型文件并保持秘密引用绑定。环境/文件引用只在真正调用时读取。
+- 主链路：版本管理的模型配置 → 产品接入CLI或统一测试入口读取 → 外置宿主/最小Responses探针使用同一参数与秘密引用 → 非秘密身份与结果留证；CMake → 可重复宿主接入包 → 在仓库外解包使用。
 
-- 交付检查点：专用样例在仓库外实际框架启动成功，策略过滤后 count=1/sum=20.5，认证 401、Scheduler 路由 404；证据 `evidence/agent-data-access/deployment-smoke.json`。新虚拟环境 `/tmp/flowsql-mcp-release` 仅安装 wheel 声明依赖后再加入测试 pytest，全部包源码摘要一致；最终回归切换此环境。Ruff 与 C++ 格式检查通过。
-- 归档链接检查：现有 Epic/F2/F3/F4/F5 文档均直接链接 F1 规格。允许文件补充 `tasks/specs/{epic-llm-skill-diagnosis,feat-diagnosis-artifacts,feat-diagnosis-skills,feat-diagnosis-agent,feat-diagnosis-workspace}.md`，仅在最终归档时同步 F1 链接和 Epic 的 F1 状态，不改其他任务内容或推进状态。
-- 整体回归 `20261127T074926Z-eacc7611`：20/20 已执行、19 通过、1 失败、零跳过，源码与产物稳定。真实分析与新安装 MCP、四库、Store、快照、共享计算均通过。唯一失败 `test_access_sources` 使用早期空 workflow，冻结后的 Schema 要求至少一个 view，实际在入参层返回 400；应以合法 workflow 验证流/Config 的 422 不支持边界。允许新增修改 `src/tests/test_data_access/test_access_sources.cpp`，只修该夹具。重建同目标后以原来源/SQLite清单复跑；未变更模块已有本轮通过不重复全部执行。
+## 当前 Atomic Slice：T3 / S4 正式说明、完整定向验收与归档
 
-## 最终收口（2026-11-27）
+- 状态：已完成，WIP=0；2026-11-30T10:23Z起的最终验收检查点通过并正式归档。
+- 允许文件：本工作台、规格及对应`tasks/archive/feat-diagnosis-model-release.md`、`tasks/product_backlog.md`、`docs/diagnosis-skills.md`、`docs/testing.md`、`README.md`、`config/diagnosis-skills/models.schema.json`（仅JSON格式）、`evidence/diagnosis-model-release/`；本切片无产品逻辑改动。可一次性更新本轮已创建的`/root/.config/flowsql/gateway-testing-environment.json`及新建`gateway-models.json`为当前引用格式，不改其他宿主配置。
+- 步骤：更新正式配置/包/CLI说明、README入口；迁整本轮本地配置为正式模型引用；运行冻结最终清单和一次真实CLI最小probe；仅审查本轮diff并记录发布身份，全部通过后归档Feature。
+- 验收：工作台最终清单、JSON格式、Ruff增量、文档链接/契约一致、现有改动保全；真实probe最多一次180秒，使用用户已指定Key文件，不调业务工具。
+- 依赖：本地工具及此前验证的用户网关；Key仅私有文件引用，无外部数据库/Kafka或容器。
+- 停止条件：T1~T3全验收、规格正式归档/需求池完成、发布模板与包/源码一致；不commit/push/发布。
 
-- T1～T4 和 A1～A9 已验收，Feature 规格文件已归档，backlog/Epic 的 F1 标为完成；F2～F5 只同步 F1 链接，未实施。
-- 冻结清单 11 用例 + 9 环境夹具，共 20 项最终全部通过、零跳过/未执行。整轮 `20261127T074926Z-eacc7611` 19/20；仅旧目录夹具空 workflow 与新 Schema 冲突，合法 workflow 修复后 `20261127T075530Z-3483e998` 4/4。
-- 已比较两轮 sources/artifacts 摘要：只变更 `src/tests/test_data_access/test_access_sources.cpp` 与 `test_access_sources`，其他产品与测试产物不变；各轮执行期间摘要稳定。逐项最终证据：`evidence/agent-data-access/acceptance.json`（未入库）。
-- 实际样例在仓库外框架进程启动成功，认证 401、Scheduler 路由 404、策略过滤 count=1/sum=20.5；新虚拟环境 wheel 安装、源码摘要一致；官方 MCP 客户端与独立重启通过。
-- 构建目标均通过，无编译错误/警告；C++ 格式、Ruff 检查/格式、Python 编译、Schema/样例解析、相对链接及 diff 检查通过。
-- 本次 diff 审查完成，无旧兼容分支、客户端可扩权参数或原生 SQL 入口。无 git commit/push，未动已有用户数据库容器/卷或其他 Feature 实现。
-- 不宣称已验证 Kafka 数据面、网卡真实采集、镜像或未选仓库模块。用户授权的本 Feature 全部收口，停止，不进入 F2～F5。
+## 切片证据
+
+- S1：规格40非空行/三个任务、契约单轮审阅完成，未创建运行时或工作台功能。
+- T1/S2：模型6、配置8（含真实C++helper）、fixture7、runner9、cleanup11、评测8项单测全通过；CMake test_environment_config构建成功。冻结模型文件后修改原文件不影响已加载快照；旧内联模型对象明确拒绝。新模块及评测调用Ruff全绿，共享配置仅保留基线告警，无新增；本轮未发远端模型请求。
+- T2/S3检查点：新模型/包单测11项通过，原Skill包12项通过，变更产品Python Ruff全绿。BUILD_TESTING=OFF全新构建首轮配置非零：`cmake/product_version.cmake:29 target_sources` 找不到尚未由file(GENERATE)输出的build_record.cpp（日志configure-without-tests.log）。该问题直接阻塞本Feature干净目录交付，最小修复为配置阶段生成同内容文件，并新增跨子目录首次构建断言；因此扩入版本CMake文件及对应测试，最终清单增加test_product_version/test_product_release，不扩展无关模块。
+- T2/S3完成：产品模型/分发包11项（含8种失败协议/网络子场景）、Skill12项及版本8项全部通过；版本生成时机已修正。正常构建和全新BUILD_TESTING=OFF均成功构建两个包及runtime配置；重复构建保留运维已修改模型配置。无仓库PYTHONPATH的解包CLI通过validate及真实本地SSE probe，假Codex验证Key仅环境绑定。独立构建证据见independent-build.json，未增加远端模型调用。
+
+## Feature 最终验收清单
+
+- 构建：`cmake -B build src`；`cmake --build build --target test_environment_config diagnosis_skills_package diagnosis_host_package flowsql_runtime_config -j4`。
+- 定向回归：`tools/test.sh all --location native --filter '^(test_environment_config|test_environment_fixture|test_environment_runner|test_environment_cleanup|test_diagnosis_skills|test_diagnosis_evaluation_unit|test_diagnosis_models|test_product_version|test_product_release)$' --jobs 1`，含自动fixture，必需零跳过。
+- 选择依据：正式模型源替换测试模型内联配置，直接影响config/runner快照/fixture资源身份及模型调用；包增加产品工具和配置，需要包完整性、身份变更、解包后独立运行与实际路径测试。不影响DNS数值或Skill内容，不重跑业务模型矩阵、数据库/Kafka或容器。
+- 依赖：现有Python/Node/CMake/Codex，发布CLI仅Python标准库；纯单测无远端模型依赖，使用本地HTTP夹具验证失败和流式完成契约。最终最多一次真实网关最小probe（180秒、无工具、估算≤$1.50，实际账单未知）；Key仅引用用户0600文件。
+- 交付核验：包在仓库外解包后以无仓库PYTHONPATH验证配置和探针/宿主启动参数；可重复构建和SHA256清单，配置/CLI源码改变会改变包身份；构建测试关闭时产品包target仍可用。
+- 质量：变更Python Ruff、JSON/JS Prettier、git diff检查；共享工具既有lint告警只比较本轮增量。每patch核对 `git diff --name-only`，保留全部既有其他任务改动。
+
+## 基线与历史
+
+- 此前配置化定向run `20261130T094438Z-63c64ce6` 8/8；新网关最小Responses请求返回200/completed/gpt-6.1-sol/OK，13.809秒，估价$0.0016536，真实账单未知。此前证据在 `evidence/diagnosis-model-config/`；不把最小请求当完整调查链路验收。
+- F3原始完整调查/Apps/12次评测归档保持，Skill内容未变；本Feature单独承担新增正式配置和交付结果。
+- 本轮基线备份与摘要：`evidence/diagnosis-model-release/baseline/`、`baseline-sha256.json`（不入库）；秘密未复制。
+
+## 最终完成证据
+
+- T3/S4：标准run `20261130T102513Z-ac535cfb` 11/11通过、零失败/跳过/未执行；运行前后源码/产物摘要稳定。产品CLI真实网关probe HTTP200、completed、gpt-6.1-sol、OK，3.326秒；估价$0.0009316、实际账单未知。
+- 正式源码/模板/Schema/CLI/包target与用户文档均在仓库范围管理；宿主包内容身份56fdb865…133b6ed，原Skill身份不变，正常和关闭测试构建包字节一致。包内无真实Key或本机绝对路径；运行配置保留部署者修改。
+- Feature T1～T3全部勾选并归档至 `tasks/archive/feat-diagnosis-model-release.md`，需求池已完成。本机配置已一次性整理为当前双配置引用格式，真实Key仍由用户私有0600文件管理。
+- 新产品Python Ruff、JSON格式和diff通过；共享工具既有告警无新增；本轮只改允许范围，保留全部其他任务改动。完整证据 `evidence/diagnosis-model-release/acceptance.json`，不入库。
+- 未验证：Codex完整调查和MCPJam续查经新网关、容器、其他模型/平台；未Git提交/推送或对外发布。
