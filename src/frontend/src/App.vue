@@ -21,6 +21,7 @@
         <el-menu-item index="/operators">算子管理</el-menu-item>
         <el-menu-item index="/tasks">SQL 工作台</el-menu-item>
         <el-menu-item index="/explore">数据探索</el-menu-item>
+        <el-menu-item index="/diagnose">智能诊断</el-menu-item>
       </el-menu>
 
       <!-- 右：状态区 -->
@@ -45,22 +46,30 @@
     </header>
 
     <!-- 内容区 -->
-    <main class="app-main" :class="{ 'exploration-active': exploring }">
-      <router-view v-if="!exploring" />
-      <ExplorationFrame v-if="explorationCreated" v-show="exploring" :visible="exploring" :theme="isDark ? 'dark' : 'light'" />
+    <main class="app-main" :class="{ 'exploration-active': exploring || diagnosing }">
+      <router-view v-if="!exploring && !diagnosing" />
+      <ExplorationFrame v-if="explorationCreated" v-show="exploring" :visible="exploring" :theme="isDark ? 'dark' : 'light'" @diagnose="openDiagnosis" />
+      <DiagnosisFrame v-if="diagnosisCreated" v-show="diagnosing" :handoff="diagnosisHandoff" @return="router.push('/explore')" />
     </main>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Moon, Sunny, User } from '@element-plus/icons-vue'
 import buildInfo from 'virtual:flowsql-build-info'
 import { describeBuildInfo } from './productVersion.js'
 import ExplorationFrame from './components/ExplorationFrame.vue'
+import DiagnosisFrame from './components/DiagnosisFrame.vue'
 
 const route = useRoute()
+const router = useRouter()
+const diagnosing = computed(() => route.path === '/diagnose')
+const diagnosisCreated = ref(diagnosing.value)
+const diagnosisHandoff = ref(null)
+watch(diagnosing, (visible) => { if (visible) diagnosisCreated.value = true })
+const openDiagnosis = (value) => { diagnosisHandoff.value = value; router.push('/diagnose') }
 const exploring = computed(() => route.path === '/explore')
 const explorationCreated = ref(exploring.value)
 watch(exploring, (visible) => { if (visible) explorationCreated.value = true })

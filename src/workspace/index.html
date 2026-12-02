@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FlowSQL · 智能诊断</title>
+<link rel="stylesheet" href="./artifacts.css"><link rel="stylesheet" href="./style.css"></head>
+<body>
+<header class="topbar"><a class="brand" href="./">FlowSQL <span>智能诊断</span></a><span id="connection">尚未连接</span><button id="settings" disabled>连接服务</button><button id="return">返回探索</button></header>
+<div class="workspace">
+  <nav class="history" aria-label="调查历史"><button class="primary" id="new">＋ 新建调查</button><h2>调查会话</h2><button id="refresh">刷新列表</button><div id="sessions"></div><h2>已保存报告</h2><div id="reports"></div></nav>
+  <main class="conversation"><div class="page-heading"><span class="eyebrow">连续调查 · 可核对证据</span><h1>从问题到证据</h1><p>选择准确的数据范围，核对事实、候选原因和信息缺口。</p></div>
+    <section class="scope" aria-label="调查范围"><div class="source-connection"><p id="source-status" role="status" aria-live="polite">尚未连接服务，请先连接后选择数据来源。</p><button class="primary" id="source-connect" type="button" disabled>连接服务</button></div><label>数据来源<select id="source" disabled><option value="">请先连接服务</option></select></label><label>运行批次<select id="run" disabled><option value="">请选择来源</option></select></label><p id="scope-description">选择来源后开始调查。</p><details><summary>查看准确范围与引用</summary><pre id="scope-details"></pre></details><div id="handoff"></div></section>
+    <div id="run-status" role="status" aria-live="polite"></div><ol id="progress" aria-label="工具进度"></ol><div id="streaming" aria-live="polite"></div><div id="messages" aria-label="调查对话"></div>
+    <section id="selected" hidden><strong>所选证据范围</strong><p></p><button id="clear-selection">清除选择</button></section>
+    <form id="question"><label for="prompt">向诊断 Agent 提问</label><textarea id="prompt" required maxlength="16384" placeholder="例如：这些 DNS 结果有哪些异常？请给出证据、候选解释和还缺少的信息。"></textarea><div class="composer-actions"><span id="usage"></span><button type="button" id="cancel" disabled>取消调查</button><button class="primary" id="send">开始调查</button></div></form>
+    <p id="error" role="alert"></p><button id="retry" hidden>按原请求重试</button><button id="discard-request" hidden>放弃被拒绝的请求</button>
+  </main>
+  <section class="canvas" aria-label="证据画布"><div class="canvas-heading"><h2>证据与报告</h2><span id="report-status">调查过程中生成的表格、图形和结论将出现在这里。</span></div><div id="canvas-tools" class="snapshot-controls"></div><div id="report-editor"></div><div id="report-view"></div></section>
+</div>
+<dialog id="connect-dialog"><form id="connect"><h2>连接诊断服务</h2><p>凭证只在当前页面内存中保留。模型密钥由 Agent 服务管理。</p><label>数据与报告服务地址<input name="data" placeholder="留空使用本站"></label><label>Agent 服务地址<input name="agent" placeholder="/agent"></label><label>数据与报告凭证<input name="dataToken" type="password" required autocomplete="off"></label><label>Agent 凭证<input name="agentToken" type="password" required autocomplete="off"></label><div><button class="primary">连接</button><button id="close-connect" type="button">关闭</button></div><p id="connect-error" role="alert"></p></form></dialog>
+<script type="module" src="./app.js"></script></body></html>

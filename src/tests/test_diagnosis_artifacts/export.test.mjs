@@ -40,6 +40,10 @@ const saved = {
     calculation: { algorithm: "saved fixture" },
   },
 };
+saved.integrity_header = JSON.stringify({
+  basis: saved.basis,
+  fields: saved.fields,
+});
 const report = {
   report_id: "report",
   revision: 1,

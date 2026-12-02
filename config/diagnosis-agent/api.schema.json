@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FlowSQL Diagnosis Agent current contract",
+  "type": "object",
+  "required": [
+    "session_id",
+    "principal",
+    "state",
+    "run_id",
+    "context",
+    "last_sequence",
+    "pending_input",
+    "artifacts",
+    "usage"
+  ],
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "principal": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_input",
+        "cancelling",
+        "completed",
+        "cancelled",
+        "failed",
+        "interrupted",
+        "authorization_required"
+      ]
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "context": {
+      "type": "object"
+    },
+    "last_sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pending_input": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "usage": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "text"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "context": {
+          "type": "object"
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "run_id",
+        "sequence",
+        "type",
+        "data"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sequence": {
+          "type": "integer"
+        },
+        "type": {
+          "enum": [
+            "RUN_STARTED",
+            "RUN_FINISHED",
+            "RUN_ERROR",
+            "TEXT_MESSAGE_CONTENT",
+            "TOOL_CALL_START",
+            "TOOL_CALL_END",
+            "STATE_SNAPSHOT",
+            "CUSTOM"
+          ]
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    },
+    "errors": {
+      "enum": [
+        "AUTHENTICATION_REQUIRED",
+        "NOT_FOUND",
+        "SESSION_BUSY",
+        "REQUEST_CONFLICT",
+        "EXPLICIT_CONTINUE_REQUIRED",
+        "RESYNC_REQUIRED",
+        "REFERENCE_OUTSIDE_SESSION",
+        "SCOPE_VIOLATION",
+        "BUDGET_EXHAUSTED",
+        "OPERATION_RECONCILIATION_REQUIRED"
+      ]
+    }
+  },
+  "description": "Deployment-bound principal; one active run per session; request identity deduplication; persisted ordered events. Current contract only.",
+  "x-http": {
+    "POST /sessions": {
+      "request": "#/$defs/message",
+      "response": "{session: DiagnosisSession, replayed: boolean}"
+    },
+    "GET /sessions": {
+      "query": {
+        "after": "opaque session cursor",
+        "limit": "integer 1..100"
+      },
+      "response": "{items: DiagnosisSession[], next_cursor: string|null}"
+    },
+    "GET /sessions/{id}": {
+      "response": "DiagnosisSession"
+    },
+    "POST /sessions/{id}/messages": {
+      "request": "#/$defs/message"
+    },
+    "POST /sessions/{id}/continue": {
+      "request": "#/$defs/message",
+      "description": "explicit continuation; current authorization and unresolved operations rechecked before model"
+    },
+    "POST /sessions/{id}/cancel": {
+      "response": "DiagnosisSession",
+      "description": "cancelling is not a bottom-layer terminal state"
+    },
+    "GET /sessions/{id}/events": {
+      "query": {
+        "after": "integer cursor"
+      },
+      "headers": {
+        "Accept": "application/json or text/event-stream",
+        "Last-Event-ID": "integer cursor"
+      },
+      "response": "{events: DiagnosisEvent[], snapshot: DiagnosisSession} or SSE",
+      "expired_cursor": "409 RESYNC_REQUIRED with snapshot"
+    }
+  }
+}

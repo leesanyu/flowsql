@@ -5,6 +5,7 @@
 #include "data_semantics_api_schema.h"
 #include "data_semantics_schema.h"
 #include "exploration_proxy.hpp"
+#include "workspace_proxy.hpp"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -435,6 +436,11 @@ int WebServer::Init(const std::string& db_path) {
 
     // CORS 统一处理
     server_.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+        if (IsWorkspacePath(req.path)) {
+            if (req.method == "POST") return httplib::Server::HandlerResponse::Unhandled;
+            ProxyWorkspace(workspace_upstream_, req, res);
+            return httplib::Server::HandlerResponse::Handled;
+        }
         if (IsExplorationPath(req.path)) {
             // cpp-httplib reads POST bodies after pre-routing; use the regular route below.
             if (req.method == "POST" && IsExplorationPostPath(req.path))
@@ -449,6 +455,8 @@ int WebServer::Init(const std::string& db_path) {
     });
     server_.Post(R"(/api/visualization/(compute|cancel|snapshots/(acquire|renew|release)))",
                  [this](const auto& req, auto& res) { ProxyExploration(visualization_upstream_, req, res); });
+    server_.Post(R"(/(agent|workspace|data-access)/.*)",
+                 [this](const auto& req, auto& res) { ProxyWorkspace(workspace_upstream_, req, res); });
     server_.Options(".*", [](const httplib::Request&, httplib::Response& res) {
         res.status = 204;
     });
@@ -459,6 +467,7 @@ int WebServer::Init(const std::string& db_path) {
         if (res.status != 404) return;
         if (req.method != "GET") return;
         if (IsExplorationPath(req.path)) return;
+        if (IsWorkspacePath(req.path)) return;
         if (req.path == "/api" || req.path.rfind("/api/", 0) == 0) return;
         if (req.path.find('.') != std::string::npos) return;  // 静态资源 404 保持原样
 

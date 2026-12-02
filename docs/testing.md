@@ -161,3 +161,21 @@ FLOWSQL_SEMANTICS_BASELINE_ROOT=/absolute/path/to/frozen/output \
 该 target 完整验证 HTTP/IID、首次与重复任务准备、离线/受控实时数据面及工作计数，失败非零退出；缺少基线不能算通过。
 源码/产物摘要、原始计时和审计保存在忽略提交的 `evidence/data-semantics-read-optimization/`。
 计时口径、历史结果与使用边界见[说明文档](data-semantics.md#静态读取性能与测量边界)；共享契约回归按实际影响另行选择，不默认要求全量测试或外部后端矩阵。
+
+## 独立诊断 Agent
+
+`test_diagnosis_agent_contract`、`test_diagnosis_agent_lifecycle`、`test_diagnosis_agent_delivery` 验证会话契约、真实进程重启及独立安装；
+`test_diagnosis_agent_evaluation` 调用真实模型与隔离 F1/F2 DNS 夹具，复用正式 F3 十二次评测和逐份审阅，不以模拟替代。
+设置 `FLOWSQL_TEST_AGENT_PYTHON` 选择 Agent 依赖环境，模型仍来自本说明的统一运行时配置 `models` 引用，CMake 不捕获私有路径。
+标准入口、预算、依赖和审阅方式见[独立诊断 Agent](diagnosis-agent.md#验证)。
+
+交互工作台使用真实框架/F1/F2、隔离SQLite和Chromium。`test_diagnosis_workspace_conversation/recovery`还启动真实Agent与LangGraph，仅付费模型使用确定性夹具；
+指定`FLOWSQL_TEST_AGENT_PYTHON`为已安装Agent依赖的Python。独立静态包交付验收需先构建`diagnosis_workspace_package`，PDF断言需`pdftotext`及中文字体。
+
+```bash
+FLOWSQL_TEST_AGENT_PYTHON=/your/agent-env/bin/python \
+  tools/test.sh all --location native --filter '^test_diagnosis_workspace_' --jobs 1
+```
+
+此筛选为工作台自身回归；完整Feature还按工作台冻结清单验证Agent、F2与既有探索。真实模型双入口验收沿用统一私有模型配置及累计预算，
+与确定性浏览器用例分别记录，不因重新执行本筛选自动产生模型费用。使用方式见[交互诊断工作台](diagnosis-workspace.md)。

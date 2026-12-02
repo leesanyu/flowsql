@@ -46,3 +46,7 @@ label { display: inline-flex; align-items: center; gap: 5px; }
 
 .semantic-reading { display: flex; gap: 6px; min-width: 0; font-size: 12px; }
 .semantic-trigger { box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; padding: 0 8px; cursor: pointer; font: inherit; line-height: 18px; white-space: nowrap; }
+.diagnosis-objects { position: relative; }
+.diagnosis-objects summary { cursor: pointer; }
+.diagnosis-objects aside { position: absolute; z-index: 10; top: 100%; left: 0; display: flex; flex-wrap: wrap; gap: 6px; width: min(420px, 75vw); max-height: 180px; overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px #18233222; }
+.diagnosis-objects aside span { width: 100%; }

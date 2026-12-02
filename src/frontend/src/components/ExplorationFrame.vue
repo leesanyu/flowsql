@@ -9,6 +9,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 const props = defineProps({ visible: Boolean, theme: String })
+const emit = defineEmits(['diagnose'])
 const frame = ref(null)
 const src = ref('')
 const error = ref('')
@@ -19,6 +20,7 @@ const send = (type) => frame.value?.contentWindow?.postMessage({ version: 1, typ
   payload: { theme: props.theme, language: 'zh-CN', visible: props.visible } }, location.origin)
 const receive = (event) => {
   if (event.origin !== location.origin || event.source !== frame.value?.contentWindow) return
+  if (event.data?.type === 'diagnosis-handoff') { emit('diagnose', event.data.payload); return }
   const { version, type, payload } = event.data || {}
   if (!['ready', 'error'].includes(type)) return
   if (version !== 1) { error.value = '数据探索版本不兼容'; clearTimeout(timer); return }

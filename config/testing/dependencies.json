@@ -1027,6 +1027,76 @@
       "role": "source",
       "location": "native",
       "resources": []
+    },
+    "test_diagnosis_agent_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_agent_lifecycle": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_agent_delivery": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_agent_evaluation": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_entry": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_evidence": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_conversation": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_recovery": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_delivery": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
     }
   }
 }

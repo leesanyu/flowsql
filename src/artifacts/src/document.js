@@ -186,9 +186,17 @@ export function buildDocument({ report, evidence }) {
     text(`证据 ${e.evidence_id} · SHA256 ${e.content_sha256}`, "h3");
     details(
       "字段、来源与保存信息",
-      Object.fromEntries(Object.entries(e).filter(([key]) => key !== "rows")),
+      Object.fromEntries(
+        Object.entries(e).filter(
+          ([key]) => key !== "rows" && key !== "integrity_header",
+        ),
+      ),
       true,
     );
+    if (e.integrity_header)
+      text(
+        "完整性头是上述 basis 与 fields 的规范 JSON，内容不重复排版；精确原件保存在完整精确类型证据 JSON 附件。",
+      );
     append(`[完整精确类型证据 ${index}](evidence/${index}.json)`, "");
   });
   body.push("</section>");

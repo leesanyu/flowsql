@@ -8,6 +8,7 @@ import { snapshotClient, snapshotLabel } from './dataframe.js'
 import { controls, editChart, marks, aggregates, chartKinds, chartProblem, roleFields, countField, histogramWorkflow, histogramRows, statisticsWorkflow } from './chart.js'
 import './style.css'
 import SemanticPanel from './SemanticPanel.jsx'
+import { diagnose } from './diagnosis.js'
 
 function AdvancedEditor({ chart, fields, compute, context, store, onChange }) {
   const [initial] = useState(() => [chart])
@@ -77,6 +78,7 @@ function TableEditor({ page, context, update, acquire }) {
   const [precision, setPrecision] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const [diagnosisSelection, setDiagnosisSelection] = useState(null)
   const [busy, setBusy] = useState(false)
   const [run, setRun] = useState(0)
   const store = useRef(null)
@@ -94,7 +96,7 @@ function TableEditor({ page, context, update, acquire }) {
   const client = useMemo(() => computationClient({ ...source, snapshot_id: page.snapshot?.snapshot_id,
       detail_mode: detail ? 'limited' : 'complete',
       on_expired: () => update({ stale: '快照已过期，请重新获取快照后绘图。' }) },
-    (value) => { setResult(value); setError(''); setBusy(false) },
+    (value, workflow) => { setResult({ ...value, request_workflow: workflow }); setDiagnosisSelection(null); setError(''); setBusy(false) },
     (message) => { setError(message); setResult(null); setBusy(false) }), [source, detail, page.snapshot?.snapshot_id])
   useEffect(() => { setResult(null); setError('') }, [page.snapshot?.snapshot_id])
   useEffect(() => { client.setVisible(context.visible); return () => client.setVisible(false) }, [client, context.visible])
@@ -191,6 +193,18 @@ function TableEditor({ page, context, update, acquire }) {
       {!!result?.numeric_display?.length && <button className="precision-badge" aria-expanded={precision} onClick={() => setPrecision(!precision)}>
         {result.numeric_display.some((d) => d.mode === 'approximate') ? '≈ 近似数值' : 'Decimal 精确数值'}</button>}
       <button onClick={() => { client.cancel(); setBusy(false) }}>取消查询</button>
+      <button disabled={!result} onClick={() => { try { diagnose(page, result, chart, diagnosisSelection) } catch (e) { setError(e.message) } }}>诊断当前数据</button>
+      {diagnosisSelection && <span>已选对象：{diagnosisSelection.label} <button onClick={() => setDiagnosisSelection(null)}>清除选区</button></span>}
+      {result && <details className="diagnosis-objects"><summary aria-label="选择诊断对象">选择对象</summary><aside aria-label="图形对象选区">
+        <span>选择图中对象后诊断：</span>{result.rows.slice(0, 50).map((row, index) => {
+          const dimensions = [...chart.encodings.columns, ...chart.encodings.rows, ...(chart.encodings.color || [])]
+            .filter((f) => f.analyticType === 'dimension' && Object.hasOwn(row, f.fid));
+          if (!dimensions.length) return null;
+          const filters = dimensions.map((f) => ({ fid: f.fid, rule: row[f.fid] === null ? { type: 'is null' } : { type: 'comparison', op: 'eq', value: row[f.fid] } }));
+          const label = dimensions.map((f) => `${f.name}=${row[f.fid] ?? 'NULL'}`).join('、');
+          return <button key={index} aria-pressed={diagnosisSelection?.label === label} onClick={() => setDiagnosisSelection({ filters, label })}>{label}</button>;
+        })}
+      </aside></details>}
     <aside aria-label="数据与图表说明" className="semantic-reading">
       <SemanticPanel context={sourceContext} title="来源字段说明" fieldLabels={fieldLabels} />
       <SemanticPanel context={sourceContext} title="所选字段说明" selectedIds={selectedIds} fieldLabels={fieldLabels} />

@@ -215,8 +215,8 @@ std::vector<ExplorationService::Source> ExplorationService::Sources() {
             auto session = Session(lease);
             auto tables = Query(
                 *session,
-                dialect == "sqlite"
-                    ? "SELECT name,'' FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                dialect == "sqlite" ? "SELECT name,'' FROM sqlite_schema WHERE type IN ('table','view') AND name NOT "
+                                      "LIKE 'sqlite_%' ORDER BY name"
                 : dialect == "postgres"
                     ? "SELECT tablename,schemaname FROM pg_catalog.pg_tables WHERE schemaname NOT IN "
                       "('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' AND "
@@ -407,6 +407,7 @@ void ExplorationService::Routes(httplib::Server& server) {
             bucket_fields += ']';
             dataset::Json target;
             target.Parse(SemanticTarget(source).c_str());
+            const auto access_locator = dataset::Encode(target["locator"]);
             semantics::Capture capture(std::move(target), HttpDescription(semantics_upstream_, limits_.timeout_ms));
             capture.Begin();
             const auto context = BudgetContext(
@@ -418,7 +419,7 @@ void ExplorationService::Routes(httplib::Server& server) {
                     ",\"kind\":\"database\",\"dialect\":" + JsonString(source.dialect) + ",\"label\":" +
                     JsonString(source.channel + "." + (source.schema.empty() ? "" : source.schema + ".") +
                                source.table) +
-                    ",\"schema_revision\":" + JsonString(Revision(schema)) +
+                    ",\"schema_revision\":" + JsonString(Revision(schema)) + ",\"access_locator\":" + access_locator +
                     ",\"semantic_context\":" + dataset::Encode(context) + ",\"fields\":" + FieldsJson(schema.fields) +
                     ",\"capabilities\":[\"projection\",\"filter\",\"group\",\"count\",\"sum\","
                     "\"mean\",\"min\",\"max\",\"distinctCount\",\"day\",\"month\"],\"time_bucket_fields\":" +

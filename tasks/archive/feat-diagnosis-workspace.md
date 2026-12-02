@@ -1,7 +1,7 @@
 # Feature：交互诊断工作台与探索联动（diagnosis-workspace）
 
-状态：`[ ]` 规划草案，未实施；优先级 P1；创建日期：2026-11-25；更新日期：2026-11-26。
-所属 [诊断 Epic](epic-llm-skill-diagnosis.md)：F5；依赖 [F1](../archive/feat-agent-data-access.md)、[F2](../archive/feat-diagnosis-artifacts.md)、[F4](feat-diagnosis-agent.md) 及现有探索页面。
+状态：`[x]` 已完成并归档；优先级 P1；创建日期：2026-11-25；完成日期：2026-12-02。
+所属 [诊断 Epic](../specs/epic-llm-skill-diagnosis.md)：F5；依赖 [F1](feat-agent-data-access.md)、[F2](feat-diagnosis-artifacts.md)、[F4](feat-diagnosis-agent.md) 及现有探索页面。
 
 ## 业务意图与 Non-Goals
 
@@ -29,7 +29,7 @@ T1 在编码前冻结入口/路由、上下文交接、浏览器消息和组件�
 - 会话列表/历史从 F4 获取，报告列表/修订从 F2 获取；刷新或断线按事件游标续读，游标过期用服务端状态快照重新同步，迟到的旧运行/旧上下文事件不得覆盖当前画布。重复发送使用同一请求身份，遵守 F4 单会话单运行契约。
 - 传递明确来源、时间、字段、聚合和选区，使用受控引用并由服务端验证；凭证不放 URL，跨窗口消息校验来源和发送方。
 - 既有探索来源与 F1 NPM 公开关系统一定位；按实际需要补齐探索来源消费，不绕到内部表或仅靠相同名称关联。
-- F1 负责公开来源及受控执行，F5 负责现有探索目录/界面使用这些来源和交接桥接。当前[探索服务](../../src/services/visualization/exploration_service.cpp)排除数据库视图，[嵌入组件](../../src/frontend/src/components/ExplorationFrame.vue)只交接展示环境；不能把这两项接入工作当作已有能力。
+- F1 负责公开来源及受控执行，F5 负责现有探索目录/界面使用这些来源和交接桥接。[探索服务](../../src/services/visualization/exploration_service.cpp)已接入SQLite公开视图与精确locator，[嵌入组件](../../src/frontend/src/components/ExplorationFrame.vue)交接实际来源、工作流及选区。
 - 探索结果只有经服务端核验的 F1 ResultRef 或 F2 Evidence 才可直接进入证据链；其余仅作为查询上下文，经 F1 新查询生成结果，并标明这是新观测。DataFrame 快照若能验证身份且租约有效则复用，否则提示重新取样或仅阅读已存证据，不能静默替换成“最新”数据。
 - 探索工作流转换仅支持 T1 冻结的字段/过滤/聚合和图形选区组合；不支持的表达式、派生字段或集合明确说明，保留原上下文，不忽略条件后继续执行。选区默认与当前过滤求交，时间桶边界/时区沿用 F2 Selection。
 - “对话 + 证据画布”展示表图文字、进度、缺口和引用；用户可固定多个证据、查看数据/口径并选择对象追问。
@@ -42,6 +42,15 @@ T1 在编码前冻结入口/路由、上下文交接、浏览器消息和组件�
 - 交付可独立构建/发布的静态工作台包及配置化 F1/F2/F4 地址、浏览器认证入口和受信任嵌入来源；独立部署无需现有 Web 外壳，内嵌方式复用同一包。F2 阅读/导出及 F4 调查故障分别呈现，不把任一局部故障伪装为全部数据丢失。
 - F3 外置 Agent 仍有独立 MCP/产物路径；本 Feature 不要求外置用户改用 FlowSQL 聊天页面。
 
+### T1 冻结的当前交付契约
+
+- 独立静态入口 `/diagnosis/`；现有 Web 路由 `/diagnose` 内嵌同一包。配置 `data_url`、`agent_url`、`exploration_url`、`trusted_origins`；凭证只驻浏览器内存，通过 Authorization 传输，URL不携带凭证。
+- `ExplorationHandoff` 与 `WorkspaceState` 的字段在 `src/workspace/contracts.d.ts` 冻结。来源使用服务提供的精确 locator 与 schema revision，F1 describe 再核验；字段按该来源实际 schema 映射，禁止仅按显示名称关联来源。
+- 转换子集：原始字段、filter（comparison/range/one of/not in/is null/is not null，and/or）、raw/aggregate（count/distinctCount/sum/mean/min/max）、sort、limit；时间范围使用原字段类型和原边界。表达式/派生字段/时间桶/直方图转换明确拒绝且保留原workflow；F2已存图形仍支持全部既有种类。
+- 探索选择保留具体字段和值/范围，与原过滤求交；F4 scope 增加强制 `filters`，模型不能删除或放宽。无有效ResultRef/Evidence的探索结果仅为查询上下文，界面明确确认“生成新观测”。DataFrame旧快照不能自动换成新快照；本期未有可验证共享租约时拒绝直接复用并提示重新取样或阅读已存证据。
+- F2证据返回探索由受权服务端读取，使用现有只读 workflow 计算引擎；结果携带 input_evidence_ids，保留原 typed cells 与来源，不查询原源库。普通探索数据库目录消费公开 NPM 视图。
+- F4事件接口以持久游标续读，游标过期使用409快照；切换会话和上下文使用generation隔离迟到响应。请求先保留稳定ID再发送；未知结果只重发同一请求。报告编辑保留expected_revision与草稿，冲突显式重载/另存。
+
 ## 主链路
 
 1. **独立入口**：选择来源/范围并提问 → F4 调查 → 证据画布呈现表图与事实 → 选择对象追问 → 编排结论与证据 → F2 保存和导出。
@@ -49,13 +58,13 @@ T1 在编码前冻结入口/路由、上下文交接、浏览器消息和组件�
 
 ## Feature Tasks
 
-- [ ] **T1：交付统一入口与上下文交接，使独立页面和探索页都能以准确的数据范围进入同一诊断会话。**
+- [x] **T1：交付统一入口与上下文交接，使独立页面和探索页都能以准确的数据范围进入同一诊断会话。**
   验收 A1/A2；冻结工作流可转换子集、上下文修订和可信结果交接，补齐 NPM 公开来源消费与双入口身份/选区映射。
-- [ ] **T2：交付可操作的对话与证据画布，使用户同时核对表格、图形、文字及计算依据并以图形选择继续调查。**
+- [x] **T2：交付可操作的对话与证据画布，使用户同时核对表格、图形、文字及计算依据并以图形选择继续调查。**
   验收 A3/A4/A8，复用 F2 渲染、F4 事件续读及既有探索快照计算，交付选区追问和诊断证据返回探索。
-- [ ] **T3：交付报告编排与历史阅读，使用户可编辑结论、选择证据并保存或导出在源数据变化后仍准确的诊断成果。**
+- [x] **T3：交付报告编排与历史阅读，使用户可编辑结论、选择证据并保存或导出在源数据变化后仍准确的诊断成果。**
   验收 A5/A6；复用 F2 的 Markdown/PDF 和固定保存语义。
-- [ ] **T4：交付双入口的完整真实诊断体验，使独立部署、探索往返和异常恢复在声明环境下均有可复核的用户操作证据。**
+- [x] **T4：交付双入口的完整真实诊断体验，使独立部署、探索往返和异常恢复在声明环境下均有可复核的用户操作证据。**
   验收 A1～A8，包含独立静态包与内嵌部署、实际模型闭环、浏览器交互及受影响的既有探索回归。
 
 ## 验收锚点与依赖
@@ -77,4 +86,23 @@ T1 在编码前冻结入口/路由、上下文交接、浏览器消息和组件�
 
 ## 完成证据
 
-2026-11-26 整体检视补齐探索可信交接、结果回到探索、事件恢复和静态包部署边界；尚无工作台实现、真实浏览器或模型验收证据，T1～T4 均待办。
+2026-12-02：T1～T4、A1～A8全部完成。使用步骤与当前边界见[交互诊断工作台](../../docs/diagnosis-workspace.md)。
+
+- 构建：标准`cmake -B build src`及定向workspace/Web/exploration、Agent包、F2契约和DataFrame计算目标通过；`diagnosis_workspace_package`产出独立静态包，仓库外解包以正式框架运行及可信跨域嵌入均通过。一键脚本五个正式进程保持运行，启动无需模型调用。
+- 共享契约修正：F4强制保留scope.filters并拒绝OR扩大范围；复现后修正F1可选reference_context读取及新报告expected_revision=0提示契约，新增HTTP边界负向断言；Agent contract共35项通过。来源目录按F1单页大小动态分页，无静默丢失来源。
+- 标准回归：`20261202T042746Z-aab7da80`执行40项（21业务+19环境fixture），39通过、1项探索画布高度失败；将新增对象选择移入弹出面板后，`20261202T043351Z-b78319d0`重跑4项受影响业务及4个fixture为8/8、零跳过/未执行，源码与产物稳定；既有探索25项浏览器检查全部通过，原阈值未改。最终21项业务均有通过记录，选择与最终产物摘要见本地`acceptance.json`。
+- 回归清单：workspace contract/evidence/entry/conversation/recovery/delivery；Agent contract/lifecycle/delivery（contract内35项断言）；artifact store/contract/renderer/browser/export_renderer/export_browser；visualization entry/compute/client/chart/experience/dataframe_workflow。标准入口为`tools/test.sh all --location native --jobs 1 --filter '<该精确清单>'`，完整命令及逐项结果保存在下述日志，无其他数据库/Kafka/容器矩阵。
+
+| 锚点 | 已执行证据 |
+| --- | --- |
+| A1/A2 | 来源/结构/同名对象/伪造结果/旧快照/权限及迟到响应断言；公开视图实际绘图与双入口交接；大来源目录按F1大小限制分页，8项JS契约全部通过 |
+| A3/A4 | 真实Agent/F1/F2、鼠标图形点击后同会话对象范围从2缩为1；原模型同会话选区追问保存新表图；F2八图既有回归继续通过 |
+| A5 | 真实浏览器固定表图、重排、人工结论、修订2保存；并发修订3触发冲突保留草稿；另存副本；Markdown ZIP和PDF实际下载并读取文本 |
+| A6 | 浏览器真实断网重连/取消，强杀Agent后磁盘恢复并显式继续，丢失HTTP响应按原请求重试仅一次受理；游标409重同步、刷新不重复产物，Agent不可用仍阅读和编排报告 |
+| A7 | 原统一配置gpt-6.1-sol/low，正式一键服务和NPM处理真实Dns.pcap；独立、选区追问、探索选区内嵌共3运行completed，实际表图及往返通过；最终UI只读核验未增加模型调用 |
+| A8 | 保存证据排序/筛选/绘图复用现有只读DataFrame引擎；原源视图离线仍计算，输入证据ID与摘要保留，原证据不变；int64、38位小数及NULL断言通过 |
+
+- 模型事实核对：源SQLite公开关系仅1条`response_only`；服务端`count(entity_instance_id)=1`，原始`latency_ns=NULL`及对应claims不变；三份报告均含明确未确认的候选、反证、缺口及下一步，不把缺失观测判为根因。原模型三运行估算共`$0.7508912`；此前保守累计`$33.474819`，当前累计`$34.2257102`，$50授权内剩余估算`$15.7742898`；实际提供方账单未知。
+- 本地证据缓存（全部忽略提交）：`evidence/diagnosis-workspace/`下w8/w9/w10构建/恢复/部署日志、`final-regression.log`、`w10-regression.log`、`acceptance.json`及`real-20261202T042418Z/`中的逐运行状态、报告、证据、截图、fact-check/review/cost和最终只读核验；标准summary位于`evidence/test-environment/<上述run_id>/`。使用步骤不依赖此缓存。
+- Diff审查：仅本次Feature改动；Ruff、所有新增C++与既有修改行clang-format、`git diff --check`通过。未提交或推送。
+- 当前边界：Linux原生、SQLite/DNS、单实例；交接表达式/派生字段/时间桶/直方图/无共享租约DataFrame快照明确拒绝。既有探索合成“行数”表达式拒绝已隔离记录到工作台，实际验收使用明确原始实体字段计数；未夹带修复该独立问题。

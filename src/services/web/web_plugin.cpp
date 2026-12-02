@@ -49,6 +49,9 @@ int WebPlugin::Option(const char* arg) {
         else if (key == "visualization_upstream") {
             if (!ValidExplorationUpstream(val)) return -1;
             visualization_upstream_ = val;
+        } else if (key == "workspace_upstream") {
+            if (!ValidExplorationUpstream(val)) return -1;
+            workspace_upstream_ = val;
         } else if (key == "pcap_upload_max_bytes") {
             if (!ParsePositiveUint64(val, &pcap_upload_max_bytes_)) return -1;
         } else if (key == "gateway") {
@@ -68,6 +71,7 @@ int WebPlugin::Option(const char* arg) {
 
 int WebPlugin::Load(IQuerier* /* querier */) {
     server_.SetVisualizationUpstream(visualization_upstream_);
+    server_.SetWorkspaceUpstream(workspace_upstream_);
     server_.SetWorkerAddress(worker_host_, worker_port_);
     server_.SetSchedulerAddress(gateway_host_, gateway_port_);
     server_.SetUploadDir(upload_dir_);

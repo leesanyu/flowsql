@@ -144,7 +144,17 @@ add_custom_target(diagnosis_host_package
     COMMENT "Build external diagnosis host tools, configuration and skills"
     VERBATIM)
 
+add_custom_target(diagnosis_agent_package
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/diagnosis_agent/package.py
+        --output ${CMAKE_BINARY_DIR}/output/flowsql-diagnosis-agent.tar.gz
+    COMMENT "Build independent diagnosis Agent source package"
+    VERBATIM)
+
+add_subdirectory(${CMAKE_SOURCE_DIR}/services/diagnosis_workspace ${CMAKE_BINARY_DIR}/diagnosis_workspace)
+
 if(BUILD_TESTING)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_diagnosis_workspace ${CMAKE_BINARY_DIR}/test_diagnosis_workspace)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_diagnosis_agent ${CMAKE_BINARY_DIR}/test_diagnosis_agent)
     if(FLOWSQL_FLOW_LABELING_AVAILABLE)
         add_subdirectory(${CMAKE_SOURCE_DIR}/tests/test_flow_labeling ${CMAKE_BINARY_DIR}/test_flow_labeling)
     endif()

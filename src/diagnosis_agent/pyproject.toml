@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowsql-diagnosis-agent"
+version = "0.1.0"
+description = "Independent evidence-based FlowSQL diagnosis service"
+requires-python = ">=3.11"
+dependencies = [
+  "langgraph==1.2.24",
+  "langgraph-checkpoint-sqlite==3.1.3",
+  "langchain-openai==1.8.5",
+  "fastapi==0.165.0",
+  "uvicorn==0.55.0",
+  "httpx==0.29.0",
+  "jsonschema>=4.20,<5",
+]
+
+[project.scripts]
+flowsql-diagnosis-agent = "flowsql_diagnosis_agent.server:main"
+
+[tool.setuptools]
+packages = ["flowsql_diagnosis_agent"]
+py-modules = ["diagnosis_models"]
+
+[tool.setuptools.package-data]
+flowsql_diagnosis_agent = ["resources/**/*.json", "resources/**/*.md"]

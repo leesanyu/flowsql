@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 const routes = [
   { path: '/', redirect: '/dashboard' },
   { path: '/explore', name: 'Explore', component: { render: () => null } },
+  { path: '/diagnose', name: 'Diagnose', component: { render: () => null } },
   { path: '/dashboard', name: 'Dashboard', component: () => import('../views/Dashboard.vue') },
   { path: '/semantics', name: 'DataSemantics', component: () => import('../views/DataSemantics.vue') },
   { path: '/channels', name: 'Channels', component: () => import('../views/Channels.vue') },

@@ -1,0 +1,13 @@
+{
+  "host": "127.0.0.1",
+  "port": 18805,
+  "upstream_url": "http://127.0.0.1:18803",
+  "models": "../diagnosis-skills/models.json",
+  "state_path": "../../state/diagnosis-agent.sqlite",
+  "bindings": [
+    {"principal": "analyst", "token_env": "FLOWSQL_AGENT_TOKEN", "upstream_token_env": "FLOWSQL_ACCESS_TOKEN"}
+  ],
+  "budget": {"seconds": 180, "tool_calls": 80, "model_calls": 48, "output_tokens": 16000, "context_bytes": 1000000, "estimated_usd": 1.5},
+  "limits": {"sessions": 1000, "messages": 64, "events": 2000, "disk_bytes": 1073741824},
+  "data_policy": "只向配置的模型提供当前主体获准且会话明确选定的来源说明、有界查询结果与已保存证据；不要传入模型无权接收的数据。"
+}

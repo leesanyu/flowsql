@@ -37,7 +37,7 @@ export function computationClient(source, notify, fail) {
             ...(source.snapshot_id ? { snapshot_id: source.snapshot_id } : {}),
             workflow_version: contract.workflow_version, workflow, detail_mode: source.detail_mode || 'complete' }) })
         if (generation !== epoch || !enabled) throw new DOMException('查询已被替代', 'AbortError')
-        if (sequence === latest) notify(result)
+        if (sequence === latest) notify(result, structuredClone(workflow))
         return result.rows
       } catch (error) {
         if (error.name !== 'AbortError' && generation === epoch && sequence === latest) {

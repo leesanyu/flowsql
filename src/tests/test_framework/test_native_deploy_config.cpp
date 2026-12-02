@@ -134,12 +134,18 @@ bool ExpectSchedulerRuntime(const flowsql::gateway::ServiceConfig& service, cons
     return ok;
 }
 
-bool ExpectWebUploadRoot(const flowsql::gateway::ServiceConfig& service, const std::string& deployment) {
+bool ExpectWebEntryOptions(const flowsql::gateway::ServiceConfig& service, const std::string& deployment) {
     const std::string* web = FindPlugin(service, "libflowsql_web.so");
     bool ok = Expect(web != nullptr, deployment + " must load Web");
     if (!web) return false;
 
     const std::string option = PluginOption(*web);
+    ok = Expect(option.find("port=8081;") != std::string::npos,
+                deployment + " must preserve the main Web entry on port 8081") &&
+         ok;
+    ok = Expect(option.find("workspace_upstream=http://127.0.0.1:18818") != std::string::npos,
+                deployment + " must connect the main Web entry to the diagnosis workspace") &&
+         ok;
     ok = Expect(option.find("upload_dir=" + std::string(kUploadRoot)) != std::string::npos,
                 deployment + " Web must use the runtime-relative upload root") &&
          ok;
@@ -207,7 +213,7 @@ bool TestSingleProcessConfig() {
     ok = Expect(all != nullptr, "single-process deployment must contain the all service") && ok;
     if (!all) return false;
     const bool providers_ok = ExpectSchedulerRuntime(*all, "single-process deployment", kSingleCatalogOption);
-    const bool web_ok = ExpectWebUploadRoot(*all, "single-process deployment");
+    const bool web_ok = ExpectWebEntryOptions(*all, "single-process deployment");
     return providers_ok && web_ok && ok;
 }
 
@@ -225,7 +231,7 @@ bool TestGuardianConfig() {
     ok = Expect(FindPlugin(*gateway, kFlowLabelingPlugin) == nullptr, "Guardian Gateway must not load Flow Labeling") &&
          ok;
     ok = Expect(FindPlugin(*web, kFlowLabelingPlugin) == nullptr, "Guardian Web must not load Flow Labeling") && ok;
-    const bool web_ok = ExpectWebUploadRoot(*web, "Guardian deployment");
+    const bool web_ok = ExpectWebEntryOptions(*web, "Guardian deployment");
     const bool providers_ok = ExpectSchedulerRuntime(*scheduler, "Guardian deployment", kCatalogOption);
     return web_ok && providers_ok && ok;
 }
