@@ -52,6 +52,16 @@ class DeliveryTest(unittest.TestCase):
                 ).read_bytes(),
                 (ROOT / "skills/flowsql-dns-diagnosis/SKILL.md").read_bytes(),
             )
+            resources = source / "flowsql_diagnosis_agent/resources"
+            definitions = json.loads(
+                (resources / "config/diagnosis-skills/catalog.json").read_text()
+            )
+            self.assertEqual(len(definitions), 3)
+            for definition in definitions:
+                path = Path("skills") / definition["skill_id"] / "SKILL.md"
+                self.assertEqual(
+                    (resources / path).read_bytes(), (ROOT / path).read_bytes()
+                )
             # Build an actual wheel and install to an isolated site, retaining only this environment's dependencies.
             subprocess.run(
                 [
@@ -86,7 +96,10 @@ class DeliveryTest(unittest.TestCase):
             script = (
                 "import sys;sys.path.insert(0,"
                 + repr(str(root / "site"))
-                + ");from flowsql_diagnosis_agent.server import resources;import diagnosis_models;print(resources()[1]);print(diagnosis_models.__file__)"
+                + ");from flowsql_diagnosis_agent.server import resources;import diagnosis_models;print(resources()[1]);print(diagnosis_models.__file__);"
+                "from flowsql_diagnosis_agent import skills;from pathlib import Path;"
+                "registry=skills.SkillRegistry(Path(skills.__file__).parent/'resources');"
+                "assert len(registry.list(set()))==3;print([s['skill_id'] for s in registry.list(set())])"
             )
             probe = subprocess.run(
                 [sys.executable, "-I", "-c", script],
@@ -98,6 +111,8 @@ class DeliveryTest(unittest.TestCase):
             )
             self.assertIn(str(root / "site"), probe.stdout)
             self.assertNotIn(str(ROOT), probe.stdout)
+            self.assertIn("flowsql-source-correlation", probe.stdout)
+            self.assertIn("flowsql-baseline-comparison", probe.stdout)
 
 
 if __name__ == "__main__":

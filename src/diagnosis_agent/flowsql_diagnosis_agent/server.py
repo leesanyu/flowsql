@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
-import hashlib
 import hmac
 import json
 import logging
@@ -22,9 +21,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from .config import Configuration, Issue, Request
+from .config import Configuration, Control, Issue, Message, Request
+from .context import prepare_context
 from .runtime import Investigation
-from .store import ACTIVE, Store, encode
+from .skills import SkillRegistry
+from .store import ACTIVE, Store, encode, fingerprint
 from .tools import Backend, Tools
 
 RESOURCE_ROOT = Path(__file__).parent / "resources"
@@ -34,9 +35,7 @@ def resources():
     root = (
         RESOURCE_ROOT if RESOURCE_ROOT.exists() else Path(__file__).resolve().parents[3]
     )
-    skill = root / "skills/flowsql-dns-diagnosis"
-    documents = sorted(skill.rglob("*.md"))
-    content = "\n\n".join(path.read_text() for path in documents)
+    skills = SkillRegistry(root)
     contracts = []
     for name in ("agent-data-access", "diagnosis-artifacts"):
         contracts.extend(
@@ -45,8 +44,13 @@ def resources():
             ]
         )
     return (
-        content,
-        hashlib.sha256(content.encode()).hexdigest(),
+        skills,
+        fingerprint(
+            {
+                identity: value["content_hash"]
+                for identity, value in skills.contents.items()
+            }
+        ),
         {tool["name"] for tool in contracts},
     )
 
@@ -57,12 +61,30 @@ class Service:
     ):
         self.config, self.store, self.models, self.saver = config, store, models, saver
         self.model, self.backend_factory = model, backend_factory
-        self.skill, self.skill_id, self.approved = resources()
+        self.skills, self.skill_id, self.approved = resources()
         self.tasks = {}
+        self.started = {}
         self.semaphore = asyncio.Semaphore(4)
 
     def binding(self, principal):
         return next(b for b in self.config.bindings if b.principal == principal)
+
+    async def prepare(self, principal, request, previous=None):
+        from .config import credential
+
+        for identity in request.requested_skill_ids or []:
+            if identity not in self.skills.definitions:
+                raise Issue("SKILL_NOT_FOUND", 404)
+        backend = self.backend_factory(
+            self.config.upstream_url,
+            credential(self.binding(principal).upstream_token_env),
+        )
+        try:
+            return await prepare_context(
+                request.context, request.text, backend, previous
+            )
+        finally:
+            await backend.close()
 
     def launch(self, principal, sid, run):
         task = asyncio.create_task(self.drive(principal, sid, run))
@@ -90,6 +112,19 @@ class Service:
         if usage and usage.get("model_request_pending"):
             usage = {**usage, "estimated_usd": None}
         with self.store.db:
+            if (
+                waiting is None
+                and state == "waiting_input"
+                and error == "BUDGET_EXHAUSTED"
+            ):
+                waiting = self.store.question(
+                    session,
+                    "budget",
+                    "预算已耗尽，是否继续调查？",
+                    "本次运行已达到配置的执行预算",
+                    ["继续调查", "暂不继续"],
+                    "budget",
+                )
             session.update(
                 state=state,
                 error=error,
@@ -97,7 +132,15 @@ class Service:
                 pending_input=waiting,
             )
             if answer is not None:
-                session["messages"][-1]["answer"] = answer
+                message = next(
+                    item
+                    for item in reversed(session["messages"])
+                    if item["application_status"] == "applied"
+                )
+                message["answer"] = answer
+            self.store.finish_controls(session, state)
+            if state in {"failed", "interrupted", "authorization_required"}:
+                self.store.interrupt_activities(session, error or state)
             self.store.event(
                 session,
                 "RUN_ERROR"
@@ -111,6 +154,18 @@ class Service:
         investigation = None
         tools = None
         try:
+            self.started[sid] = run
+            session = self.store.get(principal, sid)
+            if session["state"] in {"pausing", "cancelling"}:
+                await self.finish_control(
+                    principal,
+                    sid,
+                    run,
+                    None,
+                    None,
+                    "pause" if session["state"] == "pausing" else "cancel",
+                )
+                return
             async with self.semaphore:
                 self.store.update(principal, sid, run, state="running")
                 binding = self.binding(principal)
@@ -132,12 +187,11 @@ class Service:
                     run,
                     tools,
                     self.models,
-                    self.skill,
+                    self.skills,
                     self.saver,
                     self.model,
                 )
                 answer = await investigation.execute()
-                await tools.reconcile_all()
                 self.finish(
                     principal,
                     sid,
@@ -149,35 +203,15 @@ class Service:
                 )
         except asyncio.CancelledError:
             session = self.store.get(principal, sid)
-            if session["state"] == "cancelling" and tools is not None:
-                try:
-                    async with asyncio.timeout(35):
-                        while True:
-                            try:
-                                await tools.reconcile_all(cancelling=True)
-                                break
-                            except Issue as error:
-                                if error.code != "OPERATION_STILL_RUNNING":
-                                    raise
-                                await asyncio.sleep(0.1)
-                    self.finish(
-                        principal,
-                        sid,
-                        run,
-                        "cancelled",
-                        usage=investigation.usage if investigation else None,
-                    )
-                except (Issue, TimeoutError):
-                    self.finish(
-                        principal,
-                        sid,
-                        run,
-                        "interrupted",
-                        "CANCELLATION_RECONCILIATION_REQUIRED",
-                        investigation.usage if investigation else None,
-                    )
-            elif session["state"] == "cancelling":
-                self.finish(principal, sid, run, "cancelled")
+            if session["state"] in {"pausing", "cancelling"}:
+                await self.finish_control(
+                    principal,
+                    sid,
+                    run,
+                    tools,
+                    investigation,
+                    "pause" if session["state"] == "pausing" else "cancel",
+                )
             else:
                 self.finish(
                     principal,
@@ -188,6 +222,15 @@ class Service:
                     investigation.usage if investigation else None,
                 )
         except Issue as error:
+            if error.code == "PAUSE_REQUESTED" or (
+                investigation is not None
+                and error.code in {"BUDGET_EXHAUSTED", "OPERATION_STILL_RUNNING"}
+                and self.store.get(principal, sid)["state"] == "pausing"
+            ):
+                await self.finish_control(
+                    principal, sid, run, tools, investigation, "pause"
+                )
+                return
             state = (
                 "authorization_required"
                 if error.code in {"AUTHORIZATION_REQUIRED", "CREDENTIAL_UNAVAILABLE"}
@@ -195,7 +238,7 @@ class Service:
                 if error.code
                 in {"OPERATION_RECONCILIATION_REQUIRED", "OPERATION_STILL_RUNNING"}
                 else "waiting_input"
-                if error.code == "BUDGET_EXHAUSTED"
+                if error.code in {"BUDGET_EXHAUSTED", "STEERING_REJECTED"}
                 else "failed"
             )
             self.finish(
@@ -205,9 +248,7 @@ class Service:
                 state,
                 error.code,
                 investigation.usage if investigation else None,
-                waiting="预算已耗尽；请明确是否继续。"
-                if state == "waiting_input"
-                else None,
+                waiting=investigation.waiting if investigation else None,
             )
         except TimeoutError:
             self.finish(
@@ -243,6 +284,61 @@ class Service:
                 "authorization_required",
             }:
                 await self.saver.adelete_thread(run)
+            if self.started.get(sid) == run:
+                self.started.pop(sid)
+
+    async def finish_control(self, principal, sid, run, tools, investigation, action):
+        usage = investigation.usage if investigation else None
+        try:
+            if tools is None:
+                if self.store.operations(sid, unfinished=True):
+                    raise Issue("OPERATION_RECONCILIATION_REQUIRED")
+            else:
+                await self.settle(tools, cancelling=action == "cancel")
+            self.finish(
+                principal,
+                sid,
+                run,
+                "paused" if action == "pause" else "cancelled",
+                usage=usage,
+                waiting=investigation.waiting
+                if investigation and action == "pause"
+                else None,
+            )
+        except asyncio.CancelledError:
+            if (
+                action == "pause"
+                and self.store.get(principal, sid)["state"] == "cancelling"
+            ):
+                await self.finish_control(
+                    principal, sid, run, tools, investigation, "cancel"
+                )
+            else:
+                self.finish(
+                    principal, sid, run, "interrupted", "PROCESS_INTERRUPTED", usage
+                )
+        except (Issue, TimeoutError):
+            self.finish(
+                principal,
+                sid,
+                run,
+                "interrupted",
+                "PAUSE_RECONCILIATION_REQUIRED"
+                if action == "pause"
+                else "CANCELLATION_RECONCILIATION_REQUIRED",
+                usage,
+            )
+
+    async def settle(self, tools, cancelling=False):
+        async with asyncio.timeout(35):
+            while True:
+                try:
+                    await tools.reconcile_all(cancelling=cancelling)
+                    return
+                except Issue as error:
+                    if error.code != "OPERATION_STILL_RUNNING":
+                        raise
+                    await asyncio.sleep(0.1)
 
     async def shutdown(self):
         for task in list(self.tasks.values()):
@@ -269,6 +365,7 @@ def create_app(config, model=None, backend_factory=Backend):
         async with AsyncSqliteSaver.from_conn_string(
             str(config.state_path) + ".graph"
         ) as saver:
+            await saver.setup()
             service = Service(config, store, models, saver, model, backend_factory)
             app.state.service = service
             try:
@@ -336,17 +433,56 @@ def create_app(config, model=None, backend_factory=Backend):
         return {
             "status": "ready",
             "runtime": "langgraph",
-            "skill_sha256": service.skill_id,
+            "skill_catalog_sha256": service.skill_id,
             "model": service.models.data["codex"]["model"],
             "deployment": "single_instance",
         }
 
     identity_dependency = Depends(identity)
 
+    async def skill_info(principal, session_id, skill_id=None):
+        service = app.state.service
+        session = service.store.get(principal, session_id) if session_id else None
+        from .config import credential
+
+        backend = service.backend_factory(
+            service.config.upstream_url,
+            credential(service.binding(principal).upstream_token_env),
+        )
+        try:
+            published = await backend.request()
+            capabilities = {
+                tool["name"] for tool in published["tools"]
+            } & service.approved
+        finally:
+            await backend.close()
+        if skill_id is not None:
+            return service.skills.detail(skill_id, capabilities, session)
+        return {"items": service.skills.list(capabilities, session)}
+
+    @app.get("/skills")
+    async def skill_list(session_id: str | None = None, principal=identity_dependency):
+        return await skill_info(principal, session_id)
+
+    @app.get("/skills/{skill_id}")
+    async def skill_detail(
+        skill_id: str, session_id: str | None = None, principal=identity_dependency
+    ):
+        return await skill_info(principal, session_id, skill_id)
+
     @app.post("/sessions")
     async def create(request: Request, principal=identity_dependency):
         service = app.state.service
-        session, replay = service.store.create(principal, request)
+        previous = service.store.lookup_request(
+            principal, "create", request.request_id, fingerprint(request.model_dump())
+        )
+        if previous:
+            return {
+                "session": service.store.get(principal, previous["sid"]),
+                "replayed": True,
+            }
+        context = await service.prepare(principal, request)
+        session, replay = service.store.create(principal, request, context)
         if not replay:
             service.launch(principal, session["session_id"], session["run_id"])
         return {"session": session, "replayed": replay}
@@ -363,36 +499,98 @@ def create_app(config, model=None, backend_factory=Backend):
     async def snapshot(sid: str, principal=identity_dependency):
         return app.state.service.store.get(principal, sid)
 
+    @app.get("/sessions/{sid}/activities")
+    async def activities(
+        sid: str,
+        after: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=100),
+        principal=identity_dependency,
+    ):
+        return app.state.service.store.activities(principal, sid, after, limit)
+
     async def submit(sid, request, principal, action):
         service = app.state.service
-        session, replay = service.store.start(principal, sid, request, action)
+        session = service.store.get(principal, sid)
+        previous = service.store.lookup_request(
+            principal,
+            sid + ":" + action,
+            request.request_id,
+            fingerprint(request.model_dump()),
+        )
+        if previous:
+            return message_receipt(session, action, request.request_id, True)
+        if request.expected_context_revision != session["context_revision"]:
+            raise Issue("CONTEXT_CONFLICT")
+        if session["state"] in ACTIVE and (
+            action != "message" or session["state"] == "cancelling"
+        ):
+            raise Issue("SESSION_BUSY")
+        context = await service.prepare(principal, request, session["context"])
+        if (
+            service.store.get(principal, sid)["context_revision"]
+            != session["context_revision"]
+        ):
+            raise Issue("CONTEXT_CONFLICT")
+        current = service.store.get(principal, sid)
+        if action == "message" and current["state"] in {
+            "queued",
+            "running",
+            "pausing",
+            "paused",
+        }:
+            session, replay, _ = service.store.enqueue(principal, sid, request)
+            return JSONResponse(
+                message_receipt(session, action, request.request_id, replay),
+                status_code=202,
+            )
+        context["revision"] = current["context_revision"] + 1
+        session, replay = service.store.start(principal, sid, request, action, context)
         if not replay:
             service.launch(principal, sid, session["run_id"])
-        return {"session": session, "replayed": replay}
+        return message_receipt(session, action, request.request_id, replay)
+
+    def message_receipt(session, action, request_id, replay):
+        message = next(
+            item
+            for item in session["messages"]
+            if item["action"] == action and item["request_id"] == request_id
+        )
+        return {
+            "session": session,
+            "replayed": replay,
+            "message_id": message["message_id"],
+            "status": message["application_status"],
+        }
 
     @app.post("/sessions/{sid}/messages")
-    async def message(sid: str, request: Request, principal=identity_dependency):
+    async def message(sid: str, request: Message, principal=identity_dependency):
         return await submit(sid, request, principal, "message")
 
     @app.post("/sessions/{sid}/continue")
-    async def resume(sid: str, request: Request, principal=identity_dependency):
+    async def resume(sid: str, request: Message, principal=identity_dependency):
         return await submit(sid, request, principal, "continue")
 
-    @app.post("/sessions/{sid}/cancel")
-    async def cancel(sid: str, principal=identity_dependency):
+    @app.post("/sessions/{sid}/pause")
+    async def pause(sid: str, request: Control, principal=identity_dependency):
         service = app.state.service
-        session = service.store.get(principal, sid)
-        if session["state"] == "queued" and sid not in service.tasks:
-            return service.store.update(
-                principal, sid, session["run_id"], state="cancelled"
-            )
-        if session["state"] in ACTIVE:
-            session = service.store.update(
-                principal, sid, session["run_id"], state="cancelling"
-            )
+        queued = service.store.get(principal, sid)["state"] == "queued"
+        session, replay = service.store.control(principal, sid, "pause", request)
+        if not replay and queued and sid in service.started:
             service.tasks[sid].cancel()
-        elif session["state"] == "interrupted":
-            raise Issue("RECONCILIATION_REQUIRED")
+        return session
+
+    @app.post("/sessions/{sid}/cancel")
+    async def cancel(sid: str, request: Control, principal=identity_dependency):
+        service = app.state.service
+        already_cancelling = service.store.get(principal, sid)["state"] == "cancelling"
+        session, replay = service.store.control(principal, sid, "cancel", request)
+        if (
+            not replay
+            and not already_cancelling
+            and session["state"] == "cancelling"
+            and sid in service.started
+        ):
+            service.tasks[sid].cancel()
         return session
 
     @app.get("/sessions/{sid}/events")
@@ -465,7 +663,7 @@ def main():
                     {
                         "status": "valid",
                         "model": models.data["codex"]["model"],
-                        "skill_sha256": resources()[1],
+                        "skill_catalog_sha256": resources()[1],
                     }
                 )
             )

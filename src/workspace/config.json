@@ -1,6 +1,4 @@
 {
-  "data_url": "",
-  "agent_url": "/agent",
   "exploration_url": "/exploration/",
   "trusted_origins": []
 }

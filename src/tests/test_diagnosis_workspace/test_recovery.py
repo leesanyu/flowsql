@@ -25,8 +25,7 @@ def main():
             private,
             {
                 "direct": fixture.url("workspace"),
-                "token": fixture.tokens["alice"],
-                "agent_token": fixture.tokens["agent"],
+                "logins": fixture.login_secrets,
             },
         )
         phase = evidence / "phase"

@@ -1,4 +1,4 @@
-import { formatCell, fieldFormat } from "./model.js";
+import { formatCell, fieldFormat, provenanceSummary } from "./model.js";
 import { renderSvg } from "./svg.js";
 
 const html = (value) =>
@@ -184,6 +184,7 @@ export function buildDocument({ report, evidence }) {
   append("## 证据目录", '<section class="basis"><h2>证据目录</h2>');
   evidence.forEach((e, index) => {
     text(`证据 ${e.evidence_id} · SHA256 ${e.content_sha256}`, "h3");
+    for (const line of provenanceSummary(e.basis)) text(line);
     details(
       "字段、来源与保存信息",
       Object.fromEntries(

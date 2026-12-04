@@ -14,10 +14,71 @@
 #include <framework/interfaces/istream_factory.h>
 #include <framework/interfaces/istream_manager.h>
 #include <sys/stat.h>
+#include <algorithm>
 #include <set>
 
 namespace flowsql::access {
 using namespace dataset;
+namespace {
+// Public source descriptions expose relations only after resolving authorized targets.
+void HideRelations(Value& document, Alloc& a) {
+    if (!document.IsObject() || !document.HasMember("entity")) return;
+    auto& entity = document["entity"];
+    if (!entity.HasMember("relations")) return;
+    auto unknown = Parse(R"({"state":"unknown","value":null})");
+    Set(entity, "relations", Copy(unknown, a), a);
+}
+void HideProducerRelations(Value& structure, Alloc& a) {
+    if (structure.HasMember("producer_metadata") && structure["producer_metadata"].HasMember("default_dictionary"))
+        HideRelations(structure["producer_metadata"]["default_dictionary"], a);
+}
+const Value* CurrentSemantics(const Value& detail) {
+    if (!detail.HasMember("semantics")) return nullptr;
+    const auto& semantics = detail["semantics"];
+    if (Get(semantics["description"], "state") != "present" || !semantics["description"]["document"].IsObject())
+        return nullptr;
+    // Producer metadata can enrich source_revision; compare physical identity/schema,
+    // while preserving the independent semantic basis in description_refs.
+    const auto& structure = semantics["structure"];
+    if (!detail.HasMember("object_key") || detail["object_key"] != structure["object_key"] ||
+        Get(detail, "schema_fingerprint") != Get(structure, "schema_fingerprint"))
+        return nullptr;
+    return &semantics;
+}
+std::map<std::string, std::string> FieldMap(const Value& detail, const Value& semantics) {
+    std::map<std::string, std::string> result;
+    for (const auto& field : semantics["description"]["document"]["fields"].GetArray()) {
+        const auto id = Get(field, "field_id");
+        const auto& context = semantics["context"];
+        const auto name = context.HasMember("binding")
+                              ? Get(context["binding"]["field_map"], id.c_str(), Get(field, "name"))
+                              : Get(field, "name");
+        for (rapidjson::SizeType i = 0; i < detail["fields"].Size(); ++i)
+            if (Get(detail["fields"][i], "name") == name) result.emplace(id, "f" + std::to_string(i));
+    }
+    return result;
+}
+Json Reference(const Source& source) {
+    Json ref(rapidjson::kObjectType);
+    Set(ref, "source_id", source.id, ref.GetAllocator());
+    Set(ref, "source_revision", source.revision, ref.GetAllocator());
+    return ref;
+}
+void RelationBasis(Value& relation, const char* side, const Value& semantics,
+                   const std::map<std::string, std::string>& fields, Alloc& a) {
+    Value constraint(rapidjson::kObjectType), mapping(rapidjson::kObjectType), reference(rapidjson::kObjectType);
+    Set(constraint, "side", side, a);
+    auto entity = Copy(semantics["description"]["document"]["entity"], a);
+    entity.RemoveMember("relations");
+    constraint.AddMember("entity", entity, a);
+    for (const auto& [id, field] : fields) Set(mapping, id.c_str(), field, a);
+    constraint.AddMember("field_map", mapping, a);
+    relation["constraints"].PushBack(constraint, a);
+    Set(reference, "side", side, a);
+    reference.AddMember("basis", Copy(semantics["basis"], a), a);
+    relation["description_refs"].PushBack(reference, a);
+}
+}  // namespace
 bool DataAccessPlugin::Permitted(const Source& source, const std::string& operation) const {
     for (const auto& name : (*source.grant)["operations"].GetArray())
         if (name == operation.c_str()) return true;
@@ -270,6 +331,24 @@ Json DataAccessPlugin::SourceJson(const Source& source) {
         size_t index = 0;
         for (auto& field : description["fields"].GetArray()) Set(field, "field_id", "f" + std::to_string(index++), a);
     }
+    HideProducerRelations(description, a);
+    if (description.HasMember("semantics")) {
+        auto& semantics = description["semantics"];
+        HideRelations(semantics["description"]["document"], a);
+        if (semantics.HasMember("structure")) HideProducerRelations(semantics["structure"], a);
+        auto& context = semantics["context"];
+        if (context.HasMember("reference_context")) {
+            // Resolving a dictionary also materializes its related dictionaries.
+            // They have no independent source grant and must not escape this boundary.
+            auto& references = context["reference_context"];
+            for (auto item = references.Begin(); item != references.End();) {
+                if (Get(*item, "schema_id") == "flowsql.data-dictionary")
+                    item = references.Erase(item);
+                else
+                    ++item;
+            }
+        }
+    }
     Value capabilities(rapidjson::kObjectType);
     const bool query = source.kind == "database_table" || source.kind == "dataframe";
     for (const auto* operation : {"describe", "query", "analyze", "consume", "capture", "publish", "write"}) {
@@ -293,6 +372,69 @@ Json DataAccessPlugin::SourceJson(const Source& source) {
         capabilities.AddMember(Value(operation, a), capability, a);
     }
     output.AddMember("capabilities", capabilities, a);
+    return output;
+}
+Json DataAccessPlugin::DescribeSource(const Subject& subject, const Value& reference) {
+    const auto id = Required(reference, "source_id"), revision = Required(reference, "source_revision");
+    const auto sources = Sources(subject);
+    const auto found =
+        std::find_if(sources.begin(), sources.end(), [&](const auto& source) { return source.id == id; });
+    if (found == sources.end()) throw AccessError("FORBIDDEN", "source is outside this subject's grant", 403);
+    if (found->revision != revision)
+        throw AccessError("SOURCE_CHANGED", "source revision changed; discover again", 409);
+    auto output = SourceJson(*found);
+    auto& a = output.GetAllocator();
+    output.AddMember("relations", Value(rapidjson::kArrayType), a);
+    Set(output, "relation_state", "unknown", a);
+    const auto detail = Parse(found->description);
+    const auto* semantics = CurrentSemantics(detail);
+    if (!semantics) return output;
+    const auto& declared = (*semantics)["description"]["document"]["entity"]["relations"];
+    const auto state = Get(declared, "state");
+    Set(output, "relation_state", state, a);
+    if (state != "declared") return output;
+    const auto left_fields = FieldMap(detail, *semantics);
+    bool unresolved = false;
+    for (const auto& relation : declared["value"].GetArray()) {
+        bool resolved = false;
+        for (const auto& candidate : sources) {
+            const auto target = Parse(candidate.description);
+            const auto* right = CurrentSemantics(target);
+            if (!candidate.available || !right ||
+                Get((*right)["basis"], "dictionary_ref") != Get(relation, "dictionary_ref"))
+                continue;
+            const auto right_fields = FieldMap(target, *right);
+            std::map<std::string, std::string> keys;
+            for (const auto& pair : relation["field_map"].GetObject()) {
+                const auto left = left_fields.find(pair.name.GetString()),
+                           other = right_fields.find(pair.value.GetString());
+                if (left == left_fields.end() || other == right_fields.end()) break;
+                keys.emplace(left->second, other->second);
+            }
+            if (keys.empty() || keys.size() != relation["field_map"].MemberCount()) continue;
+            Value normalized(rapidjson::kObjectType), columns(rapidjson::kArrayType);
+            normalized.AddMember("left", Copy(Reference(*found), a), a);
+            normalized.AddMember("right", Copy(Reference(candidate), a), a);
+            for (const auto& [left, other] : keys) {
+                Value pair(rapidjson::kObjectType);
+                Set(pair, "left_field_id", left, a);
+                Set(pair, "right_field_id", other, a);
+                columns.PushBack(pair, a);
+            }
+            normalized.AddMember("keys", columns, a);
+            Set(normalized, "cardinality", "unknown", a);
+            normalized.AddMember("constraints", Value(rapidjson::kArrayType), a);
+            normalized.AddMember("description_refs", Value(rapidjson::kArrayType), a);
+            RelationBasis(normalized, "left", *semantics, left_fields, a);
+            RelationBasis(normalized, "right", *right, right_fields, a);
+            output["relations"].PushBack(normalized, a);
+            resolved = true;
+        }
+        if (!resolved) unresolved = true;
+    }
+    if (unresolved) Set(output, "relation_state", "partial", a);
+    if (Encode(output).size() > 1024 * 1024)
+        throw AccessError("RESULT_PAGE_LIMIT", "source description exceeds 1 MiB", 413);
     return output;
 }
 }  // namespace flowsql::access

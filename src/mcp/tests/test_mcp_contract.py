@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import zipfile
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -456,6 +457,10 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             "CREATE TABLE sales(id INTEGER,amount REAL,day TEXT);"
             "INSERT INTO sales VALUES(1,8.75,'2026-11-01'),(2,2.25,'2026-11-02'),(9223372036854775807,NULL,NULL);"
             "CREATE VIEW sales_view AS SELECT * FROM sales;"
+            "CREATE TABLE customers(id INTEGER,region INTEGER);"
+            "INSERT INTO customers VALUES(1,7),(2,8);"
+            "CREATE TABLE regions(id INTEGER,label TEXT);"
+            "INSERT INTO regions VALUES(7,'east'),(8,'west');"
         )
     flow_port = free_port()
     flow_url = f"http://127.0.0.1:{flow_port}"
@@ -470,7 +475,7 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             },
             "operations": ["query"],
         }
-        for table in ("sales", "sales_view")
+        for table in ("sales", "sales_view", "customers", "regions")
     ]
     grants.append(
         {"locator": {"kind": "dataframe", "name": "orders"}, "operations": ["query"]}
@@ -619,13 +624,29 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             ClientSession(read, write) as session,
         ):
             await session.initialize()
-            listing = await session_call(session, "list_sources", {})
-            assert len(listing["sources"]) == 3
+            domains = await session_call(session, "list_access_domains", {})
+            assert len(domains["domains"]) == 1
+            domain = domains["domains"][0]
+            assert domain["label"] == "已授权数据"
+            listing = await session_call(
+                session, "list_sources", {"domain_id": domain["domain_id"]}
+            )
+            assert len(listing["sources"]) == 5
             sources = {
                 item["name"] + ":" + item["locator"].get("table", ""): item
                 for item in listing["sources"]
             }
             sales = sources["business:sales"]
+            description = await session_call(
+                session, "describe_source", {"source_ref": sales["source_ref"]}
+            )
+            assert description["relations"] == []
+            assert description["relation_state"] == "unknown"
+            denied = await session.call_tool(
+                "list_sources", {"domain_id": "not-granted"}
+            )
+            assert denied.isError
+            assert denied.structuredContent["error"]["code"] == "FORBIDDEN"
             frame = sources["orders:"]
             assert frame["description"]["schema_state"] == "pending"
             aggregate = [
@@ -673,6 +694,99 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
             )
             assert evidence["rows"] == data["rows"]
             assert evidence["content_sha256"] == data["content_sha256"]
+            inputs = []
+            for table in ("sales", "customers", "regions"):
+                source = sources["business:" + table]
+                described = await session_call(
+                    session, "describe_source", {"source_ref": source["source_ref"]}
+                )
+                assert described["source_ref"] == source["source_ref"]
+                submitted_input = await session_call(
+                    session,
+                    "query",
+                    {
+                        "request_id": "correlation-input-" + table,
+                        "source_ref": source["source_ref"],
+                        "workflow": [
+                            {
+                                "type": "view",
+                                "query": [{"op": "raw", "fields": ["f0", "f1"]}],
+                            }
+                        ],
+                    },
+                )
+                inputs.append(
+                    await wait_operation(session, submitted_input["operation_id"])
+                )
+            first_request = {
+                "request_id": "correlate-customers",
+                "left_result_ref": inputs[0]["result_ref"],
+                "right_result_ref": inputs[1]["result_ref"],
+                "operation": "left_join",
+                "keys": [{"left_field_id": "f0", "right_field_id": "f0"}],
+                "projection": [
+                    {"side": "left", "field_id": "f0", "as": "sale"},
+                    {"side": "left", "field_id": "f1", "as": "amount"},
+                    {"side": "right", "field_id": "f1", "as": "region"},
+                ],
+            }
+            first = await session_call(session, "correlate_results", first_request)
+            first = await wait_operation(session, first["operation_id"])
+            second_request = {
+                "request_id": "correlate-regions",
+                "left_result_ref": first["result_ref"],
+                "right_result_ref": inputs[2]["result_ref"],
+                "operation": "left_join",
+                "keys": [{"left_field_id": "f2", "right_field_id": "f0"}],
+                "projection": [
+                    {"side": "left", "field_id": "f0", "as": "sale"},
+                    {"side": "left", "field_id": "f1", "as": "amount"},
+                    {"side": "left", "field_id": "f2", "as": "region"},
+                    {"side": "right", "field_id": "f1", "as": "region_label"},
+                ],
+            }
+            second = await session_call(session, "correlate_results", second_request)
+            second = await wait_operation(session, second["operation_id"])
+            joined = await session_call(
+                session, "read_result", {"result_ref": second["result_ref"]}
+            )
+            with sqlite3.connect(database) as connection:
+                expected = connection.execute(
+                    "SELECT s.id,s.amount,c.region,r.label FROM sales s "
+                    "LEFT JOIN customers c ON s.id=c.id LEFT JOIN regions r ON c.region=r.id"
+                ).fetchall()
+            assert Counter(
+                tuple(None if cell is None else cell["value"] for cell in row)
+                for row in joined["rows"]
+            ) == Counter(
+                tuple(None if value is None else str(value) for value in row)
+                for row in expected
+            )
+            assert joined["basis"]["complete"] and "source" not in joined["basis"]
+            provenance = joined["basis"]["correlation"]
+            assert len(provenance["inputs"][0]["source_refs"]) == 2
+            assert len(provenance["inputs"][1]["source_refs"]) == 1
+            assert (
+                provenance["inputs"][0]["basis"]["correlation"]["inputs"][0][
+                    "result_ref"
+                ]
+                == inputs[0]["result_ref"]
+            )
+            joined_saved = await session_call(
+                session,
+                "save_evidence",
+                {
+                    "request_id": "persist-joined",
+                    "result_ref": second["result_ref"],
+                },
+            )
+            joined_evidence = await session_call(
+                session, "get_evidence", {"evidence_id": joined_saved["evidence_id"]}
+            )
+            assert (
+                joined_evidence["basis"] == joined["basis"]
+                and joined_evidence["rows"] == joined["rows"]
+            )
             report = await session_call(
                 session,
                 "save_report",
@@ -686,14 +800,23 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                             "purpose": "MCP roundtrip",
                             "observation": "historical",
                         },
-                        "evidence_ids": [saved["evidence_id"]],
+                        "evidence_ids": [
+                            saved["evidence_id"],
+                            joined_saved["evidence_id"],
+                        ],
                         "blocks": [
                             {
                                 "block_id": "table",
                                 "kind": "table",
                                 "evidence_id": saved["evidence_id"],
                                 "mapping": {},
-                            }
+                            },
+                            {
+                                "block_id": "joined",
+                                "kind": "table",
+                                "evidence_id": joined_saved["evidence_id"],
+                                "mapping": {},
+                            },
                         ],
                         "findings": [],
                         "author": {"kind": "program"},
@@ -707,6 +830,21 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                 persisted_report["owner"] == "alice"
                 and persisted_report["revision"] == 1
             )
+            selection = await session_call(
+                session,
+                "save_selection",
+                {
+                    "request_id": "select-joined",
+                    "report_id": report["report_id"],
+                    "report_revision": 1,
+                    "block_id": "joined",
+                    "rows": [0],
+                },
+            )
+            selected = await session_call(
+                session, "get_selection", {"selection_id": selection["selection_id"]}
+            )
+            assert selected["field_lineage"] == joined["basis"]["field_lineage"]
             export_arguments = {
                 "request_id": "mcp-offline-report",
                 "report_id": report["report_id"],
@@ -755,6 +893,11 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                     json.loads(archive.read("evidence/0.json"))["rows"] == data["rows"]
                 )
                 assert "通用统计结果" in archive.read("report.md").decode()
+                assert (
+                    json.loads(archive.read("evidence/1.json"))["basis"]
+                    == joined["basis"]
+                )
+                assert "关联：左连接" in archive.read("report.md").decode()
             async with httpx.AsyncClient(trust_env=False) as direct:
                 response = await direct.post(
                     flow_url + "/data-access/call",
@@ -774,6 +917,15 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                     headers={"Authorization": "Bearer " + BOB_FLOW},
                 )
                 assert bob.status_code == 404
+                correlation_retry = await direct.post(
+                    flow_url + "/data-access/call",
+                    json={"name": "correlate_results", "arguments": second_request},
+                    headers={"Authorization": "Bearer " + ALICE_FLOW},
+                )
+                assert correlation_retry.status_code == 200
+                assert (
+                    correlation_retry.json()["operation_id"] == second["operation_id"]
+                )
                 artifact_denied = await direct.post(
                     flow_url + "/data-access/call",
                     json={
@@ -871,6 +1023,10 @@ async def test_real_flowsql_query_snapshot_and_mcp_restart(
                 session, "get_evidence", {"evidence_id": saved["evidence_id"]}
             )
             assert durable["rows"] == data["rows"]
+            durable_join = await session_call(
+                session, "get_evidence", {"evidence_id": joined_saved["evidence_id"]}
+            )
+            assert durable_join == joined_evidence
             assert (
                 await session_call(
                     session, "get_report", {"report_id": report["report_id"]}

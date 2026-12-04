@@ -70,6 +70,32 @@ void Integrity(bool condition) {
     if (!condition)
         throw AccessError("RESULT_INTEGRITY", "source result types, content or completeness failed validation", 502);
 }
+void DataBasis(const Value& basis, unsigned depth = 0) {
+    Integrity(depth < 32 && basis.IsObject() && !Get(basis, "scope").empty());
+    if (basis.HasMember("correlation")) {
+        Integrity(!basis.HasMember("source") && basis.HasMember("complete") && basis["complete"].IsBool() &&
+                  basis["complete"].GetBool());
+        const auto& correlation = basis["correlation"];
+        Integrity(correlation.IsObject() && correlation.HasMember("complete") && correlation["complete"].IsBool() &&
+                  correlation["complete"].GetBool() && correlation.HasMember("inputs") &&
+                  correlation["inputs"].IsArray() && correlation["inputs"].Size() == 2 &&
+                  basis.HasMember("field_lineage") && basis["field_lineage"].IsArray());
+        for (const auto& input : correlation["inputs"].GetArray()) {
+            Integrity(input.IsObject() && !Get(input, "result_ref").empty() && input.HasMember("basis"));
+            const auto& child = input["basis"];
+            Integrity(child.IsObject() && child.HasMember("complete") && child["complete"].IsBool() &&
+                      child["complete"].GetBool());
+            DataBasis(child, depth + 1);
+        }
+    } else {
+        Integrity(basis.HasMember("source") && basis["source"].IsObject());
+        const auto& source = basis["source"];
+        Integrity(source.HasMember("description") && source["description"].IsObject() &&
+                  source.HasMember("source_ref") && source["source_ref"].IsObject() &&
+                  !Get(source["source_ref"], "source_id").empty() &&
+                  !Get(source["source_ref"], "source_revision").empty());
+    }
+}
 void Cell(const Value& cell) {
     if (cell.IsNull()) return;
     Integrity(cell.IsObject() && cell.MemberCount() == 2 && cell.HasMember("type") && cell.HasMember("value") &&
@@ -281,12 +307,15 @@ Json ArtifactPlugin::Capture(const std::string& principal, const std::string& re
         const bool manifest = Get(snapshot["basis"], "scope") == "analysis_manifest";
         Integrity(!manifest || (total == 0 && snapshot["fields"].Empty()));
         Integrity(!Get(snapshot["basis"], "scope").empty());
-        Integrity(manifest || (snapshot["basis"].HasMember("source") && snapshot["basis"]["source"].IsObject() &&
-                               snapshot["basis"]["source"].HasMember("description") &&
-                               snapshot["basis"]["source"]["description"].IsObject() &&
-                               snapshot["basis"]["source"].HasMember("source_ref") &&
-                               !Get(snapshot["basis"]["source"]["source_ref"], "source_id").empty() &&
-                               !Get(snapshot["basis"]["source"]["source_ref"], "source_revision").empty()));
+        if (!manifest) DataBasis(snapshot["basis"]);
+        if (snapshot["basis"].HasMember("field_lineage")) {
+            const auto& lineage = snapshot["basis"]["field_lineage"];
+            Integrity(lineage.IsArray() && lineage.Size() == snapshot["fields"].Size());
+            std::set<std::string> fields;
+            for (const auto& field : snapshot["fields"].GetArray()) fields.insert(Get(field, "field_id"));
+            for (const auto& origin : lineage.GetArray())
+                Integrity(origin.IsObject() && fields.erase(Get(origin, "field_id")) == 1);
+        }
         Set(snapshot, "evidence_kind", manifest ? "analysis_manifest" : "data", a);
         Set(snapshot, "result_ref", result, a);
         Set(snapshot, "content_sha256", digest, a);

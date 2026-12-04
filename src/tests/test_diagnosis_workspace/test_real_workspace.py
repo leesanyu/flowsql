@@ -43,8 +43,8 @@ def main():
         {
             "direct": app.endpoint("workspace"),
             "host": app.endpoint("web"),
-            "token": credentials["FLOWSQL_MANUAL_ACCESS_TOKEN"],
-            "agent_token": credentials["FLOWSQL_MANUAL_AGENT_TOKEN"],
+            "principal": "analyst",
+            "logins": {"analyst": credentials["FLOWSQL_MANUAL_LOGIN_SECRET"]},
             "resume_runs": json.loads((evidence / "runs.json").read_text())
             if len(sys.argv) > 2
             else [],
@@ -70,7 +70,7 @@ def main():
             if not path.exists():
                 snapshot = app.agent("/sessions/" + run["session_id"])
                 if snapshot["state"] in {"queued", "running", "cancelling"}:
-                    app.agent("/sessions/" + run["session_id"] + "/cancel", {})
+                    app.control(run["session_id"], "cancel")
                 path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2))
         sessions = [
             json.loads(path.read_text()) for path in evidence.glob("*-session.json")
@@ -130,7 +130,7 @@ def main():
             data = app.call("get_evidence", {"evidence_id": eid, "limit": 1000})
             assert data["evidence_kind"] == "data" and data["content_sha256"]
             assert data["basis"]["source"]["source_ref"] in [
-                s["source_ref"] for s in session["context"]["scopes"].values()
+                s["source_ref"] for s in session["context"]["source_bindings"]
             ]
             (evidence / (eid + "-evidence.json")).write_text(
                 json.dumps(data, ensure_ascii=False, indent=2)
@@ -158,9 +158,10 @@ def main():
                     )
                     assert row[fields[block["mapping"]["y"]]]["value"] == "1"
                     checked_count = True
-        if session["context"].get("selection_ids"):
+        if session["context"]["focus"]["selection_refs"]:
             assert any(
-                scope["filters"] for scope in session["context"]["scopes"].values()
+                binding["role"].startswith("selection:")
+                for binding in session["context"]["source_bindings"]
             )
     assert checked_raw and checked_count
     (evidence / "fact-check.json").write_text(

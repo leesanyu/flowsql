@@ -196,13 +196,28 @@
                     "selection_id": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "saved_at_ms": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "additionalProperties": false,
                   "required": [
                     "revision",
                     "bytes"
-                  ]
+                  ],
+                  "dependencies": {
+                    "report_id": [
+                      "title",
+                      "saved_at_ms"
+                    ]
+                  }
                 }
               },
               "offset": {
@@ -434,7 +449,7 @@
     },
     {
       "name": "save_selection",
-      "description": "Persist saved evidence rows bound to an immutable report block/context; no source access.",
+      "description": "Save an owned evidence row selection, directly or from a saved report block; values are read from evidence, never accepted from callers.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -465,16 +480,74 @@
             "minItems": 1,
             "maxItems": 1000,
             "uniqueItems": true
+          },
+          "evidence_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 128,
+            "uniqueItems": true
           }
         },
         "required": [
           "request_id",
-          "report_id",
-          "report_revision",
-          "block_id",
           "rows"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "report_id",
+              "report_revision",
+              "block_id"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "evidence_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "fields"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "evidence_id"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "report_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "report_revision"
+                  ]
+                },
+                {
+                  "required": [
+                    "block_id"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
       },
       "outputSchema": {
         "type": "object",
@@ -3068,19 +3141,71 @@
             "timezone"
           ],
           "additionalProperties": false
+        },
+        "field_lineage": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "field_id"
+            ],
+            "properties": {
+              "field_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "input_result_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "input_field_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "side": {
+                "enum": [
+                  "left",
+                  "right"
+                ]
+              },
+              "calculation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "input_field_ids": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Field roles copied from the saved evidence; never an implicit single-source filter."
         }
       },
       "additionalProperties": false,
       "required": [
         "evidence_id",
-        "block_id",
-        "context_revision",
-        "report_id",
-        "report_revision",
         "fields",
         "rows",
         "values"
-      ]
+      ],
+      "dependencies": {
+        "report_id": [
+          "report_revision",
+          "block_id",
+          "context_revision"
+        ]
+      }
     },
     "export_operation": {
       "type": "object",

@@ -83,6 +83,18 @@ class Request(BaseModel):
     request_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     text: str = Field(min_length=1, max_length=16384)
     context: dict | None = None
+    reply_to_question_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    requested_skill_ids: list[str] | None = Field(default=None, max_length=8)
+
+    @field_validator("requested_skill_ids")
+    @classmethod
+    def skill_ids(cls, value):
+        if value is not None and (
+            len(set(value)) != len(value)
+            or any(not re.fullmatch(r"[a-z0-9-]{1,80}", item) for item in value)
+        ):
+            raise ValueError("invalid requested skills")
+        return value
 
     @field_validator("context")
     @classmethod
@@ -90,31 +102,22 @@ class Request(BaseModel):
         if value is not None and len(json.dumps(value).encode()) > 32768:
             raise ValueError("context exceeds 32 KiB")
         if value is not None:
-            scopes = value.get("scopes", {})
-            if not isinstance(scopes, dict) or len(scopes) > 16:
-                raise ValueError("invalid scopes")
-            for scope in scopes.values():
-                if not isinstance(scope, dict) or not isinstance(
-                    scope.get("source_ref"), dict
-                ):
-                    raise ValueError("scope requires source_ref")  # noqa: TRY004 -- Pydantic ingress validation
-                if set(scope["source_ref"]) != {"source_id", "source_revision"} or any(
-                    not isinstance(v, str) or not v
-                    for v in scope["source_ref"].values()
-                ):
-                    raise ValueError("invalid source_ref")
-                if (
-                    not isinstance(scope.get("npm_run_id"), str)
-                    or not scope["npm_run_id"]
-                ):
-                    raise ValueError("scope requires npm_run_id")
-                validate_filters(scope.get("filters", []))
-                ids = scope.get("dns_ids", [])
-                if not isinstance(ids, list) or any(
-                    type(v) is not int or not 0 <= v <= 65535 for v in ids
-                ):
-                    raise ValueError("invalid dns_ids")
+            from .context import ContextInput
+
+            return ContextInput.model_validate(value).model_dump(
+                exclude_none=True, exclude_unset=True
+            )
         return value
+
+
+class Message(Request):
+    expected_context_revision: int = Field(ge=1)
+
+
+class Control(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    expected_context_revision: int = Field(ge=1)
 
 
 def credential(name):

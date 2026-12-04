@@ -11,7 +11,9 @@
     "last_sequence",
     "pending_input",
     "artifacts",
-    "usage"
+    "usage",
+    "context_revision",
+    "activity_sequence"
   ],
   "properties": {
     "session_id": {
@@ -30,7 +32,9 @@
         "cancelled",
         "failed",
         "interrupted",
-        "authorization_required"
+        "authorization_required",
+        "pausing",
+        "paused"
       ]
     },
     "run_id": {
@@ -40,16 +44,20 @@
       ]
     },
     "context": {
-      "type": "object"
+      "$ref": "#/$defs/investigation_context"
     },
     "last_sequence": {
       "type": "integer",
       "minimum": 0
     },
     "pending_input": {
-      "type": [
-        "string",
-        "null"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/pending_question"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "artifacts": {
@@ -60,6 +68,32 @@
     },
     "usage": {
       "type": "object"
+    },
+    "context_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "activity_sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "adopted_skills": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/adopted_skill"
+      }
+    },
+    "requested_skill_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/message_record"
+      }
     }
   },
   "$defs": {
@@ -81,7 +115,33 @@
           "maxLength": 16384
         },
         "context": {
-          "type": "object"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/context_input"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply_to_question_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "requested_skill_ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,80}$"
+          }
         }
       }
     },
@@ -116,7 +176,12 @@
             "TOOL_CALL_START",
             "TOOL_CALL_END",
             "STATE_SNAPSHOT",
-            "CUSTOM"
+            "CUSTOM",
+            "ACTIVITY_UPDATED",
+            "MESSAGE_ACCEPTED",
+            "MESSAGE_APPLIED",
+            "MESSAGE_REJECTED",
+            "MESSAGE_CANCELLED"
           ]
         },
         "data": {
@@ -133,10 +198,762 @@
         "EXPLICIT_CONTINUE_REQUIRED",
         "RESYNC_REQUIRED",
         "REFERENCE_OUTSIDE_SESSION",
-        "SCOPE_VIOLATION",
         "BUDGET_EXHAUSTED",
-        "OPERATION_RECONCILIATION_REQUIRED"
+        "OPERATION_RECONCILIATION_REQUIRED",
+        "FOCUS_VIOLATION",
+        "DOMAIN_UNAVAILABLE",
+        "DOMAIN_REQUIRED",
+        "DOMAIN_CHANGE_REQUIRES_NEW_SESSION",
+        "FORBIDDEN",
+        "INVALID_CONTEXT",
+        "CONTEXT_CONFLICT",
+        "HANDOFF_FIELD_CHANGED",
+        "UNSUPPORTED_HANDOFF",
+        "BINDING_REQUIRED",
+        "BINDING_NOT_FOUND",
+        "SOURCE_BINDING_STALE",
+        "ACTIVITY_LIMIT",
+        "STORAGE_LIMIT",
+        "SKILL_NOT_FOUND",
+        "SKILL_UNAVAILABLE",
+        "SKILL_NOT_APPLICABLE",
+        "EVIDENCE_REQUIRED",
+        "QUESTION_REPLY_REQUIRED",
+        "QUESTION_NOT_PENDING",
+        "STEERING_REJECTED",
+        "SESSION_NOT_ACCEPTING",
+        "MESSAGE_ORDER_CONFLICT",
+        "INVALID_CONTROL_STATE",
+        "PAUSE_RECONCILIATION_REQUIRED",
+        "CANCELLATION_RECONCILIATION_REQUIRED",
+        "RECONCILIATION_REQUIRED"
       ]
+    },
+    "FocusInput": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "anyOf": [
+            {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Time"
+        },
+        "entities": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 128,
+          "title": "Entities",
+          "type": "array"
+        },
+        "selection_refs": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Selection Refs",
+          "type": "array"
+        },
+        "analysis_refs": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Analysis Refs",
+          "type": "array"
+        }
+      },
+      "title": "FocusInput",
+      "type": "object"
+    },
+    "HandoffInput": {
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceReference"
+        },
+        "filters": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 256,
+          "title": "Filters",
+          "type": "array"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workflow"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offset"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "chart": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chart"
+        },
+        "role": {
+          "default": "focus",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_ref"
+      ],
+      "title": "HandoffInput",
+      "type": "object"
+    },
+    "SourceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "source_revision": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Source Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_revision"
+      ],
+      "title": "SourceReference",
+      "type": "object"
+    },
+    "context_input": {
+      "additionalProperties": false,
+      "properties": {
+        "domain_id": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain Id"
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FocusInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "handoffs": {
+          "items": {
+            "$ref": "#/$defs/HandoffInput"
+          },
+          "maxItems": 16,
+          "title": "Handoffs",
+          "type": "array"
+        }
+      },
+      "title": "ContextInput",
+      "type": "object"
+    },
+    "source_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binding_id",
+        "source_ref",
+        "constraints",
+        "description_refs",
+        "role"
+      ],
+      "properties": {
+        "binding_id": {
+          "type": "string"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/SourceReference"
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "description_refs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "role": {
+          "type": "string"
+        }
+      }
+    },
+    "investigation_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain_id",
+        "revision",
+        "focus",
+        "source_bindings",
+        "selection_bindings"
+      ],
+      "properties": {
+        "domain_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "focus": {
+          "$ref": "#/$defs/FocusInput"
+        },
+        "source_bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source_binding"
+          }
+        },
+        "selection_bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "selection_id",
+              "evidence_id",
+              "report_id"
+            ]
+          }
+        },
+        "handoffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HandoffInput"
+          }
+        }
+      }
+    },
+    "activity": {
+      "type": "object",
+      "required": [
+        "activity_id",
+        "run_id",
+        "occurred_at",
+        "started_at",
+        "updated_at",
+        "title",
+        "purpose",
+        "sequence",
+        "context_revision",
+        "kind",
+        "status",
+        "ended_at",
+        "duration_ms",
+        "references",
+        "details"
+      ],
+      "properties": {
+        "activity_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "occurred_at": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "context_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "plan",
+            "skill",
+            "tool",
+            "evidence",
+            "finding",
+            "question",
+            "control"
+          ]
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ]
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "id"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "details": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "activity_page": {
+      "type": "object",
+      "required": [
+        "items",
+        "next_cursor",
+        "last_sequence"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/activity"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "last_sequence": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "skill_descriptor": {
+      "type": "object",
+      "required": [
+        "skill_id",
+        "name",
+        "description",
+        "content_hash",
+        "applicability",
+        "required_capabilities",
+        "available",
+        "missing_capabilities",
+        "applicability_state"
+      ],
+      "properties": {
+        "skill_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "applicability": {
+          "type": "object"
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "missing_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "applicability_state": {
+          "enum": [
+            "ready",
+            "needs_description",
+            "not_applicable"
+          ]
+        }
+      }
+    },
+    "skill_detail": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/skill_descriptor"
+        },
+        {
+          "type": "object",
+          "required": [
+            "content",
+            "documents"
+          ],
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "documents": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "adopted_skill": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/skill_detail"
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "pending_question": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question_id",
+        "text",
+        "reason",
+        "options",
+        "kind"
+      ],
+      "properties": {
+        "question_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "kind": {
+          "enum": [
+            "clarification",
+            "authorization",
+            "budget"
+          ]
+        }
+      }
+    },
+    "steering_message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "text",
+        "expected_context_revision"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/context_input"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply_to_question_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "requested_skill_ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,80}$"
+          }
+        },
+        "expected_context_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "expected_context_revision"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        "expected_context_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "message_record": {
+      "type": "object",
+      "required": [
+        "message_id",
+        "request_id",
+        "action",
+        "run_id",
+        "text",
+        "answer",
+        "reply_to_question_id",
+        "application_status",
+        "applied_context_revision"
+      ],
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "message",
+            "continue"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reply_to_question_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "application_status": {
+          "enum": [
+            "accepted",
+            "applied",
+            "rejected",
+            "cancelled"
+          ]
+        },
+        "applied_context_revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "application_run_id": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/steering_message"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "description": "Deployment-bound principal; one active run per session; request identity deduplication; persisted ordered events. Current contract only.",
@@ -156,15 +973,19 @@
       "response": "DiagnosisSession"
     },
     "POST /sessions/{id}/messages": {
-      "request": "#/$defs/message"
+      "request": "#/$defs/steering_message",
+      "response": "{session: DiagnosisSession, replayed: boolean, message_id: string, status: accepted|applied|rejected}",
+      "description": "Active/paused messages return 202 accepted. Stable identity is checked before revision; only a scheduling boundary applies queued focus, increments revision, and emits MESSAGE_APPLIED. Failed application emits MESSAGE_REJECTED and stops for a decision."
     },
     "POST /sessions/{id}/continue": {
-      "request": "#/$defs/message",
-      "description": "explicit continuation; current authorization and unresolved operations rechecked before model"
+      "request": "#/$defs/steering_message",
+      "description": "explicit continuation; current authorization and unresolved operations rechecked before model",
+      "response": "{session: DiagnosisSession, replayed: boolean, message_id: string, status: accepted|applied|rejected}"
     },
     "POST /sessions/{id}/cancel": {
       "response": "DiagnosisSession",
-      "description": "cancelling is not a bottom-layer terminal state"
+      "description": "Stable identity; expected current context revision. Cancels unprocessed messages immediately; cancelling waits for actual operation outcomes, and unresolved effects remain interrupted.",
+      "request": "#/$defs/control"
     },
     "GET /sessions/{id}/events": {
       "query": {
@@ -176,6 +997,32 @@
       },
       "response": "{events: DiagnosisEvent[], snapshot: DiagnosisSession} or SSE",
       "expired_cursor": "409 RESYNC_REQUIRED with snapshot"
+    },
+    "GET /sessions/{id}/activities": {
+      "query": {
+        "after": "initial activity sequence; integer >=0",
+        "limit": "integer 1..100"
+      },
+      "response": "#/$defs/activity_page",
+      "description": "Persistent current projection, retained beyond bounded event window. Updates preserve activity_id and first sequence; ACTIVITY_UPDATED carries latest value. Fetch from after=0 after event resync."
+    },
+    "GET /skills": {
+      "query": {
+        "session_id": "optional owned session ID"
+      },
+      "response": "{items: SkillDescriptor[]}",
+      "description": "Actual installed methods and upstream capabilities; applicability uses exact current described sources."
+    },
+    "GET /skills/{skill_id}": {
+      "query": {
+        "session_id": "optional owned session ID"
+      },
+      "response": "#/$defs/skill_detail"
+    },
+    "POST /sessions/{id}/pause": {
+      "request": "#/$defs/control",
+      "response": "DiagnosisSession",
+      "description": "pausing stops new scheduling after current step, reconciles in-flight work without cancelling it, then becomes paused; unknown work remains interrupted. Retains queued messages until explicit continue."
     }
   }
 }

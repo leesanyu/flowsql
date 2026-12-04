@@ -5,9 +5,10 @@
 #include <httplib.h>
 #include <string>
 #include <thread>
+#include "auth.h"
 
 namespace flowsql::workspace {
-// Framework-hosted browser adapter. No model runtime or credential storage.
+// Framework-hosted browser adapter with server-side credential delegation.
 class WorkspacePlugin : public IPlugin {
  public:
     int Option(const char*) override;
@@ -19,10 +20,13 @@ class WorkspacePlugin : public IPlugin {
  private:
     void Proxy(const httplib::Request&, httplib::Response&);
     void Sources(const httplib::Request&, httplib::Response&);
+    void Bootstrap(const httplib::Request&, httplib::Response&);
+    httplib::Request Delegated(const httplib::Request&, bool agent = false);
+    WorkspaceAuth auth_;
     httplib::Server server_;
     std::thread thread_;
     std::string host_ = "127.0.0.1", static_dir_ = "diagnosis";
-    std::string data_url_, agent_url_, exploration_url_;
+    std::string data_url_, agent_url_, exploration_url_, auth_file_;
     std::string frame_ancestors_ = "frame-ancestors 'self'";
     int port_ = 18920;
 };

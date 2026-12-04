@@ -135,6 +135,7 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
     };
     auto actual = provenance(source);
     basis.AddMember("source", Copy(actual, ba), ba);
+    Set(basis, "source_grant_sha256", Hash(Canonical(*source.grant)), ba);
     std::vector<Field> fields;
     std::vector<std::vector<ExplorationValue>> rows;
     std::string scope;
@@ -232,6 +233,7 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
     basis.AddMember("observed_source", Copy(observed_basis, ba), ba);
     basis.AddMember("effective_workflow", Copy(payload, ba), ba);
     Set(basis, "scope", scope, ba);
+    basis.AddMember("complete", scope == "complete", ba);
     Set(basis, "operation_id", task->id, ba);
     basis.AddMember("started_at_ms", started, ba);
     basis.AddMember("finished_at_ms", Now(), ba);
@@ -245,6 +247,31 @@ Json DataAccessPlugin::Compute(const Subject& subject, const Source& source, con
         Set(column, "native_type", field.native_type, a);
         Set(column, "logical_type", field.type, a);
         column.AddMember("nullable", field.nullable, a);
+        // Only raw projections retain a source field's unit/time meaning. Aggregates
+        // and calculations must carry their own semantics instead of copying a label.
+        bool raw = true;
+        for (const auto& step : args["workflow"].GetArray())
+            if (Get(step, "type") == "view")
+                for (const auto& query : step["query"].GetArray())
+                    if (Get(query, "op") != "raw") raw = false;
+        if (raw && description.HasMember("semantics")) {
+            const auto& semantic = description["semantics"];
+            if (Get(semantic["description"], "state") == "present") {
+                for (const auto& declared : semantic["description"]["document"]["fields"].GetArray()) {
+                    const auto& context = semantic["context"];
+                    const auto name = context.HasMember("binding")
+                                          ? Get(context["binding"]["field_map"], Get(declared, "field_id").c_str(),
+                                                Get(declared, "name"))
+                                          : Get(declared, "name");
+                    if (name != field.name) continue;
+                    Value meanings(rapidjson::kObjectType);
+                    for (const char* key : {"unit", "time_semantics"})
+                        meanings.AddMember(Value(key, a), Copy(declared[key], a), a);
+                    column.AddMember("semantics", meanings, a);
+                    break;
+                }
+            }
+        }
         columns.PushBack(column, a);
     }
     for (const auto& row : rows) {
@@ -305,10 +332,11 @@ void DataAccessPlugin::Run(const Subject& subject, Source source, std::string in
             Set(record, "status", *task->cancelled ? "cancelling" : "running", record.GetAllocator());
             store_->Update(subject.principal, record);
         }
-        auto result =
-            task->kind == "analysis" ? ComputeAnalysis(subject, args, task) : Compute(subject, source, args, task);
+        auto result = task->kind == "analysis"      ? ComputeAnalysis(subject, args, task)
+                      : task->kind == "correlation" ? ComputeCorrelation(subject, args, task)
+                                                    : Compute(subject, source, args, task);
         std::lock_guard<std::mutex> lock(task->mutex);
-        if (task->kind == "query") Interrupted(task);
+        if (task->kind != "analysis") Interrupted(task);
         store_->Complete(subject.principal, task->id, result,
                          Bound(*subject.policy, "result_ttl_ms", 3600000, 1, 86400000));
     } catch (const visualization::QueryFailure& error) {
@@ -324,7 +352,7 @@ void DataAccessPlugin::Run(const Subject& subject, Source source, std::string in
     timer.join();
 }
 Json DataAccessPlugin::SubmitOperation(const Subject& subject, const std::string& tool, const Value& args) {
-    const std::string kind = tool == "query" ? "query" : "analysis";
+    const std::string kind = tool == "query" ? "query" : tool == "correlate_results" ? "correlation" : "analysis";
     const auto request = Required(args, "request_id"), digest = Hash(kind + "\n" + Canonical(args));
     std::lock_guard<std::mutex> lock(tasks_mutex_);
     try {
@@ -337,11 +365,12 @@ Json DataAccessPlugin::SubmitOperation(const Subject& subject, const std::string
     } catch (const AccessError& error) {
         if (error.code != "NOT_FOUND") throw;
     }
-    auto source = Resolve(subject, args["source_ref"]);
+    Source source;
+    if (kind != "correlation") source = Resolve(subject, args["source_ref"]);
     Json plan;
     if (kind == "analysis")
         plan = PrepareAnalysis(subject, args);
-    else {
+    else if (kind == "query") {
         if (!Permitted(source, "query")) throw AccessError("FORBIDDEN", "query is not granted for this source", 403);
         if (source.kind != "database_table" && source.kind != "dataframe")
             throw AccessError("UNSUPPORTED_OPERATION", "this source cannot be queried as a table", 422);
@@ -476,7 +505,8 @@ Json DataAccessPlugin::ExecuteCall(const Subject& subject, const std::string& to
         return DescribeOperation(subject, args["operation_ref"]);
     }
     if (tool == "preflight_analysis") return PrepareAnalysis(subject, args);
-    if (tool == "query" || tool == "submit_analysis") return SubmitOperation(subject, tool, args);
+    if (tool == "query" || tool == "submit_analysis" || tool == "correlate_results")
+        return SubmitOperation(subject, tool, args);
     if (tool == "get_operation") {
         const auto id = Get(args, "operation_id"), request = Get(args, "request_id");
         if (id.empty() == request.empty())

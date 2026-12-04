@@ -24,8 +24,7 @@ def main():
             {
                 "direct": fixture.url("workspace"),
                 "host": fixture.url("web"),
-                "token": fixture.tokens["alice"],
-                "agent_token": fixture.tokens["agent"],
+                "logins": fixture.login_secrets,
             },
         )
         subprocess.run(
@@ -46,8 +45,14 @@ def main():
         )
         assert status == 200 and session["state"] == "completed", session
         assert len(session["messages"]) == 2
-        scope = session["context"]["scopes"]["current"]
-        assert scope["npm_run_id"] == "run-a" and scope["filters"]
+        bindings = session["context"]["source_bindings"]
+        assert any(
+            rule.get("rule", {}).get("value") == "run-a"
+            for binding in bindings
+            for rule in binding["constraints"]
+        )
+        assert session["context"]["focus"]["selection_refs"]
+        assert any(binding["role"].startswith("selection:") for binding in bindings)
         reports = [a for a in session["artifacts"] if a["kind"] == "report_id"]
         assert len(reports) == 2, reports
         for index, artifact in enumerate(reports):
@@ -55,6 +60,7 @@ def main():
                 "/data-access/call",
                 {"name": "get_report", "arguments": {"report_id": artifact["id"]}},
                 fixture.tokens["alice"],
+                base="data",
             )
             assert status == 200
             status, data = fixture.request(
@@ -64,6 +70,7 @@ def main():
                     "arguments": {"evidence_id": report["evidence_ids"][0]},
                 },
                 fixture.tokens["alice"],
+                base="data",
             )
             assert status == 200 and data["total_rows"] == (2 if index == 0 else 1), (
                 data

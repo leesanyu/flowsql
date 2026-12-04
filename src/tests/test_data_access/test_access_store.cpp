@@ -23,7 +23,7 @@ int main() {
     char directory[] = "/tmp/flowsql-access-store-XXXXXX";
     assert(mkdtemp(directory));
     const std::string path = std::string(directory) + "/state.db";
-    std::string operation, result, lease, pending, analysis;
+    std::string operation, result, lease, pending, analysis, correlation;
     {
         AccessStore store(path);
         bool created;
@@ -55,6 +55,7 @@ int main() {
         assert(Hash(copied) == Get(first, "content_sha256"));
         analysis = Get(store.Register("alice", "analysis", "analysis-hash", "analysis", &created), "operation_id");
         pending = Get(store.Register("alice", "pending", "pending-hash", "query", &created), "operation_id");
+        correlation = Get(store.Register("alice", "join", "join-hash", "correlation", &created), "operation_id");
     }
     usleep(50000);
     {
@@ -62,6 +63,7 @@ int main() {
         assert(Get(store.Find("alice", operation), "status") == "completed");
         assert(Get(store.Find("alice", pending), "status") == "interrupted");
         assert(Get(store.Find("alice", analysis), "status") == "reconcile_required");
+        assert(Get(store.Find("alice", correlation), "status") == "interrupted");
         assert(store.Outputs("alice").Empty());
         Error("RESULT_EXPIRED", [&] { store.Read("alice", result, 0, 1); });
         auto page = store.Read("alice", result, 2, 1, lease);

@@ -22,7 +22,7 @@ inline void ProxyWorkspace(const std::string& upstream, const httplib::Request& 
     forward.method = req.method;
     forward.path = req.target;
     forward.body = req.body;
-    for (const auto* name : {"Authorization", "Accept", "Content-Type", "Last-Event-ID"})
+    for (const auto* name : {"Cookie", "Origin", "Host", "Accept", "Content-Type", "Last-Event-ID"})
         if (req.has_header(name)) forward.set_header(name, req.get_header_value(name));
     auto result = client.send(forward);
     if (!result) {
@@ -32,7 +32,8 @@ inline void ProxyWorkspace(const std::string& upstream, const httplib::Request& 
     }
     res.status = result->status;
     res.body = result->body;
-    for (const auto* name : {"Content-Type", "Cache-Control", "Content-Security-Policy", "Referrer-Policy"})
+    for (const auto* name :
+         {"Content-Type", "Cache-Control", "Content-Security-Policy", "Referrer-Policy", "Set-Cookie"})
         if (result->has_header(name)) res.set_header(name, result->get_header_value(name));
 }
 }  // namespace flowsql::web

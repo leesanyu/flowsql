@@ -222,8 +222,34 @@ Json CalculateResult(const Value& input, const Value& calculation,
         : kind == "histogram" ? "explicit [lower,upper), final [lower,upper]"
                               : "numerator / explicit row denominator; zero => NULL",
         a);
-    provenance.AddMember("parameters", Copy(calculation, a), a).AddMember("input_row_count", input["rows"].Size(), a);
+    provenance.AddMember("parameters", Copy(calculation, a), a)
+        .AddMember("input_row_count", input["rows"].Size(), a)
+        .AddMember("input_basis", Copy(input["basis"], a), a);
     basis.AddMember("calculation", provenance, a);
+    basis.RemoveMember("field_lineage");
+    Value lineage(rapidjson::kArrayType);
+    for (const auto& output_field : out["fields"].GetArray()) {
+        const auto id = Get(output_field, "field_id");
+        Value origin(rapidjson::kObjectType);
+        Set(origin, "field_id", id, a);
+        Set(origin, "input_result_ref", Get(input, "result_ref"), a);
+        const auto original = std::find_if(input["fields"].Begin(), input["fields"].End(),
+                                           [&](const auto& f) { return Get(f, "field_id") == id; });
+        if (original != input["fields"].End()) {
+            Set(origin, "input_field_id", id, a);
+        } else {
+            Set(origin, "calculation", kind, a);
+            Value dependencies(rapidjson::kArrayType);
+            dependencies.PushBack(Copy(calculation["field_id"], a), a);
+            if (kind == "ratio" && Get(calculation, "denominator_field_id") != Get(calculation, "field_id"))
+                dependencies.PushBack(Copy(calculation["denominator_field_id"], a), a);
+            for (const auto g : groups)
+                if (g != value_index) dependencies.PushBack(Copy(input["fields"][g]["field_id"], a), a);
+            origin.AddMember("input_field_ids", dependencies, a);
+        }
+        lineage.PushBack(origin, a);
+    }
+    basis.AddMember("field_lineage", lineage, a);
     return out;
 }
 }  // namespace flowsql::visualization

@@ -4,5 +4,6 @@
   "static_dir": "/opt/flowsql/diagnosis",
   "data_url": "http://127.0.0.1:18815",
   "agent_url": "http://127.0.0.1:18816",
-  "exploration_url": "http://127.0.0.1:18819"
+  "exploration_url": "http://127.0.0.1:18819",
+  "auth_file": "/etc/flowsql/diagnosis-workspace-auth.json"
 }

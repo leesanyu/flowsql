@@ -35,9 +35,50 @@ const saved = {
     { type: "string", value: i === 0 ? "多行\n竖线 | <tag>" : `行 ${i}` },
   ]),
   basis: {
-    scope: "complete",
-    source: { description: { meaning: "保存时口径" } },
-    calculation: { algorithm: "saved fixture" },
+    scope: "correlation",
+    complete: true,
+    field_lineage: [
+      {
+        field_id: "id",
+        input_result_ref: "left-result",
+        input_field_id: "f0",
+        side: "left",
+      },
+    ],
+    correlation: {
+      operation: {
+        operation: "left_join",
+        keys: [{ left_field_id: "f0", right_field_id: "f1" }],
+      },
+      inputs: [
+        {
+          result_ref: "left-result",
+          basis: {
+            scope: "complete",
+            source: {
+              source_ref: {
+                source_id: "orders",
+                source_revision: "orders-revision",
+              },
+              description: { meaning: "保存时口径", fields: [] },
+            },
+          },
+        },
+        {
+          result_ref: "right-result",
+          basis: {
+            scope: "complete",
+            source: {
+              source_ref: {
+                source_id: "customers",
+                source_revision: "customers-revision",
+              },
+              description: { fields: [] },
+            },
+          },
+        },
+      ],
+    },
   },
 };
 saved.integrity_header = JSON.stringify({
@@ -127,6 +168,10 @@ test("shared document preserves full rows, exact formats, claims and escaped tex
     assert(document.html.includes(text));
   }
   assert.match(document.html, /保存时口径/);
+  assert.match(document.markdown, /关联：左连接/);
+  assert.match(document.html, /关联：左连接/);
+  assert.match(document.html, /关联键：f0 = f1/);
+  assert.match(document.html, /输入 2：right-result/);
   assert.equal((document.html.match(/保存时口径/g) || []).length, 1);
   assert.doesNotMatch(document.html, /<script|<img src="https:/);
   assert.equal((document.html.match(/data-row=/g) || []).length, 125);
@@ -251,6 +296,9 @@ test("actual PDF embeds Chinese, paginates all rows and repeats table headers", 
   assert.match(normalized, /9007199254740993/);
   assert.match(normalized, /9007199254741117/);
   assert.match(normalized, /124\.13μm/);
+  assert.match(normalized, /关联：左连接/);
+  assert.match(normalized, /关联键：f0=f1/);
+  assert.match(normalized, /right-result/);
   assert(
     (normalized.match(/精确编号/g) || []).length >= 2,
     "long tables must repeat headers",

@@ -36,21 +36,21 @@ test("Apps selection carries bounded real source bindings without full verificat
   const payload = selectionModelContext(selection, evidence);
   const context = JSON.parse(payload.content[0].text);
   assert.deepEqual(context.selection, selection);
-  assert.deepEqual(context.source_context.source_ref, source_ref);
-  assert.deepEqual(context.source_context.source_fields, [field]);
-  assert.deepEqual(context.source_context.fields, evidence.fields);
+  assert.deepEqual(context.source_contexts[0].source_ref, source_ref);
+  assert.deepEqual(context.source_contexts[0].source_fields, [field]);
+  assert.deepEqual(context.fields, evidence.fields);
   assert.deepEqual(
-    context.source_context.effective_workflow,
+    context.source_contexts[0].effective_workflow,
     evidence.basis.effective_workflow,
   );
   assert(!payload.content[0].text.includes("x".repeat(1000)));
   assert(new TextEncoder().encode(payload.content[0].text).length <= 16384);
-  assert.equal(
+  assert.deepEqual(
     JSON.parse(
       selectionModelContext(selection, { ...evidence, basis: {} }).content[0]
         .text,
-    ).source_context,
-    null,
+    ).source_contexts,
+    [],
   );
   assert.throws(
     () =>
@@ -60,6 +60,92 @@ test("Apps selection carries bounded real source bindings without full verificat
       ),
     /缩小选区/,
   );
+});
+test("associated and calculated selection keeps separate input roles and ranges", () => {
+  const leaf = (id, range) => ({
+    scope: "complete",
+    source: {
+      source_ref: { source_id: id, source_revision: "revision" },
+      description: { fields: [{ field_id: "f0", name: "entity" }] },
+    },
+    effective_workflow: { workflow: [{ type: "filter", range }] },
+  });
+  const joined = {
+    scope: "correlation",
+    complete: true,
+    field_lineage: [
+      {
+        field_id: "f0",
+        input_result_ref: "first",
+        input_field_id: "f0",
+        side: "left",
+      },
+    ],
+    correlation: {
+      operation: {
+        operation: "left_join",
+        keys: [{ left_field_id: "f0", right_field_id: "f0" }],
+      },
+      inputs: [
+        { result_ref: "first", basis: leaf("same", "before") },
+        {
+          result_ref: "second",
+          basis: {
+            scope: "correlation",
+            field_lineage: [],
+            correlation: {
+              operation: { operation: "inner_join", keys: [] },
+              inputs: [
+                { result_ref: "third", basis: leaf("same", "after") },
+                { result_ref: "fourth", basis: leaf("other", "after") },
+              ],
+            },
+          },
+        },
+      ],
+    },
+  };
+  const evidence = {
+    evidence_id: "saved",
+    content_sha256: "hash",
+    fields: [{ field_id: "calc.ratio" }],
+    basis: {
+      ...joined,
+      field_lineage: [
+        {
+          field_id: "calc.ratio",
+          calculation: "ratio",
+          input_field_ids: ["f0", "f1"],
+        },
+      ],
+      calculation: {
+        input_result_ref: "joined",
+        input_basis: joined,
+        parameters: {
+          kind: "ratio",
+          field_id: "f0",
+          denominator_field_id: "f1",
+        },
+      },
+    },
+  };
+  const context = JSON.parse(
+    selectionModelContext({ selection_id: "chosen" }, evidence).content[0].text,
+  );
+  assert.equal(context.source_contexts.length, 3);
+  assert.deepEqual(
+    context.source_contexts.map((s) => s.source_ref.source_id),
+    ["same", "same", "other"],
+  );
+  assert.deepEqual(
+    context.source_contexts.map((s) => s.effective_workflow.workflow[0].range),
+    ["before", "after", "after"],
+  );
+  assert.equal(new Set(context.source_contexts.map((s) => s.path)).size, 3);
+  assert.equal(context.provenance.calculation.kind, "ratio");
+  assert.equal(context.provenance.input.correlation.operation, "left_join");
+  assert.equal(context.provenance.input.field_lineage[0].side, "left");
+  assert.match(context.instruction, /不能直接/);
 });
 function renderSvg(block, evidence) {
   const child = spawnSync(
@@ -295,4 +381,27 @@ test("box SVG includes the saved five-number summary without hover", () => {
   assert.match(svg, /中位数 2/);
   assert.match(svg, /Q3 3/);
   assert.match(svg, /上须 4/);
+});
+
+import { chartAppearance } from "../../artifacts/src/theme.js";
+test("chart theme leaves saved values, axes, and interaction state unchanged", () => {
+  const option = {
+    xAxis: { name: "saved field" },
+    yAxis: { type: "value" },
+    dataZoom: [{ start: 25, end: 75 }],
+    series: [{ type: "line", data: [{ value: 0 }, { value: null }] }],
+  };
+  const before = structuredClone(option);
+  const dark = chartAppearance(option, true),
+    light = chartAppearance(option, false);
+  assert.notEqual(dark.textStyle.color, light.textStyle.color);
+  assert.equal(dark.xAxis.axisLabel.color, dark.textStyle.color);
+  assert.equal(dark.series[0].label.color, dark.textStyle.color);
+  assert.equal(dark.series[0].data, undefined);
+  assert.equal(dark.dataZoom[0].start, undefined);
+  assert.deepEqual(option, before);
+  assert.equal(
+    chartAppearance({ series: [{ type: "pie" }] }, true).xAxis,
+    undefined,
+  );
 });

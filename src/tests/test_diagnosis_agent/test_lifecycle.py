@@ -112,6 +112,15 @@ class LifecycleTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(data)
 
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                assert body["name"] == "list_access_domains"
+                data = b'{"domains":[{"domain_id":"owned"}]}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with socket.socket() as sock:
@@ -143,6 +152,21 @@ class LifecycleTest(unittest.TestCase):
                             break
                     except httpx.HTTPError:
                         time.sleep(0.03)
+                else:
+                    evidence = (
+                        ROOT / "evidence/diagnosis-investigation/lifecycle-startup"
+                    )
+                    evidence.mkdir(parents=True, exist_ok=True)
+                    (
+                        evidence
+                        / (
+                            os.environ.get("FLOWSQL_TEST_RUN_ID", "local")
+                            + "-disconnect.log"
+                        )
+                    ).write_text((self.root / "disconnect.log").read_text())
+                    self.fail(
+                        "disconnect fixture not ready within 10 seconds; log captured"
+                    )
                 response = httpx.post(
                     base + "/sessions",
                     headers=self.headers,
@@ -161,7 +185,14 @@ class LifecycleTest(unittest.TestCase):
                     base + "/sessions/" + sid, headers=self.headers
                 ).json()
                 self.assertEqual(snapshot["state"], "running")
-                httpx.post(base + "/sessions/" + sid + "/cancel", headers=self.headers)
+                httpx.post(
+                    base + "/sessions/" + sid + "/cancel",
+                    json={
+                        "request_id": "cancel",
+                        "expected_context_revision": snapshot["context_revision"],
+                    },
+                    headers=self.headers,
+                )
                 deadline = time.monotonic() + 3
                 while time.monotonic() < deadline:
                     snapshot = httpx.get(
@@ -217,15 +248,18 @@ class LifecycleTest(unittest.TestCase):
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if body["name"] == "describe_source":
+                if body["name"] == "list_access_domains":
+                    self.send({"domains": [{"domain_id": "owned"}]})
+                elif body["name"] == "describe_source":
                     self.send(
                         {
+                            "source_ref": body["arguments"]["source_ref"],
                             "description": {
                                 "fields": [
                                     {"name": "__npm_run_id", "field_id": "run-field"},
                                     {"name": "dns_id", "field_id": "id-field"},
                                 ]
-                            }
+                            },
                         }
                     )
                 elif body["name"] == "query":
@@ -287,7 +321,19 @@ class LifecycleTest(unittest.TestCase):
                         return process
                 except httpx.HTTPError:
                     time.sleep(0.03)
-            raise AssertionError("process not ready")
+            evidence = ROOT / "evidence/diagnosis-investigation/lifecycle-startup"
+            evidence.mkdir(parents=True, exist_ok=True)
+            (
+                evidence
+                / (os.environ.get("FLOWSQL_TEST_RUN_ID", "local") + "-" + mode + ".log")
+            ).write_text((self.root / "process.log").read_text())
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=3)
+            raise AssertionError("process not ready within 10 seconds; log captured")
 
         try:
             process = start("query")
@@ -298,13 +344,21 @@ class LifecycleTest(unittest.TestCase):
                     "request_id": "create",
                     "text": "DNS",
                     "context": {
-                        "scopes": {
-                            "observed": {
+                        "handoffs": [
+                            {
                                 "source_ref": source,
-                                "npm_run_id": "run",
-                                "dns_ids": [],
+                                "filters": [
+                                    {
+                                        "fid": "run-field",
+                                        "rule": {
+                                            "type": "comparison",
+                                            "op": "eq",
+                                            "value": "run",
+                                        },
+                                    }
+                                ],
                             }
-                        }
+                        ]
                     },
                 },
             )
@@ -334,14 +388,22 @@ class LifecycleTest(unittest.TestCase):
                 httpx.post(
                     base + "/sessions/" + sid + "/messages",
                     headers=self.headers,
-                    json={"request_id": "bad", "text": "next"},
+                    json={
+                        "request_id": "bad",
+                        "text": "next",
+                        "expected_context_revision": recovered["context_revision"],
+                    },
                 ).status_code,
                 409,
             )
             httpx.post(
                 base + "/sessions/" + sid + "/continue",
                 headers=self.headers,
-                json={"request_id": "resume", "text": "核对已有查询，说明缺口"},
+                json={
+                    "request_id": "resume",
+                    "text": "核对已有查询，说明缺口",
+                    "expected_context_revision": recovered["context_revision"],
+                },
             )
             for _ in range(200):
                 recovered = httpx.get(

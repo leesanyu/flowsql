@@ -1,0 +1,14 @@
+{
+  "origins": ["http://localhost:8081", "http://127.0.0.1:18818"],
+  "secure_cookie": false,
+  "ttl_seconds": 28800,
+  "bindings": [
+    {
+      "principal": "analyst",
+      "display_name": "诊断分析员",
+      "login_secret_env": "FLOWSQL_WORKSPACE_LOGIN_SECRET",
+      "data_token_env": "FLOWSQL_ACCESS_TOKEN",
+      "agent_token_env": "FLOWSQL_AGENT_TOKEN"
+    }
+  ]
+}

@@ -106,7 +106,7 @@ AccessStore::AccessStore(const std::string& path) {
             auto record = Stored(rows.Text(1));
             const auto state = Get(record, "status");
             if (state == "queued" || state == "running" || state == "cancelling") {
-                Set(record, "status", Get(record, "kind") == "query" ? "interrupted" : "reconcile_required",
+                Set(record, "status", Get(record, "kind") == "analysis" ? "reconcile_required" : "interrupted",
                     record.GetAllocator());
                 Set(record, "error_stage", "service_restart", record.GetAllocator());
                 UpdateLocked(rows.Text(0), record);

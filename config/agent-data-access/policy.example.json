@@ -2,6 +2,7 @@
   "subjects": [
     {
       "principal": "analyst",
+      "domain_label": "业务观测数据",
       "token_env": "FLOWSQL_ACCESS_ANALYST_TOKEN",
       "max_rows": 1000,
       "max_bytes": 8388608,

@@ -166,63 +166,10 @@ Json BindSelection(const Value& input, const ArtifactRead& read) {
         !input["selection_id"].IsString())
         throw AccessError("INVALID_REQUEST", "需要selection_id");
     auto selection = read("get_selection", input);
-    auto evidence = ReadEvidence(Get(selection, "evidence_id"), read);
-    const auto& basis = evidence["basis"];
-    if (!basis.HasMember("source") || !basis["source"].HasMember("description"))
-        throw AccessError("SELECTION_UNMAPPABLE", "派生证据不能自动映射原始字段，请保留为历史证据", 422);
-    const auto& source = basis["source"];
-    std::vector<std::pair<std::string, size_t>> mapped;
-    for (size_t i = 0; i < selection["fields"].Size(); ++i) {
-        const std::string id = selection["fields"][i].GetString();
-        const Value* saved = nullptr;
-        for (const auto& field : evidence["fields"].GetArray())
-            if (Get(field, "field_id") == id) saved = &field;
-        if (!saved) continue;
-        // Only raw fields or aggregate group keys retain original identity.
-        bool raw = false;
-        for (const auto& step : basis["effective_workflow"]["workflow"].GetArray()) {
-            if (Get(step, "type") != "view") continue;
-            for (const auto& query : step["query"].GetArray()) {
-                const char* key = Get(query, "op") == "raw" ? "fields" : "groupBy";
-                if (query.HasMember(key))
-                    for (const auto& f : query[key].GetArray())
-                        if (f.IsString() && id == f.GetString()) raw = true;
-            }
-        }
-        if (!raw) continue;
-        for (const auto& field : source["description"]["fields"].GetArray())
-            if (Get(field, "field_id") == id && Get(field, "name") == Get(*saved, "name")) mapped.emplace_back(id, i);
-    }
-    if (mapped.empty()) throw AccessError("SELECTION_UNMAPPABLE", "选区没有可验证的原始字段，不能扩大调查", 422);
     Json result(rapidjson::kObjectType);
     auto& a = result.GetAllocator();
-    result.AddMember("source_ref", Copy(source["source_ref"], a), a);
-    for (const auto* key : {"selection_id", "evidence_id", "report_id"}) Set(result, key, Get(selection, key), a);
-    Value arms(rapidjson::kArrayType);
-    const size_t width = selection["fields"].Size();
-    for (size_t offset = 0; offset < selection["values"].Size(); offset += width) {
-        Value conjunction(rapidjson::kObjectType), filters(rapidjson::kArrayType);
-
-        Set(conjunction, "op", "and", a);
-        for (const auto& [field, index] : mapped) {
-            const auto& cell = selection["values"][offset + index];
-            Value filter(rapidjson::kObjectType), rule(rapidjson::kObjectType);
-            Set(filter, "fid", field, a);
-            Set(rule, "type", cell.IsNull() ? "is null" : "comparison", a);
-            if (!cell.IsNull()) Set(rule, "op", "eq", a);
-            if (!cell.IsNull()) Set(rule, "value", Get(cell, "value"), a);
-            filter.AddMember("rule", rule, a);
-            filters.PushBack(filter, a);
-        }
-        conjunction.AddMember("filters", filters, a);
-        arms.PushBack(conjunction, a);
-    }
-    Value disjunction(rapidjson::kObjectType), filters(rapidjson::kArrayType);
-
-    Set(disjunction, "op", "or", a);
-    disjunction.AddMember("filters", arms, a);
-    filters.PushBack(disjunction, a);
-    result.AddMember("filters", filters, a);
+    for (const auto* key : {"selection_id", "evidence_id"}) Set(result, key, Get(selection, key), a);
+    if (selection.HasMember("report_id")) Set(result, "report_id", Get(selection, "report_id"), a);
     return result;
 }
 }  // namespace flowsql::workspace

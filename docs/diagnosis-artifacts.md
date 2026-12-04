@@ -83,9 +83,9 @@ MCP 使用相同工具名和参数；身份由凭证决定，参数不能指定�
 | `get_evidence` | `evidence_id`、可选 `offset`/`limit`；返回受控分页、来源/查询依据、精确类型、历史说明和完整性信息 |
 | `save_report` | `request_id`、`expected_revision`、`report`；新建时修订为 0，更新时增加 `report_id` 并传当前修订；返回新修订 |
 | `get_report` | `report_id`、可选 `revision`；省略修订读最新，指定修订读不可变历史 |
-| `list_artifacts` | `kind=evidence/report/selection`、可选 `offset`/`limit`；仅列举当前主体对象，报告按已保存修订列举 |
+| `list_artifacts` | `kind=evidence/report/selection`、可选 `offset`/`limit`；仅列举当前主体对象，报告按已保存修订列举；每项直接提供 `title`、`saved_at_ms` 摘要，`offset`/`has_more` 支持分页，展开时再读取完整报告 |
 | `get_artifact_operation` | `request_id`；恢复保存回执或导出的当前状态，未受理时为 `NOT_FOUND` |
-| `save_selection` | `request_id`、`report_id`、`report_revision`、`block_id`、保存证据的 `rows`；服务重建并保存真实字段/值，不接受调用方伪造值 |
+| `save_selection` | `request_id`、`rows`；直接选择中间证据传 `evidence_id` 与可选 `fields`，报告表图选区传 `report_id`/`report_revision`/`block_id`；两种来源互斥，服务端从保存证据提取精确值，不接受客户端 `values`。返回持久 `selection_id`，可供后续调查使用。 |
 | `get_selection` | `selection_id`；重读固定报告/上下文修订、原行身份、精确字段和值、系列及限制说明 |
 | `get_artifact_image` | `report_id`、`revision`、`block_id`；从同一保存定义生成授权 SVG，返回图像和证据摘要 |
 | `export_report` | `request_id`、`report_id`、固定 `revision`、`format=markdown/pdf`；返回异步导出操作 |
@@ -222,6 +222,8 @@ F1 比例使用 `kind=ratio`、`field_id`、`denominator_field_id`，逐行相�
 Selection 绑定固定报告、内容块、证据及上下文修订，`fields` 与按所选行顺序展开的 `values` 一一对应。
 直方图单箱选择同时保留原输入字段、箱界及真实开闭边界；上下文已有的时间窗和时区原样保留。
 选区指向保存行，不自动变成源过滤条件；不能精确映射的“其他”等集合可通过 `options.selection_limitation` 标明限制。
+关联证据的选区带有对应字段的 `field_lineage`，记录输入结果、输入字段及左右角色，合成的匹配状态字段明确标为计算字段。
+关联输出的 fN 不能直接当作某张源表的 fN；应从永久证据读取完整输入依据，核对后再决定源查询条件。
 单次选区最多 1,000 行、128 字段、128 个不同系列和 512 KiB，受同一主体配额及幂等回执约束，重启后仍可重读。
 
 交互与静态图共用同一个 ECharts SVG 模型，绘图库只计算位置、颜色等绘图几何，标签、悬浮、文字声明和数据读取已保存值。
@@ -326,6 +328,13 @@ controller.dispose();
 NULL、整数、Decimal、二进制和时间沿用 F1 精确类型；不要先转换成 JavaScript Number。
 `logical_type` 描述通用类型，`native_type` 可能为空；查询时保存的来源说明不会被当前说明替换。
 
+`correlate_results` 产生的关联结果也可以通过 `save_evidence` 保存，仍为 `evidence_kind=data`。
+其 `basis.correlation` 保留双方结果身份、内容摘要、来源清单、说明修订、完整查询依据及匹配覆盖，
+`basis.field_lineage` 记录输出字段的输入角色；关联证据不伪造一个 `basis.source`。
+保存时校验全部输入的完整性和来源树，内容摘要覆盖这些依据。已保存的关联行、报告和选区在输入临时结果过期、
+来源删除或服务重启后仍可独立读取；保存重试复用原回执，不重新取得已过期输入。
+可用 `input_evidence_ids` 引用已保存的输入证据；引用分析清单时，服务核对清单与关联输入树中的真实来源。
+
 `evidence_kind=analysis_manifest` 是执行清单，不是可展示业务数据。调用方需根据清单的真实 `derived_sources`
 显式经 F1 查询选定来源，保存新的数据结果，并在 `input_evidence_ids` 引用先前保存的清单。
 服务核对清单声明的来源与真实数据来源，不抓取其他输出，也不把清单当表格数据。
@@ -349,3 +358,9 @@ NULL、整数、Decimal、二进制和时间沿用 F1 精确类型；不要先�
 独立 MCP 无需重启即可重新发现插件的安装/移除。卸载源插件后，已保存报告和附件仍可授权读取。
 测试环境与依赖入口见[测试说明](testing.md)，验收范围记录在[已归档规格](../tasks/archive/feat-diagnosis-artifacts.md)；
 未覆盖的后端/算子、容器和外部 Agent 宿主不声明已验证。
+
+关联后执行 `derive_result` 时，`basis.calculation.input_basis` 保留直接输入的完整依据，
+输出 `field_lineage` 区分原样字段与计算字段；计算字段不能直接解释为源表过滤。
+阅读器的“来源与字段依据”及 Markdown/PDF 同时展示输入角色、关联键和字段映射，完整依据仍随精确 JSON 保存。
+Apps 继续调查上下文通过 `source_contexts` 和 `provenance` 保留各输入自己的来源与查询范围，
+同一表的不同时间范围不会被合并。上下文超过 16KiB 时明确要求缩小选区，不截断来源依据。

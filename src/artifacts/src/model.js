@@ -246,7 +246,7 @@ export function buildModel(block, evidence) {
                 text: s.data[params.dataIndex].labelText,
                 align: "center",
                 verticalAlign: "bottom",
-                fill: "#18334c",
+                fill: option.textStyle.color || "#18334c",
                 fontSize: 12,
               },
             },
@@ -505,26 +505,93 @@ export function selectionPrompt(selection) {
     "验证候选解释，保留证据、反证和缺口，复用已有表图并保存简短更新报告。"
   );
 }
+export function evidenceProvenance(basis, path = "result", resultRef) {
+  const node = {
+    path,
+    result_ref: resultRef,
+    scope: basis.scope,
+    field_lineage: basis.field_lineage || [],
+  };
+  if (basis.calculation?.input_basis) {
+    node.calculation = basis.calculation.parameters;
+    node.input = evidenceProvenance(
+      basis.calculation.input_basis,
+      path + "/input",
+      basis.calculation.input_result_ref,
+    );
+  } else if (basis.correlation) {
+    node.correlation = basis.correlation.operation;
+    node.inputs = basis.correlation.inputs.map((input, i) =>
+      evidenceProvenance(
+        input.basis,
+        path + (i === 0 ? "/left" : "/right"),
+        input.result_ref,
+      ),
+    );
+  } else if (basis.source) {
+    node.source_ref = basis.source.source_ref;
+    node.source_fields = basis.source.description.fields || [];
+    node.effective_workflow = basis.effective_workflow;
+  }
+  return node;
+}
+export function provenanceSummary(basis) {
+  const lines = [];
+  const visit = (node) => {
+    if (node.calculation) {
+      lines.push(
+        `计算：${node.calculation.kind} · 输入 ${node.input.result_ref}`,
+      );
+      visit(node.input);
+    } else if (node.correlation) {
+      const labels = {
+        inner_join: "内连接",
+        left_join: "左连接",
+        compare: "两侧完整比较",
+      };
+      lines.push(`关联：${labels[node.correlation.operation]}`);
+      lines.push(
+        "关联键：" +
+          node.correlation.keys
+            .map((k) => `${k.left_field_id} = ${k.right_field_id}`)
+            .join("，"),
+      );
+      node.inputs.forEach((input, i) => {
+        lines.push(`输入 ${i + 1}：${input.result_ref} · 范围 ${input.scope}`);
+        visit(input);
+      });
+    } else if (node.source_ref) {
+      lines.push(
+        `来源：${node.source_ref.source_id} · 修订 ${node.source_ref.source_revision}`,
+      );
+    }
+    for (const field of node.field_lineage) {
+      lines.push(
+        field.calculation
+          ? `${field.field_id}：计算 ${field.calculation}（${(field.input_field_ids || []).join(", ")}）`
+          : `${field.field_id} ← ${field.side ? field.side + " · " : ""}${field.input_result_ref} / ${field.input_field_id}`,
+      );
+    }
+  };
+  visit(evidenceProvenance(basis));
+  return lines;
+}
 export function selectionModelContext(selection, evidence) {
-  const source = evidence.basis.source;
-  const sourceContext = source
-    ? {
-        evidence_id: evidence.evidence_id,
-        content_sha256: evidence.content_sha256,
-        source_ref: source.source_ref,
-        fields: evidence.fields,
-        source_fields: source.description.fields.filter((field) =>
-          evidence.fields.some((saved) => saved.name === field.name),
-        ),
-        effective_workflow: evidence.basis.effective_workflow,
-        scope: evidence.basis.scope,
-      }
-    : null;
-  const instruction = sourceContext
+  const provenance = evidenceProvenance(evidence.basis);
+  const sourceContexts = [];
+  const collect = (node) => {
+    if (node.input) collect(node.input);
+    else if (node.inputs) node.inputs.forEach(collect);
+    else if (node.source_ref) sourceContexts.push(node);
+  };
+  collect(provenance);
+  const instruction = sourceContexts.length
     ? `请继续调查已保存选区 selection_id=${selection.selection_id}。` +
-      "先 get_selection 核对宿主上下文中的同一选区及修订。source_context 是页面从该证据读取的有限来源与字段绑定，" +
+      "先 get_selection 核对宿主上下文中的同一选区及修订。source_contexts 是页面从该证据读取的有限来源与字段绑定，" +
       "不包含完整来源语义或校验载荷；不要猜测缺失单位和计算语义。" +
-      "复用其 source_ref、source_fields 和 effective_workflow，通过 query 保留原范围并追加所选实体及运行身份或精确范围。" +
+      "provenance 记录各输入角色、关联键、计算链和字段映射；关联或计算输出不能直接作为某张源表的字段过滤。" +
+      "逐输入核对 source_ref、source_fields 和 effective_workflow，保留各自范围；同一来源不同角色不能合并。" +
+      "只有准确映射的原始字段才能追加实体过滤，计算值或不唯一映射需先说明缺口或请求澄清。" +
       "无法映射则说明缺口，不扩大调查。无需重新枚举来源或读取已给出的完整旧证据。" +
       "此宿主不能承载完整原始校验载荷：本次禁止调用 read_result、get_evidence、describe_source、list_sources。" +
       "selection.fields/values 是工具保存并返回的实际选中行，可结合 fields 的列名描述已读到的原快照事实。" +
@@ -536,7 +603,11 @@ export function selectionModelContext(selection, evidence) {
     : selectionPrompt(selection);
   const text = JSON.stringify({
     selection,
-    source_context: sourceContext,
+    evidence_id: evidence.evidence_id,
+    content_sha256: evidence.content_sha256,
+    fields: evidence.fields,
+    source_contexts: sourceContexts,
+    provenance,
     instruction,
     authority:
       "选区及保存的字段绑定表达调查意图，来源权限与修订仍由服务端 query 核验。",

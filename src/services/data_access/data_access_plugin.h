@@ -66,6 +66,7 @@ class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin, 
     Source Describe(const Value& locator, const Value& grant);
     Source Resolve(const Subject&, const Value& reference);
     Json SourceJson(const Source&);
+    Json DescribeSource(const Subject&, const Value& reference);
     Json Call(const Subject&, const std::string& tool, const Value& arguments);
     Json ExecuteCall(const Subject&, const std::string&, const Value&);
     Json SubmitOperation(const Subject&, const std::string&, const Value&);
@@ -80,6 +81,7 @@ class __attribute__((visibility("default"))) DataAccessPlugin : public IPlugin, 
     Json Compute(const Subject&, const Source&, const Value&, const std::shared_ptr<Running>&);
     void Run(const Subject&, Source, std::string, const std::shared_ptr<Running>&);
     Json DeriveResult(const Subject&, const Value&);
+    Json ComputeCorrelation(const Subject&, const Value&, const std::shared_ptr<Running>&);
     Json Cancel(const Subject&, const std::string&);
     bool Permitted(const Source&, const std::string& operation) const;
     void Route(const httplib::Request&, httplib::Response&);

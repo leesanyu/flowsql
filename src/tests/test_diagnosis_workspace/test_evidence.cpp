@@ -59,9 +59,24 @@ int main() {
     };
     query.Parse(R"({"selection_id":"selection"})");
     const auto bound = workspace::BindSelection(query, selection_read);
-    assert(Get(bound["source_ref"], "source_id") == "dns");
-    const auto& rules = bound["filters"][0]["filters"][0]["filters"];
-    assert(Get(rules[0]["rule"], "value") == "b" && Get(rules[1]["rule"], "type") == "is null");
-    assert(!bound["filters"][0].HasMember("type"));
+    assert(Get(bound, "selection_id") == "selection" && Get(bound, "evidence_id") == "saved");
+    assert(bound.MemberCount() == 3 && !bound.HasMember("filters") && !bound.HasMember("source_ref"));
+    selection.RemoveMember("report_id");
+    const auto direct_binding = workspace::BindSelection(query, selection_read);
+    assert(direct_binding.MemberCount() == 2 && !direct_binding.HasMember("report_id"));
+    Set(selection, "report_id", "report", selection.GetAllocator());
+    Json associated_basis;
+    associated_basis.Parse(
+        R"({"scope":"correlation","complete":true,"field_lineage":[{"field_id":"f0","input_result_ref":"left","input_field_id":"f2","side":"left"},{"field_id":"f1","input_result_ref":"right","input_field_id":"f3","side":"right"}],"correlation":{"operation":{"operation":"left_join","keys":[{"left_field_id":"f2","right_field_id":"f0"}]},"inputs":[{"result_ref":"left","basis":{"source":{"source_ref":{"source_id":"orders","source_revision":"old-orders"}}}},{"result_ref":"right","basis":{"source":{"source_ref":{"source_id":"customers","source_revision":"old-customers"}}}}]}})");
+    evidence["basis"].CopyFrom(associated_basis, evidence.GetAllocator());
+    const auto original_evidence = Canonical(evidence);
+    const auto associated_selection = workspace::BindSelection(query, selection_read);
+    assert(associated_selection == bound && Canonical(evidence) == original_evidence);
+    query.Parse(
+        R"({"evidence_id":"saved","query":{"workflow":[{"type":"filter","filters":[{"fid":"f0","rule":{"type":"comparison","op":"eq","value":"b"}}]},{"type":"view","query":[{"op":"raw","fields":["f0","f1","f2"]}]}]}})");
+    const auto associated = workspace::ComputeEvidence(query, read);
+    assert(associated["rows"].Size() == 1 && associated["rows"][0] == evidence["rows"][1]);
+    assert(associated["basis"] == evidence["basis"] && Canonical(evidence) == original_evidence);
+    assert(Get(associated, "content_sha256") == "digest" && Text(associated["input_evidence_ids"][0]) == "saved");
     std::cout << "PASS exact int64, NULL, decimal aggregation and F2-only read boundary\n";
 }

@@ -22,6 +22,7 @@ Json Parse(const std::string& text) {
     return value;
 }
 Json DataCall(const std::string& url, const httplib::Request& req, const std::string& name, const Value& args) {
+    if (url.empty()) throw AccessError("SERVICE_NOT_CONFIGURED", "未配置数据服务", 503);
     httplib::Client client(url);
     client.set_connection_timeout(3);
     client.set_read_timeout(35);
@@ -35,6 +36,18 @@ Json DataCall(const std::string& url, const httplib::Request& req, const std::st
     if (response->status >= 400)
         throw AccessError(Get(result["error"], "code"), Get(result["error"], "message"), response->status);
     return result;
+}
+Json GetJson(const std::string& url, const std::string& path, const std::string& token) {
+    if (url.empty()) throw AccessError("SERVICE_NOT_CONFIGURED", "未配置上游服务", 503);
+    httplib::Client client(url);
+    client.set_connection_timeout(3);
+    client.set_read_timeout(10);
+    auto response = client.Get(path, {{"Authorization", "Bearer " + token}});
+    if (!response) throw AccessError("SERVICE_UNAVAILABLE", "上游服务暂不可用", 503);
+    if (response->status == 401 || response->status == 403)
+        throw AccessError("DELEGATION_UNAUTHORIZED", "请管理员检查诊断身份的上游授权", 403);
+    if (response->status >= 400) throw AccessError("SERVICE_UNAVAILABLE", "上游服务暂不可用", 503);
+    return Parse(response->body);
 }
 void Failure(httplib::Response& res, const AccessError& error) {
     Json body(rapidjson::kObjectType), detail(rapidjson::kObjectType);
@@ -60,6 +73,8 @@ int WorkspacePlugin::Option(const char* text) {
             host_ = item.value.GetString();
         else if (key == "static_dir")
             static_dir_ = item.value.GetString();
+        else if (key == "auth_file")
+            auth_file_ = item.value.GetString();
         else if (key == "data_url" || key == "agent_url" || key == "exploration_url") {
             const std::string url = item.value.GetString();
             if (!web::ValidExplorationUpstream(url)) return -1;
@@ -69,54 +84,142 @@ int WorkspacePlugin::Option(const char* text) {
     }
     return 0;
 }
-void WorkspacePlugin::Proxy(const httplib::Request& req, httplib::Response& res) {
-    if (web::IsExplorationPath(req.path)) {
-        web::ProxyExploration(exploration_url_, req, res);
-        return;
+httplib::Request WorkspacePlugin::Delegated(const httplib::Request& request, bool agent) {
+    if (request.method == "POST") auth_.CheckWriteOrigin(request);
+    const auto identity = auth_.Require(request);
+    auto delegated = request;
+    delegated.headers.erase("Authorization");
+    delegated.set_header("Authorization", "Bearer " + (agent ? identity.agent_token : identity.data_token));
+    return delegated;
+}
+void WorkspacePlugin::Bootstrap(const httplib::Request& request, httplib::Response& response) {
+    try {
+        Json output(rapidjson::kObjectType);
+        auto& a = output.GetAllocator();
+        output.AddMember("domains", Value(rapidjson::kArrayType), a);
+        output.AddMember("capabilities", Value(rapidjson::kArrayType), a);
+        output.AddMember("services", Value(rapidjson::kObjectType), a);
+        const auto identity = auth_.Configured() ? auth_.Current(request) : std::nullopt;
+        Set(output, "auth_state",
+            !auth_.Configured() ? "setup_required"
+            : identity          ? "authenticated"
+                                : "login_required",
+            a);
+        if (identity) {
+            Value principal(rapidjson::kObjectType);
+            Set(principal, "id", identity->principal, a);
+            Set(principal, "display_name", identity->display_name, a);
+            output.AddMember("principal", principal, a);
+            auto& services = output["services"];
+            auto& capabilities = output["capabilities"];
+            Value data(rapidjson::kObjectType), agent(rapidjson::kObjectType);
+            try {
+                const auto catalog = GetJson(data_url_, "/data-access/tools", identity->data_token);
+                if (!catalog.HasMember("tools") || !catalog["tools"].IsArray())
+                    throw AccessError("UPSTREAM_PROTOCOL_ERROR", "数据工具目录格式不正确", 502);
+                std::set<std::string> available;
+                for (const auto& item : catalog["tools"].GetArray()) {
+                    if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString())
+                        throw AccessError("UPSTREAM_PROTOCOL_ERROR", "数据工具目录格式不正确", 502);
+                    available.insert(Get(item, "name"));
+                }
+                auto delegated = request;
+                delegated.headers.erase("Authorization");
+                delegated.set_header("Authorization", "Bearer " + identity->data_token);
+                const auto domains = DataCall(data_url_, delegated, "list_access_domains", Parse("{}"));
+                if (!domains.HasMember("domains") || !domains["domains"].IsArray())
+                    throw AccessError("UPSTREAM_PROTOCOL_ERROR", "数据域目录格式不正确", 502);
+                output["domains"].CopyFrom(domains["domains"], a);
+                const auto sources = DataCall(data_url_, delegated, "list_sources", Parse(R"({"limit":1})"));
+                if (!sources.HasMember("total_sources") || !sources["total_sources"].IsUint64())
+                    throw AccessError("UPSTREAM_PROTOCOL_ERROR", "来源目录格式不正确", 502);
+                Set(data, "state", "ready", a);
+                data.AddMember("source_count", Copy(sources["total_sources"], a), a);
+                const auto capability = [&](const char* name, std::initializer_list<const char*> tools) {
+                    if (std::all_of(tools.begin(), tools.end(),
+                                    [&](const auto* tool) { return available.count(tool); }))
+                        capabilities.PushBack(Value(name, a), a);
+                };
+                capability("sources", {"list_sources", "describe_source"});
+                capability("read_evidence", {"get_evidence"});
+                capability("read_reports", {"list_artifacts", "get_report"});
+                capability("write_reports", {"save_report"});
+            } catch (const AccessError& error) {
+                Set(data, "state", error.status == 401 || error.status == 403 ? "unauthorized" : "unavailable", a);
+                Set(data, "code", error.code, a);
+            }
+            try {
+                const auto skills = GetJson(agent_url_, "/skills", identity->agent_token);
+                if (!skills.HasMember("items") || !skills["items"].IsArray())
+                    throw AccessError("UPSTREAM_PROTOCOL_ERROR", "Agent方法目录格式不正确", 502);
+                Set(agent, "state", "ready", a);
+                capabilities.PushBack(Value("investigate", a), a).PushBack(Value("skills", a), a);
+            } catch (const AccessError& error) {
+                Set(agent, "state", error.status == 401 || error.status == 403 ? "unauthorized" : "unavailable", a);
+                Set(agent, "code", error.code, a);
+            }
+            services.AddMember("data", data, a).AddMember("agent", agent, a);
+        }
+        response.set_content(Encode(output), "application/json");
+    } catch (const AuthError& error) {
+        Failure(response, AccessError(error.code, error.what(), error.status));
     }
-    const bool agent = req.path.rfind("/agent/", 0) == 0;
-    if (!agent && req.path == "/data-access/call") {
-        try {
-            const auto body = Parse(req.body);
-            const std::set<std::string> allowed = {
-                "save_evidence",      "get_evidence",           "list_artifacts",         "save_report",
-                "get_report",         "get_artifact_operation", "save_selection",         "get_selection",
-                "get_artifact_image", "export_report",          "cancel_artifact_export", "read_artifact_export"};
-            if (!allowed.count(Get(body, "name"))) throw AccessError("FORBIDDEN", "工作台不开放通用数据执行入口", 403);
-        } catch (const AccessError& e) {
-            Failure(res, e);
+}
+void WorkspacePlugin::Proxy(const httplib::Request& original, httplib::Response& res) {
+    try {
+        const bool agent = original.path.rfind("/agent/", 0) == 0;
+        const auto req = Delegated(original, agent);
+        if (web::IsExplorationPath(req.path)) {
+            web::ProxyExploration(exploration_url_, req, res);
             return;
         }
+        if (!agent && req.path == "/data-access/call") {
+            try {
+                const auto body = Parse(req.body);
+                const std::set<std::string> allowed = {
+                    "save_evidence",      "get_evidence",           "list_artifacts",         "save_report",
+                    "get_report",         "get_artifact_operation", "save_selection",         "get_selection",
+                    "get_artifact_image", "export_report",          "cancel_artifact_export", "read_artifact_export"};
+                if (!allowed.count(Get(body, "name")))
+                    throw AccessError("FORBIDDEN", "工作台不开放通用数据执行入口", 403);
+            } catch (const AccessError& e) {
+                Failure(res, e);
+                return;
+            }
+        }
+        const auto& upstream = agent ? agent_url_ : data_url_;
+        if (upstream.empty()) {
+            res.status = 503;
+            res.set_content(R"({"error":{"code":"SERVICE_NOT_CONFIGURED"}})", "application/json");
+            return;
+        }
+        httplib::Client client(upstream);
+        client.set_connection_timeout(3);
+        client.set_read_timeout(65);
+        client.set_write_timeout(5);
+        httplib::Request forward;
+        forward.method = req.method;
+        forward.path = agent ? req.target.substr(6) : req.target;
+        forward.body = req.body;
+        for (const auto* name : {"Authorization", "Accept", "Content-Type", "Last-Event-ID"})
+            if (req.has_header(name)) forward.set_header(name, req.get_header_value(name));
+        auto response = client.send(forward);
+        if (!response) {
+            res.status = 503;
+            res.set_content(R"({"error":{"code":"SERVICE_UNAVAILABLE"}})", "application/json");
+            return;
+        }
+        res.status = response->status;
+        res.body = response->body;
+        res.set_header("Content-Type", response->get_header_value("Content-Type"));
+        res.set_header("Cache-Control", "no-store");
+    } catch (const AuthError& error) {
+        Failure(res, AccessError(error.code, error.what(), error.status));
     }
-    const auto& upstream = agent ? agent_url_ : data_url_;
-    if (upstream.empty()) {
-        res.status = 503;
-        res.set_content(R"({"error":{"code":"SERVICE_NOT_CONFIGURED"}})", "application/json");
-        return;
-    }
-    httplib::Client client(upstream);
-    client.set_connection_timeout(3);
-    client.set_read_timeout(65);
-    client.set_write_timeout(5);
-    httplib::Request forward;
-    forward.method = req.method;
-    forward.path = agent ? req.target.substr(6) : req.target;
-    forward.body = req.body;
-    for (const auto* name : {"Authorization", "Accept", "Content-Type", "Last-Event-ID"})
-        if (req.has_header(name)) forward.set_header(name, req.get_header_value(name));
-    auto response = client.send(forward);
-    if (!response) {
-        res.status = 503;
-        res.set_content(R"({"error":{"code":"SERVICE_UNAVAILABLE"}})", "application/json");
-        return;
-    }
-    res.status = response->status;
-    res.body = response->body;
-    res.set_header("Content-Type", response->get_header_value("Content-Type"));
-    res.set_header("Cache-Control", "no-store");
 }
-void WorkspacePlugin::Sources(const httplib::Request& req, httplib::Response& res) {
+void WorkspacePlugin::Sources(const httplib::Request& original, httplib::Response& res) {
     try {
+        const auto req = Delegated(original);
         const auto args = Parse(req.body);
         Json result;
         if (req.path == "/workspace/evidence/compute" || req.path == "/workspace/selection") {
@@ -192,6 +295,8 @@ void WorkspacePlugin::Sources(const httplib::Request& req, httplib::Response& re
             result = DataCall(data_url_, req, "read_result", read);
         }
         res.set_content(Encode(result), "application/json");
+    } catch (const AuthError& error) {
+        Failure(res, AccessError(error.code, error.what(), error.status));
     } catch (const AccessError& e) {
         Failure(res, e);
     } catch (const visualization::QueryFailure& e) {
@@ -203,6 +308,7 @@ int WorkspacePlugin::Start() {
     if (!settings) return -1;
     const std::string text((std::istreambuf_iterator<char>(settings)), std::istreambuf_iterator<char>());
     try {
+        auth_.Load(auth_file_);
         const auto configuration = Parse(text);
         if (!configuration.HasMember("trusted_origins") || !configuration["trusted_origins"].IsArray()) return -1;
         for (const auto& origin : configuration["trusted_origins"].GetArray()) {
@@ -211,6 +317,9 @@ int WorkspacePlugin::Start() {
                 return -1;
             frame_ancestors_ += " " + std::string(origin.GetString());
         }
+    } catch (const AuthError& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return -1;
     } catch (const AccessError&) {
         return -1;
     }
@@ -224,9 +333,20 @@ int WorkspacePlugin::Start() {
     });
     server_.Get("/workspace/health",
                 [](const auto&, auto& res) { res.set_content(R"({"status":"ready"})", "application/json"); });
-    server_.Get(R"(/agent/(health|sessions(/[^/]+(/events)?)?))",
+    server_.Get("/workspace/bootstrap", [this](const auto& req, auto& res) { Bootstrap(req, res); });
+    server_.Post(R"(/workspace/(login|logout))", [this](const auto& req, auto& res) {
+        try {
+            if (req.path == "/workspace/login")
+                auth_.Login(req, res);
+            else
+                auth_.Logout(req, res);
+        } catch (const AuthError& error) {
+            Failure(res, AccessError(error.code, error.what(), error.status));
+        }
+    });
+    server_.Get(R"(/agent/(health|skills(/[^/]+)?|sessions(/[^/]+(/(events|activities))?)?))",
                 [this](const auto& req, auto& res) { Proxy(req, res); });
-    server_.Post(R"(/(agent/sessions(/[^/]+/(messages|continue|cancel))?|data-access/call))",
+    server_.Post(R"(/(agent/sessions(/[^/]+/(messages|continue|pause|cancel))?|data-access/call))",
                  [this](const auto& req, auto& res) { Proxy(req, res); });
     server_.Post(R"(/workspace/(sources|describe|runs|handoff|selection|evidence/compute))",
                  [this](const auto& req, auto& res) { Sources(req, res); });

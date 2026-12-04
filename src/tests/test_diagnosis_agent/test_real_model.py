@@ -81,24 +81,57 @@ def invoke(fixture, case, scopes, directory, model_path):
                 time.sleep(0.05)
         prompt = (
             case["question"]
-            + "\n使用全部给定scopes，分别直接describe_source，严格保留source_ref/npm_run_id/dns_ids，不重新枚举或分析。"
-            "每scope保存原始表（entity_instance_id、__npm_run_id、dns_id、outcome、latency_ns、response_tc、response_rcode、query_retries）；"
-            "只通过F1聚合计算各scope列出的required_metrics；仅要求event_count时每scope只需原始表和总计数，不查时延或其他指标。"
+            + "\n使用全部给定角色范围（context.source_bindings 的 role），分别直接describe_source，严格保留绑定筛选，不重新枚举或分析。"
+            "每个角色保存原始表（entity_instance_id、__npm_run_id、dns_id、outcome、latency_ns、response_tc、response_rcode、query_retries）；"
+            "只通过F1聚合计算各角色要求的指标；仅要求event_count时每个角色只需原始表和总计数，不查时延或其他指标。"
             "需要完整有效时延时取matched且latency非NULL且response_tc=0；NULL不能变零。"
             "至少一张真实统计图，文字数值有claims，报告包含事实、候选、反证、缺口、下一步；只保存必要表图，不额外导出，验收器独立下载。"
             "计数用服务端聚合，不心算。字段身份从description绑定。需要状态/RCODE时一组分组计数与sum重试，需要时延才另查统计。"
-            "使用query_evidence按scope名查询，不填source_ref/workflow；raw是字段ID列表，aggregates是[字段ID,聚合名,输出名]三元组列表，group_by是字段ID列表，conditions是[字段ID,比较符,值]列表。"
+            "使用query_evidence的source_ref及对应角色的binding_id查询，不填workflow；raw是字段ID列表，aggregates是[字段ID,聚合名,输出名]三元组列表，group_by是字段ID列表，conditions是[字段ID,比较符,值]列表。"
             "描述完成后先规划全部required_metrics，与raw同轮批量提交，避免逐指标补查。需要哪些才查哪些："
             "总体count及sum重试、单独按outcome分组count、单独按response_rcode分组count、完整有效时延count/mean/min/max、matched空时延过滤count。"
             "不要把outcome和RCODE混在同组，或加入incomplete_reason/opcode等额外分组维度；多组需要总计时用服务端聚合。"
             "统计图复用已有分组证据，不为图追加query。原始表有完整性依据；不为非必需解释追加查询。"
-            "同一来源只describe一次；批量描述不同来源，再同轮批量提交各scope必要query，不能逐scope逐动作单独调用模型。"
-            "query_evidence自动绑定给定scope的来源/run/dns限制，并按原请求核对、读取并保存证据，返回真实fields/rows及evidence_id；不要重复get_operation/read_result/save_evidence。"
+            "同一来源只describe一次；批量描述不同来源，再同轮批量提交各角色必要query，不能逐角色逐动作单独调用模型。"
+            "query_evidence自动绑定该binding_id的来源与固定筛选，并按原请求核对、读取并保存证据，返回真实fields/rows及evidence_id；不要重复get_operation/read_result/save_evidence。"
             "取得query返回证据后直接save_report；保存报告成功后立即输出最终JSON，不调用无关工具。"
             "最终仅输出符合此JSON Schema的JSON，不加Markdown或解释："
             + json.dumps(evaluation.response_schema(case), ensure_ascii=False)
+            + "\n各角色必要指标="
+            + json.dumps(
+                {role: scope["required_metrics"] for role, scope in scopes.items()},
+                ensure_ascii=False,
+            )
         )
-        context = {"revision": directory.name, "scopes": scopes}
+        context = {"handoffs": []}
+        for role, scope in scopes.items():
+            described = fixture.access.call(
+                "describe_source", {"source_ref": scope["source_ref"]}
+            )
+            fields = {
+                field["name"]: field["field_id"]
+                for field in described["description"]["fields"]
+            }
+            filters = [
+                {
+                    "fid": fields["__npm_run_id"],
+                    "rule": {
+                        "type": "comparison",
+                        "op": "eq",
+                        "value": scope["npm_run_id"],
+                    },
+                }
+            ]
+            if scope["dns_ids"]:
+                filters.append(
+                    {
+                        "fid": fields["dns_id"],
+                        "rule": {"type": "one of", "value": scope["dns_ids"]},
+                    }
+                )
+            context["handoffs"].append(
+                {"source_ref": scope["source_ref"], "role": role, "filters": filters}
+            )
         response = httpx.post(
             base + "/sessions",
             headers=headers,

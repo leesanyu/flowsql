@@ -6,6 +6,7 @@
 #include <openssl/crypto.h>
 #include <rapidjson/schema.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <regex>
@@ -75,8 +76,9 @@ int DataAccessPlugin::Option(const char* text) {
         subjects_.clear();
         std::set<std::string> principals, tokens;
         for (const auto& item : policy_["subjects"].GetArray()) {
-            Keys(item, {"principal", "token_env", "sources", "analyses", "max_rows", "max_bytes", "timeout_ms",
-                        "result_ttl_ms"});
+            Keys(item, {"principal", "token_env", "domain_label", "sources", "analyses", "max_rows", "max_bytes",
+                        "timeout_ms", "result_ttl_ms"});
+            if (item.HasMember("domain_label")) Required(item, "domain_label");
             Subject subject;
             subject.principal = Required(item, "principal");
             const auto environment = Required(item, "token_env");
@@ -239,8 +241,22 @@ void DataAccessPlugin::Route(const httplib::Request& request, httplib::Response&
         const auto& subject = Authenticate(request);
         Json tools(rapidjson::kArrayType);
         if (!browser)
-            for (const auto& tool : contract_["tools"].GetArray())
-                tools.PushBack(Copy(tool, tools.GetAllocator()), tools.GetAllocator());
+            for (const auto& tool : contract_["tools"].GetArray()) {
+                auto current = Copy(tool, tools.GetAllocator());
+                auto& properties = current["inputSchema"]["properties"];
+                for (const auto* key : {"max_rows", "max_bytes", "timeout_ms"}) {
+                    if (!properties.HasMember(key)) continue;
+                    auto& constraint = properties[key];
+                    const auto fallback = std::string(key) == "max_rows"    ? 1000
+                                          : std::string(key) == "max_bytes" ? 8388608
+                                                                            : 5000;
+                    const auto allowed = Bound(*subject.policy, key, fallback, constraint["minimum"].GetUint64(),
+                                               constraint["maximum"].GetUint64());
+                    constraint["maximum"].SetUint64(allowed);
+                    constraint.AddMember("default", allowed, tools.GetAllocator());
+                }
+                tools.PushBack(current, tools.GetAllocator());
+            }
         std::map<std::string, IAccessToolModule*> handlers;
         for (auto* module : modules_) {
             auto available = module->Tools(subject.principal);
@@ -361,7 +377,30 @@ int DataAccessPlugin::Stop() {
 }
 int DataAccessPlugin::Unload() { return Stop(); }
 Json DataAccessPlugin::Call(const Subject& subject, const std::string& tool, const Value& args) {
+    const auto domain_id = "domain:" + Hash(subject.principal);
+    if (tool == "list_access_domains") {
+        // Catalog identity includes grants and source revisions, never credentials.
+        std::vector<std::string> entries;
+        for (const auto& source : Sources(subject))
+            entries.push_back(source.id + "\n" + source.revision + "\n" + Canonical(*source.grant));
+        std::sort(entries.begin(), entries.end());
+        Json domain(rapidjson::kObjectType);
+        auto& da = domain.GetAllocator();
+        Set(domain, "domain_id", domain_id, da);
+        Set(domain, "label", Get(*subject.policy, "domain_label", "已授权数据"), da);
+        Json revision(rapidjson::kArrayType);
+        for (const auto& entry : entries)
+            revision.PushBack(Value(entry.c_str(), revision.GetAllocator()), revision.GetAllocator());
+        Set(domain, "catalog_revision", Hash(Canonical(revision)), da);
+        Json output(rapidjson::kObjectType);
+        Value domains(rapidjson::kArrayType);
+        domains.PushBack(Copy(domain, output.GetAllocator()), output.GetAllocator());
+        output.AddMember("domains", domains, output.GetAllocator());
+        return output;
+    }
     if (tool == "list_sources") {
+        if (args.HasMember("domain_id") && Get(args, "domain_id") != domain_id)
+            throw AccessError("FORBIDDEN", "domain is outside this subject's grant", 403);
         auto sources = Sources(subject);
         const auto offset = Bound(args, "offset", 0, 0, INT64_MAX);
         const auto limit = Bound(args, "limit", 32, 1, 100);
@@ -378,7 +417,7 @@ Json DataAccessPlugin::Call(const Subject& subject, const std::string& tool, con
             throw AccessError("RESULT_PAGE_LIMIT", "source page exceeds 1 MiB; request fewer sources", 413);
         return output;
     }
-    if (tool == "describe_source") return SourceJson(Resolve(subject, args["source_ref"]));
+    if (tool == "describe_source") return DescribeSource(subject, args["source_ref"]);
     return ExecuteCall(subject, tool, args);
 }
 }  // namespace flowsql::access

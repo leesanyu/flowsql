@@ -4,6 +4,53 @@
   "description": "POST /data-access/call accepts {name,arguments}; GET /data-access/tools returns these MCP tool contracts. All routes require a deployment-issued audience-bound bearer token. Unknown properties and arbitrary SQL/paths/credentials are rejected.",
   "tools": [
     {
+      "name": "list_access_domains",
+      "description": "列出当前已认证主体可用的数据域及目录修订；不读取业务数据，不允许指定其他主体。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "domains"
+        ],
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "domain_id",
+                "label",
+                "catalog_revision"
+              ],
+              "properties": {
+                "domain_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "catalog_revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "list_sources",
       "description": "发现当前主体获准的真实来源、结构状态和可用能力；不加载数据或消费流。",
       "inputSchema": {
@@ -17,6 +64,11 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "domain_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
           }
         },
         "additionalProperties": false
@@ -135,7 +187,7 @@
     },
     {
       "name": "describe_source",
-      "description": "描述已发现来源的真实结构与语义依据；来源身份和修订须匹配。",
+      "description": "描述已授权来源的真实结构、语义与关系；关系键映射为当前字段 ID，未解析的关系保持未知。",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -175,7 +227,9 @@
               "name",
               "locator",
               "description",
-              "capabilities"
+              "capabilities",
+              "relations",
+              "relation_state"
             ],
             "properties": {
               "source_ref": {
@@ -213,6 +267,157 @@
               },
               "capabilities": {
                 "type": "object"
+              },
+              "relations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "left",
+                    "right",
+                    "keys",
+                    "cardinality",
+                    "constraints",
+                    "description_refs"
+                  ],
+                  "properties": {
+                    "left": {
+                      "type": "object",
+                      "required": [
+                        "source_id",
+                        "source_revision"
+                      ],
+                      "properties": {
+                        "source_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "source_revision": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "right": {
+                      "type": "object",
+                      "required": [
+                        "source_id",
+                        "source_revision"
+                      ],
+                      "properties": {
+                        "source_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "source_revision": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "keys": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "left_field_id",
+                          "right_field_id"
+                        ],
+                        "properties": {
+                          "left_field_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "right_field_id": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "cardinality": {
+                      "type": "string",
+                      "enum": [
+                        "one_to_one",
+                        "many_to_one",
+                        "one_to_many",
+                        "many_to_many",
+                        "unknown"
+                      ]
+                    },
+                    "constraints": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "side",
+                          "entity",
+                          "field_map"
+                        ],
+                        "properties": {
+                          "side": {
+                            "type": "string",
+                            "enum": [
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "entity": {
+                            "type": "object"
+                          },
+                          "field_map": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "description_refs": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "side",
+                          "basis"
+                        ],
+                        "properties": {
+                          "side": {
+                            "type": "string",
+                            "enum": [
+                              "left",
+                              "right"
+                            ]
+                          },
+                          "basis": {
+                            "type": "object"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "relation_state": {
+                "type": "string",
+                "enum": [
+                  "unknown",
+                  "declared",
+                  "partial",
+                  "not_applicable"
+                ]
               }
             }
           },
@@ -666,7 +871,8 @@
                 "enum": [
                   "query",
                   "analysis",
-                  "calculation"
+                  "calculation",
+                  "correlation"
                 ]
               },
               "status": {
@@ -760,7 +966,8 @@
                 "enum": [
                   "query",
                   "analysis",
-                  "calculation"
+                  "calculation",
+                  "correlation"
                 ]
               },
               "status": {
@@ -853,7 +1060,8 @@
                 "enum": [
                   "query",
                   "analysis",
-                  "calculation"
+                  "calculation",
+                  "correlation"
                 ]
               },
               "status": {
@@ -1684,7 +1892,8 @@
                 "enum": [
                   "query",
                   "analysis",
-                  "calculation"
+                  "calculation",
+                  "correlation"
                 ]
               },
               "status": {
@@ -1733,6 +1942,195 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
+      }
+    },
+    {
+      "name": "correlate_results",
+      "description": "按明确复合键关联两个完整、同主体受控结果。inner_join/left_join/compare 保留重复与未匹配；compare 为全外比较并给出匹配状态。异步返回操作身份，必须核对实际完成。",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "left_result_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "right_result_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "operation": {
+            "enum": [
+              "inner_join",
+              "left_join",
+              "compare"
+            ]
+          },
+          "keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "left_field_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "right_field_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "left_field_id",
+                "right_field_id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "projection": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "properties": {
+                "side": {
+                  "enum": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "field_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "as": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "side",
+                "field_id",
+                "as"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 67108864
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "request_id",
+          "left_result_ref",
+          "right_result_ref",
+          "operation",
+          "keys",
+          "projection"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "request_id",
+              "arguments_sha256",
+              "kind",
+              "status"
+            ],
+            "properties": {
+              "operation_id": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "arguments_sha256": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "query",
+                  "analysis",
+                  "calculation",
+                  "correlation"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "cancelling",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted",
+                  "reconcile_required"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "error": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       }
     },
     {
@@ -1865,7 +2263,8 @@
                 "enum": [
                   "query",
                   "analysis",
-                  "calculation"
+                  "calculation",
+                  "correlation"
                 ]
               },
               "status": {

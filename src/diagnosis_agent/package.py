@@ -21,7 +21,8 @@ def build(output):
         files[str(path.relative_to(base))] = path.read_bytes()
     resources = "flowsql_diagnosis_agent/resources/"
     for directory, pattern in [
-        ("skills/flowsql-dns-diagnosis", "*.md"),
+        ("skills", "*.md"),
+        ("config/diagnosis-skills", "catalog.json"),
         ("config/diagnosis-skills", "models*.json"),
         ("config/diagnosis-agent", "*.json"),
         ("config/agent-data-access", "api.schema.json"),

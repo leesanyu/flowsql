@@ -19,6 +19,15 @@ void Check(int rc) {
         throw AccessError("ARTIFACT_STATE_ERROR", "artifact storage failed", 500);
 }
 void Exec(sqlite3* db, const char* sql) { Check(sqlite3_exec(db, sql, nullptr, nullptr, nullptr)); }
+bool ContainsSource(const Value& basis, const Value& reference) {
+    if (basis.HasMember("correlation")) {
+        for (const auto& input : basis["correlation"]["inputs"].GetArray())
+            if (ContainsSource(input["basis"], reference)) return true;
+        return false;
+    }
+    return basis.HasMember("source") && basis["source"].HasMember("source_ref") &&
+           basis["source"]["source_ref"] == reference;
+}
 class Statement {
  public:
     Statement(sqlite3* db, const char* sql) { Check(sqlite3_prepare_v2(db, sql, -1, &s_, nullptr)); }
@@ -177,28 +186,41 @@ Json ArtifactStore::SaveSelection(const std::string& owner, const Value& args, c
     Transaction transaction(db_);
     auto retry = RetryLocked(owner, Get(args, "request_id"), Hash(Canonical(args)));
     if (!retry.IsNull()) return retry;
-    const auto report = ReadLocked(owner, "report", Get(args, "report_id"), args["report_revision"].GetUint64());
+    const bool direct = args.HasMember("evidence_id");
+    Json report, evidence;
     const Value* block = nullptr;
-    for (const auto& b : report["blocks"].GetArray())
-        if (Get(b, "block_id") == Get(args, "block_id")) block = &b;
-    if (!block || Get(*block, "kind") == "text")
-        throw AccessError("INVALID_SELECTION", "select a saved table or chart block");
-    const auto evidence = ReadLocked(owner, "evidence", Get(*block, "evidence_id"), 1);
     std::set<std::string> fields;
-    for (const auto& m : (*block)["mapping"].GetObject()) fields.insert(Text(m.value));
-    if (block->HasMember("fields"))
-        for (const auto& id : (*block)["fields"].GetArray()) fields.insert(Text(id));
+    if (direct) {
+        evidence = ReadLocked(owner, "evidence", Get(args, "evidence_id"), 1);
+        if (args.HasMember("fields"))
+            for (const auto& id : args["fields"].GetArray()) fields.insert(Text(id));
+    } else {
+        report = ReadLocked(owner, "report", Get(args, "report_id"), args["report_revision"].GetUint64());
+        for (const auto& b : report["blocks"].GetArray())
+            if (Get(b, "block_id") == Get(args, "block_id")) block = &b;
+        if (!block || Get(*block, "kind") == "text")
+            throw AccessError("INVALID_SELECTION", "select a saved table or chart block");
+        evidence = ReadLocked(owner, "evidence", Get(*block, "evidence_id"), 1);
+        for (const auto& m : (*block)["mapping"].GetObject()) fields.insert(Text(m.value));
+        if (block->HasMember("fields"))
+            for (const auto& id : (*block)["fields"].GetArray()) fields.insert(Text(id));
+    }
+    if (Get(evidence, "evidence_kind") != "data")
+        throw AccessError("MANIFEST_NOT_DATA", "select rows from saved business data");
     if (fields.empty())
         for (const auto& f : evidence["fields"].GetArray()) fields.insert(Get(f, "field_id"));
     if (fields.size() > 128) throw AccessError("ARTIFACT_LIMIT", "selection exceeds 128 fields", 413);
     Json selection(rapidjson::kObjectType);
     auto& a = selection.GetAllocator();
-    for (const auto* key : {"report_id", "report_revision", "block_id", "rows"})
-        selection.AddMember(Value(key, a), Copy(args[key], a), a);
-    Set(selection, "evidence_id", Get(*block, "evidence_id"), a);
-    Set(selection, "context_revision", Get(report["context"], "revision"), a);
-    if (report["context"].HasMember("time_window"))
-        selection.AddMember("time_window", Copy(report["context"]["time_window"], a), a);
+    selection.AddMember("rows", Copy(args["rows"], a), a);
+    Set(selection, "evidence_id", Get(evidence, "evidence_id"), a);
+    if (!direct) {
+        for (const auto* key : {"report_id", "report_revision", "block_id"})
+            selection.AddMember(Value(key, a), Copy(args[key], a), a);
+        Set(selection, "context_revision", Get(report["context"], "revision"), a);
+        if (report["context"].HasMember("time_window"))
+            selection.AddMember("time_window", Copy(report["context"]["time_window"], a), a);
+    }
     Value ids(rapidjson::kArrayType), values(rapidjson::kArrayType), series(rapidjson::kArrayType);
     std::vector<size_t> columns;
     for (const auto& id : fields)
@@ -207,13 +229,14 @@ Json ArtifactStore::SaveSelection(const std::string& owner, const Value& args, c
                 ids.PushBack(Value(id.c_str(), a), a);
                 columns.push_back(i);
             }
+    if (columns.size() != fields.size()) throw AccessError("INVALID_FIELD", "field is absent from saved evidence");
     std::set<std::string> seen, selected_series;
     for (const auto& row_id : args["rows"].GetArray()) {
         const auto n = row_id.GetUint64();
         if (n >= evidence["rows"].Size() || !seen.insert(std::to_string(n)).second)
             throw AccessError("INVALID_SELECTION", "row is outside saved evidence or repeated");
         for (const auto i : columns) values.PushBack(Copy(evidence["rows"][n][i], a), a);
-        if ((*block)["mapping"].HasMember("series"))
+        if (block && (*block)["mapping"].HasMember("series"))
             for (size_t i = 0; i < evidence["fields"].Size(); ++i)
                 if (Get(evidence["fields"][i], "field_id") == Get((*block)["mapping"], "series"))
                     if (selected_series.insert(Canonical(evidence["rows"][n][i])).second) {
@@ -223,13 +246,19 @@ Json ArtifactStore::SaveSelection(const std::string& owner, const Value& args, c
                     }
     }
     selection.AddMember("fields", ids, a).AddMember("values", values, a).AddMember("series", series, a);
+    if (evidence["basis"].HasMember("field_lineage")) {
+        Value lineage(rapidjson::kArrayType);
+        for (const auto& origin : evidence["basis"]["field_lineage"].GetArray())
+            if (fields.count(Get(origin, "field_id"))) lineage.PushBack(Copy(origin, a), a);
+        selection.AddMember("field_lineage", lineage, a);
+    }
     std::string limitation = "Selection addresses saved evidence rows only; it is not a source query filter.";
-    if (block->HasMember("options")) {
+    if (block && block->HasMember("options")) {
         const auto note = Get((*block)["options"], "selection_limitation");
         if (!note.empty()) limitation += " " + note;
     }
     Set(selection, "limitation", limitation, a);
-    if (Get(*block, "kind") == "histogram" && args["rows"].Size() == 1) {
+    if (block && Get(*block, "kind") == "histogram" && args["rows"].Size() == 1) {
         const auto& row = evidence["rows"][args["rows"][0].GetUint64()];
         Value range(rapidjson::kObjectType);
         Set(range, "field_id", Get(evidence["basis"]["calculation"]["parameters"], "field_id"), a);
@@ -449,10 +478,9 @@ Json ArtifactStore::SaveEvidence(const std::string& owner, const Value& args, co
             if (Get(input, "evidence_kind") == "analysis_manifest" && Get(snapshot, "evidence_kind") == "data") {
                 bool matched = false;
                 const auto& basis = input["basis"];
-                if (snapshot["basis"]["source"].HasMember("source_ref") && basis.HasMember("derived_sources"))
+                if (basis.HasMember("derived_sources"))
                     for (const auto& output : basis["derived_sources"].GetArray())
-                        if (output.HasMember("source_ref") &&
-                            Canonical(output["source_ref"]) == Canonical(snapshot["basis"]["source"]["source_ref"]))
+                        if (output.HasMember("source_ref") && ContainsSource(snapshot["basis"], output["source_ref"]))
                             matched = true;
                 if (!matched) throw AccessError("LINEAGE_MISMATCH", "manifest does not declare this data source");
             }
@@ -534,8 +562,9 @@ Json ArtifactStore::SaveReport(const std::string& owner, const Value& args, cons
 }
 Json ArtifactStore::List(const std::string& owner, const std::string& kind, uint64_t offset, uint64_t limit) {
     std::lock_guard<std::mutex> lock(mutex_);
-    Statement s(
-        db_, "SELECT id,revision,bytes FROM artifacts WHERE owner=? AND kind=? ORDER BY id,revision LIMIT ? OFFSET ?");
+    const std::string sql = "SELECT id,revision,bytes," + std::string(kind == "report" ? "document" : "''") +
+                            " FROM artifacts WHERE owner=? AND kind=? ORDER BY id,revision LIMIT ? OFFSET ?";
+    Statement s(db_, sql.c_str());
     s.Bind(1, owner).Bind(2, kind).Bind(3, limit + 1).Bind(4, offset);
     Json output(rapidjson::kObjectType);
     auto& a = output.GetAllocator();
@@ -553,6 +582,11 @@ Json ArtifactStore::List(const std::string& owner, const std::string& kind, uint
                                   : "report_id",
             s.Text(0), a);
         item.AddMember("revision", s.Integer(1), a).AddMember("bytes", s.Integer(2), a);
+        if (kind == "report") {
+            const auto summary = Stored(s.Text(3));
+            Set(item, "title", Get(summary, "title"), a);
+            item.AddMember("saved_at_ms", summary["saved_at_ms"].GetInt64(), a);
+        }
         items.PushBack(item, a);
     }
     output.AddMember("items", items, a).AddMember("offset", offset, a).AddMember("has_more", more, a);

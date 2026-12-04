@@ -49,7 +49,7 @@
     <main class="app-main" :class="{ 'exploration-active': exploring || diagnosing }">
       <router-view v-if="!exploring && !diagnosing" />
       <ExplorationFrame v-if="explorationCreated" v-show="exploring" :visible="exploring" :theme="isDark ? 'dark' : 'light'" @diagnose="openDiagnosis" />
-      <DiagnosisFrame v-if="diagnosisCreated" v-show="diagnosing" :handoff="diagnosisHandoff" @return="router.push('/explore')" />
+      <DiagnosisFrame v-if="diagnosisCreated" v-show="diagnosing" :handoff="diagnosisHandoff" :theme="isDark ? 'dark' : 'light'" @return="router.push('/explore')" />
     </main>
   </div>
 </template>

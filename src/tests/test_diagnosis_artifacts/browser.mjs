@@ -195,6 +195,36 @@ try {
       calls.push(...(await evaluate("window.__artifactCalls")));
       continue;
     }
+    const chartBefore = await evaluate(
+      view("line", "JSON.stringify(c.getOption().series[0].data)"),
+    );
+    await evaluate(
+      view("line", "c.dispatchAction({type:'dataZoom',start:20,end:80})"),
+    );
+    await evaluate("document.documentElement.classList.add('dark')");
+    await wait(
+      () => evaluate(view("line", "c.getOption().textStyle.color==='#e6edf3'")),
+      "dark chart appearance",
+    );
+    assert.equal(
+      await evaluate(view("line", "c.getOption().dataZoom[0].start")),
+      20,
+    );
+    assert.equal(
+      await evaluate(
+        view("line", "JSON.stringify(c.getOption().series[0].data)"),
+      ),
+      chartBefore,
+    );
+    await evaluate("document.documentElement.classList.remove('dark')");
+    await wait(
+      () => evaluate(view("line", "c.getOption().textStyle.color==='#1f2328'")),
+      "light chart appearance",
+    );
+    await evaluate(
+      view("line", "c.dispatchAction({type:'dataZoom',start:0,end:100})"),
+    );
+    check("theme changes retain exact chart values and zoom");
     await focus("bar");
     let before = await evaluate(
       "document.querySelector('#selection').dataset.selectionId",

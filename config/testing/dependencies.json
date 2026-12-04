@@ -1,6 +1,24 @@
 {
   "schema_version": 1,
   "tests": {
+    "test_access_correlation_runtime": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_access_correlation": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_access_relations": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
     "test_access_sources": {
       "services": [],
       "role": "source",
@@ -1060,6 +1078,26 @@
       "location": "native",
       "resources": []
     },
+    "test_diagnosis_workspace_auth": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_auth_http": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_auth_ui": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
     "test_diagnosis_workspace_entry": {
       "services": [],
       "role": "source",
@@ -1091,6 +1129,62 @@
       ]
     },
     "test_diagnosis_workspace_delivery": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_agent_investigation": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_agent_investigation_model": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_theme_ui": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_process_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_process_ui": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_state_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_diagnosis_workspace_continuity": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_diagnosis_workspace_real_experience": {
       "services": [],
       "role": "source",
       "location": "native",

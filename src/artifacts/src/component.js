@@ -1,5 +1,12 @@
 import * as echarts from "echarts";
-import { buildModel, formatCell, compareCells, fieldFormat } from "./model.js";
+import { chartAppearance } from "./theme.js";
+import {
+  buildModel,
+  formatCell,
+  compareCells,
+  fieldFormat,
+  provenanceSummary,
+} from "./model.js";
 export {
   buildModel,
   formatCell,
@@ -273,11 +280,26 @@ export function renderBlock(
     );
   const chart = echarts.init(canvas, null, { renderer: "svg" });
   chart.setOption(model.option);
+  const applyAppearance = () => {
+    const appearance = chartAppearance(
+      model.option,
+      document.documentElement.classList.contains("dark"),
+    );
+    model.option.textStyle.color = appearance.textStyle.color;
+    chart.setOption(appearance);
+  };
+  applyAppearance();
+  const themeObserver = new MutationObserver(applyAppearance);
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
   const controller = {
     chart,
     model,
     dispose() {
       observer.disconnect();
+      themeObserver.disconnect();
       chart.dispose();
     },
   };
@@ -510,6 +532,16 @@ export async function renderReport(
           `证据 ${block.evidence_id} · ${evidence.total_rows} 行 · SHA256 ${evidence.content_sha256}`,
         ),
       );
+      const provenance = element("details", undefined, {
+        class: "evidence-provenance",
+      });
+      provenance.append(element("summary", "来源与字段依据"));
+      for (const line of provenanceSummary(evidence.basis))
+        provenance.append(element("p", line));
+      provenance.append(
+        element("pre", JSON.stringify(evidence.basis, null, 2)),
+      );
+      section.append(provenance);
       if (block.kind !== "table") {
         const download = element("button", "下载静态 SVG");
         download.onclick = async () => {

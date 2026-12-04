@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>智能诊断 · FlowSQL 交互原型</title>
+  <link rel="stylesheet" href="./diagnosis-prototype.css">
+  <script src="./diagnosis-prototype.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/><path d="m20 2 .8 2.2L23 5l-2.2.8L20 8l-.8-2.2L17 5l2.2-.8L20 2Z"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11a8 8 0 0 1-8 8H6l-4 3 1.5-6A8 8 0 0 1 3 7a8 8 0 0 1 10-4 8 8 0 0 1 8 8Z"/><path d="M7 10h10M7 14h6"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 3h13a2 2 0 0 1 2 2v16H5a3 3 0 0 1-3-3V5a2 2 0 0 1 2-2Zm-2 15a3 3 0 0 1 3-3h14M7 7h7M7 11h4"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9l-7-7Zm0 0v7h7M7 13h10M7 17h7"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7a9 9 0 1 0 1 9M20 2v6h-6"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8V4Z"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 7 3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3m1 6 8-8"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h4m6 0h6M4 17h10m6 0h0"/><circle cx="11" cy="7" r="3"/><circle cx="17" cy="17" r="3"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+      <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/></symbol>
+    </defs>
+  </svg>
+  <header class="app-nav">
+    <a class="brand" href="/dashboard"><span class="brand-dot"></span>FlowSQL</a>
+    <nav class="product-nav" aria-label="主导航">
+      <a href="/dashboard">仪表盘</a><a href="/channels">通道管理</a><a href="/operators">算子管理</a>
+      <a href="/tasks">SQL 工作台</a><a href="/explore">数据探索</a><a class="active" href="./diagnosis-prototype.html" aria-current="page">智能诊断</a>
+    </nav>
+    <div class="nav-actions"><span class="prototype-label">交互原型</span><button class="icon-button" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题"><svg class="icon"><use href="#i-moon"/></svg></button><span class="user-avatar" title="演示用户">A</span></div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" id="sidebar" aria-label="调查历史">
+      <div class="sidebar-heading"><span>调查空间</span><svg class="icon"><use href="#i-spark"/></svg></div>
+      <button class="primary-button new-button" id="new-investigation"><svg class="icon"><use href="#i-plus"/></svg>新建调查<span class="key-hint">N</span></button>
+      <div class="history-list" id="history-list"></div>
+      <div class="sidebar-bottom">
+        <button class="sidebar-link" id="skills-library"><svg class="icon"><use href="#i-book"/></svg><span>Skill 库</span><span class="count">3</span></button>
+        <div class="demo-note"><span class="small-dot"></span>本页使用示例数据</div>
+      </div>
+    </aside>
+    <button class="sidebar-backdrop" id="sidebar-backdrop" aria-label="关闭调查历史"></button>
+
+    <main class="investigation">
+      <header class="investigation-header">
+        <button class="icon-button" id="sidebar-toggle" aria-label="收起或展开调查历史" title="收起或展开调查历史"><svg class="icon"><use href="#i-panel"/></svg></button>
+        <div class="investigation-title"><h1 id="session-title">应用 A 的 DNS 延迟调查</h1><div><span class="run-state" id="run-state"></span><span class="session-meta" id="session-meta">今天 09:00–10:00</span></div></div>
+        <div class="investigation-actions">
+          <button class="text-button" id="replay-button" title="重新播放示例调查"><svg class="icon"><use href="#i-refresh"/></svg><span>重播示例</span></button>
+          <button class="outline-button" id="report-button"><svg class="icon"><use href="#i-file"/></svg><span>生成报告</span></button>
+        </div>
+      </header>
+
+      <div class="conversation-scroll" id="conversation-scroll">
+        <div class="conversation" id="conversation"></div>
+      </div>
+
+      <div class="composer-region">
+        <div class="composer-wrap">
+          <div class="followup-suggestions" id="followup-suggestions"></div>
+          <form class="composer" id="composer">
+            <label class="sr-only" for="prompt">描述问题或补充调查线索</label>
+            <textarea id="prompt" rows="2" maxlength="2000" placeholder="补充线索，或告诉我接下来查什么…"></textarea>
+            <div class="composer-toolbar">
+              <button type="button" class="context-button" id="scope-button"><svg class="icon"><use href="#i-database"/></svg><span>生产观测域</span><svg class="icon mini"><use href="#i-chevron"/></svg></button>
+              <button type="button" class="context-button" id="skills-button"><svg class="icon"><use href="#i-book"/></svg><span>Skills</span><span class="count" id="skill-count">2</span></button>
+              <span class="toolbar-spacer"></span>
+              <button type="button" class="icon-button pause-button" id="pause-button" aria-label="暂停调查" title="暂停调查"><svg class="icon"><use href="#i-pause"/></svg></button>
+              <button type="submit" class="send-button" id="send" aria-label="发送问题或补充"><svg class="icon"><use href="#i-arrow"/></svg></button>
+            </div>
+          </form>
+          <div class="composer-footer"><span id="composer-hint">调查过程中可以随时补充信息</span><span>Enter 发送 · Shift + Enter 换行</span></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="detail-dialog" id="detail-dialog" aria-labelledby="detail-title">
+    <header class="detail-header"><div><span class="eyebrow" id="detail-kicker">调查证据</span><h2 id="detail-title"></h2></div><button class="icon-button" id="detail-close" aria-label="关闭详情"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <div class="detail-body" id="detail-body"></div>
+  </dialog>
+
+  <dialog class="scope-dialog" id="scope-dialog" aria-labelledby="scope-title">
+    <form id="scope-form">
+      <header class="detail-header"><div><span class="eyebrow">调查上下文</span><h2 id="scope-title">调整范围与关注点</h2></div><button type="button" class="icon-button" id="scope-close" aria-label="关闭范围设置"><svg class="icon"><use href="#i-close"/></svg></button></header>
+      <div class="scope-body">
+        <label for="scope-domain">允许访问的数据域</label><select id="scope-domain"><option>生产观测域</option><option>预发布观测域</option></select>
+        <p class="field-hint">Agent 在该数据域内发现相关表，并根据关联条件查询。</p>
+        <label for="scope-time">调查时间</label><select id="scope-time"><option>今天 09:00–10:00</option><option>今天 08:00–12:00</option><option>最近 24 小时</option></select>
+        <label for="scope-focus">当前关注对象</label><input id="scope-focus" maxlength="120" placeholder="例如：应用 A、某台主机或解析器">
+        <div class="scope-explainer"><svg class="icon"><use href="#i-link"/></svg><span>聚焦对象后，仍保留关联其他来源的能力。</span></div>
+        <p class="field-hint">原型中的范围调整展示交互，不会查询真实数据。</p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="outline-button" id="scope-cancel">取消</button><button type="submit" class="primary-button" id="scope-save">应用范围</button></footer>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

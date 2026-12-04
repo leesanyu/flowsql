@@ -93,5 +93,23 @@ int main() {
     }
     assert(timed);
     assert(Get(box["basis"]["calculation"], "input_result_ref") == "input-result");
+    auto joined = Parse(Canonical(r).c_str());
+    auto origin = Parse(
+        R"({"inputs":[{"result_ref":"left-result","basis":{"scope":"complete"}},{"result_ref":"right-result","basis":{"scope":"complete"}}]})");
+    joined["basis"].RemoveMember("source");
+    joined["basis"].AddMember("correlation", Copy(origin, joined.GetAllocator()), joined.GetAllocator());
+    auto old_lineage = Parse(
+        R"({"items":[{"field_id":"f0","input_result_ref":"left-result","input_field_id":"f2","side":"left"},{"field_id":"f1","input_result_ref":"right-result","input_field_id":"f3","side":"right"}]})");
+    joined["basis"].AddMember("field_lineage", Copy(old_lineage["items"], joined.GetAllocator()),
+                              joined.GetAllocator());
+    auto joined_ratio = Run(joined, R"({"kind":"ratio","field_id":"f0","denominator_field_id":"f1"})");
+    assert(joined_ratio["basis"]["calculation"].HasMember("input_basis"));
+    assert(joined_ratio["basis"]["calculation"]["input_basis"] == joined["basis"]);
+    assert(joined_ratio["basis"]["field_lineage"].Size() == joined_ratio["fields"].Size());
+    assert(Get(joined_ratio["basis"]["field_lineage"][0], "input_field_id") == "f0");
+    const auto& calculated = joined_ratio["basis"]["field_lineage"][2];
+    assert(Get(calculated, "field_id") == "calc.ratio" && Get(calculated, "calculation") == "ratio");
+    assert(Canonical(calculated["input_field_ids"]) == R"(["f0","f1"])" && !calculated.HasMember("side"));
+    assert(!joined_ratio["basis"].HasMember("source"));
     std::cout << "PASS deterministic ratio, histogram, type-7 box, provenance and rejection anchors\n";
 }

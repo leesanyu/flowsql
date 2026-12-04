@@ -34,6 +34,11 @@ class MetadataFixture : public IMetadataDescription {
         Json d(rapidjson::kObjectType);
         Value data(rapidjson::kObjectType);
         Set(data, "meaning", meaning, d.GetAllocator());
+        data.AddMember(
+            "description",
+            Copy(Parse(R"({"state":"missing","origin":"none","document":null,"notes":null})"), d.GetAllocator()),
+            d.GetAllocator());
+        data.AddMember("context", Value(rapidjson::kObjectType), d.GetAllocator());
         d.AddMember("data", data, d.GetAllocator());
         *response = Encode(d);
         return 0;
@@ -246,6 +251,49 @@ int main() {
     assert(Get(data, "evidence_kind") == "data" && data["total_rows"].GetUint64() == 2);
     assert(Get(data["basis"]["source"]["description"]["semantics"], "meaning") == original_meaning);
     assert(Get(data["rows"][0][1], "value") == "12.5" && data["rows"][1][1].IsNull());
+    auto correlate = Parse(
+        R"({"request_id":"associate-evidence","operation":"left_join","keys":[{"left_field_id":"f0","right_field_id":"f0"}],"projection":[{"side":"left","field_id":"f0","as":"identity"},{"side":"right","field_id":"f1","as":"related_value"}]})");
+    Set(correlate, "left_result_ref", Get(completed, "result_ref"), correlate.GetAllocator());
+    Set(correlate, "right_result_ref", Get(completed, "result_ref"), correlate.GetAllocator());
+    const auto associated = call("correlate_results", correlate);
+    auto associate_wait = Parse("{}");
+    Set(associate_wait, "operation_id", Get(associated, "operation_id"), associate_wait.GetAllocator());
+    const auto association_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    Json association;
+    do {
+        association = call("get_operation", associate_wait);
+        assert(std::chrono::steady_clock::now() < association_deadline);
+        assert(Get(association, "status") != "failed");
+        if (Get(association, "status") != "completed") usleep(1000);
+    } while (Get(association, "status") != "completed");
+    auto association_save = Parse(R"({"request_id":"save-associated","input_evidence_ids":[]})");
+    Set(association_save, "result_ref", Get(association, "result_ref"), association_save.GetAllocator());
+    association_save["input_evidence_ids"].PushBack(
+        Value(Get(saved, "evidence_id").c_str(), association_save.GetAllocator()), association_save.GetAllocator());
+    const auto association_saved = call("save_evidence", association_save);
+    auto association_read = Parse("{}");
+    Set(association_read, "evidence_id", Get(association_saved, "evidence_id"), association_read.GetAllocator());
+    const auto association_data = call("get_evidence", association_read);
+    assert(association_data["rows"] == data["rows"]);
+    assert(association_data["basis"]["correlation"]["inputs"].Size() == 2);
+    assert(Get(association_data["basis"]["field_lineage"][1], "side") == "right");
+    assert(!association_data["basis"].HasMember("source"));
+    const auto original_association = Canonical(association_data);
+    {
+        auto associated_derive = Parse(
+            R"({"request_id":"derive-associated","calculation":{"kind":"ratio","field_id":"f1","denominator_field_id":"f0"}})");
+        Set(associated_derive, "result_ref", Get(association, "result_ref"), associated_derive.GetAllocator());
+        const auto associated_derived = call("derive_result", associated_derive);
+        auto derived_save = Parse(R"({"request_id":"save-associated-derived"})");
+        Set(derived_save, "result_ref", Get(associated_derived, "result_ref"), derived_save.GetAllocator());
+        const auto derived_saved = call("save_evidence", derived_save);
+        auto derived_read = Parse("{}");
+        Set(derived_read, "evidence_id", Get(derived_saved, "evidence_id"), derived_read.GetAllocator());
+        const auto derived_data = call("get_evidence", derived_read);
+        assert(derived_data["basis"]["field_lineage"].Size() == derived_data["fields"].Size());
+        assert(derived_data["basis"]["calculation"]["input_basis"] == association_data["basis"]);
+        assert(!derived_data["basis"].HasMember("source"));
+    }
     assert(Get(call("get_evidence", read, 200, "alice", true), "evidence_id") == Get(saved, "evidence_id"));
     call("get_evidence", read, 404, "bob");
     call("save_evidence", save_args, 404, "bob");
@@ -270,6 +318,11 @@ int main() {
     r["evidence_ids"].PushBack(Value(Get(saved, "evidence_id").c_str(), report_args.GetAllocator()),
                                report_args.GetAllocator());
     Set(r["blocks"][0], "evidence_id", Get(saved, "evidence_id"), report_args.GetAllocator());
+    r["evidence_ids"].PushBack(Value(Get(association_saved, "evidence_id").c_str(), report_args.GetAllocator()),
+                               report_args.GetAllocator());
+    auto association_block = Parse(R"({"block_id":"correlation","kind":"table","mapping":{},"fields":["f0","f1"]})");
+    Set(association_block, "evidence_id", Get(association_saved, "evidence_id"), association_block.GetAllocator());
+    r["blocks"].PushBack(Copy(association_block, report_args.GetAllocator()), report_args.GetAllocator());
     auto chart =
         Parse(R"({"block_id":"bar","kind":"bar","title":"历史图形","evidence_id":"","mapping":{"x":"f0","y":"f1"}})");
     Set(chart, "evidence_id", Get(saved, "evidence_id"), chart.GetAllocator());
@@ -292,6 +345,15 @@ int main() {
     auto selection_read = Parse("{}");
     Set(selection_read, "selection_id", Get(selection_saved, "selection_id"), selection_read.GetAllocator());
     const auto original_selection = Canonical(call("get_selection", selection_read));
+    auto associated_select = Parse(Canonical(select_args));
+    Set(associated_select, "request_id", "associated-selection", associated_select.GetAllocator());
+    Set(associated_select, "block_id", "correlation", associated_select.GetAllocator());
+    const auto selected_association = call("save_selection", associated_select);
+    auto associated_selection_read = Parse("{}");
+    Set(associated_selection_read, "selection_id", Get(selected_association, "selection_id"),
+        associated_selection_read.GetAllocator());
+    const auto associated_selection = call("get_selection", associated_selection_read);
+    assert(associated_selection["field_lineage"] == association_data["basis"]["field_lineage"]);
     assert(Get(call("get_selection", selection_read, 404, "bob")["error"], "code") == "NOT_FOUND");
     assert(Get(call("save_selection", select_args, 422, "viewer")["error"], "code") == "UNSUPPORTED_OPERATION");
     bool write_denied = false;
@@ -304,6 +366,24 @@ int main() {
     auto forged_selection = Parse(Canonical(select_args));
     forged_selection.AddMember("values", Value(rapidjson::kArrayType), forged_selection.GetAllocator());
     assert(Get(call("save_selection", forged_selection, 400)["error"], "code") == "INVALID_REQUEST");
+    auto direct =
+        Parse(R"({"request_id":"direct-evidence-selection","evidence_id":"","rows":[0],"fields":["f0","f1"]})");
+    Set(direct, "evidence_id", Get(association_saved, "evidence_id"), direct.GetAllocator());
+    const auto direct_receipt = call("save_selection", direct);
+    assert(Canonical(call("save_selection", direct)) == Canonical(direct_receipt));
+    auto direct_read = Parse("{}");
+    Set(direct_read, "selection_id", Get(direct_receipt, "selection_id"), direct_read.GetAllocator());
+    const auto direct_selected = call("get_selection", direct_read);
+    assert(direct_selected["field_lineage"] == associated_selection["field_lineage"]);
+    assert(direct_selected["values"] == associated_selection["values"]);
+    assert(!direct_selected.HasMember("report_id") && !direct_selected.HasMember("context_revision"));
+    call("save_selection", direct, 404, "bob");
+    auto forged_direct = Parse(Canonical(direct));
+    forged_direct.AddMember("values", Value(rapidjson::kArrayType), forged_direct.GetAllocator());
+    call("save_selection", forged_direct, 400);
+    auto mixed_selection = Parse(Canonical(direct));
+    Set(mixed_selection, "report_id", Get(report, "report_id"), mixed_selection.GetAllocator());
+    call("save_selection", mixed_selection, 400);
     auto get_report = Parse("{}");
     Set(get_report, "report_id", Get(report, "report_id"), get_report.GetAllocator());
     const auto original_report = Canonical(call("get_report", get_report));
@@ -315,10 +395,19 @@ int main() {
     access_plugin.Stop();
     artifacts.Stop();
     // F1's real ledger publishes a short-lived execution manifest fixture.
-    std::string manifest_result, exact_result;
+    std::string manifest_result, exact_result, incomplete_association;
     {
         access::AccessStore store(access_state);
         bool created;
+        auto invalid = Parse("{}");
+        for (const char* key : {"fields", "rows", "basis"})
+            invalid.AddMember(Value(key, invalid.GetAllocator()), Copy(association_data[key], invalid.GetAllocator()),
+                              invalid.GetAllocator());
+        invalid["basis"]["correlation"]["inputs"][0]["basis"]["complete"].SetBool(false);
+        const auto invalid_op =
+            store.Register("alice", "invalid-associated", "invalid-associated-digest", "correlation", &created);
+        incomplete_association =
+            Get(store.Complete("alice", Get(invalid_op, "operation_id"), invalid, 3600000), "result_ref");
         auto op = store.Register("alice", "manifest-fixture", "manifest-digest", "analysis", &created);
         auto manifest = Parse(
             R"({"fields":[],"rows":[],"basis":{"scope":"analysis_manifest","runtime_task_id":"fixture","derived_sources":[]}})");
@@ -340,6 +429,9 @@ int main() {
     assert(Canonical(call("get_selection", selection_read)) == original_selection);
     assert(Get(call("get_artifact_image", image_args), "evidence_sha256") == Get(image, "evidence_sha256"));
     assert(Get(call("get_evidence", read)["rows"][0][1], "value") == "12.5");
+    auto invalid_save = Parse(R"({"request_id":"reject-incomplete-association"})");
+    Set(invalid_save, "result_ref", incomplete_association, invalid_save.GetAllocator());
+    assert(Get(call("save_evidence", invalid_save, 502)["error"], "code") == "RESULT_INTEGRITY");
     auto exact_args = Parse(R"({"request_id":"save-exact"})");
     Set(exact_args, "result_ref", exact_result, exact_args.GetAllocator());
     auto exact_saved = call("save_evidence", exact_args);
@@ -363,6 +455,10 @@ int main() {
     links.PushBack(Value(Get(manifest_saved, "evidence_id").c_str(), linked.GetAllocator()), linked.GetAllocator());
     linked.AddMember("input_evidence_ids", links, linked.GetAllocator());
     auto linked_saved = call("save_evidence", linked);
+    auto linked_association = Parse(Canonical(linked));
+    Set(linked_association, "request_id", "linked-associated", linked_association.GetAllocator());
+    Set(linked_association, "result_ref", Get(association, "result_ref"), linked_association.GetAllocator());
+    call("save_evidence", linked_association);
     auto wrong_link = Parse(Canonical(linked));
     Set(wrong_link, "request_id", "wrong-link", wrong_link.GetAllocator());
     Set(wrong_link, "result_ref", exact_result, wrong_link.GetAllocator());
@@ -391,6 +487,11 @@ int main() {
     call("save_evidence", different, 409);
     assert(Canonical(call("get_report", get_report)) == original_report);
     assert(Canonical(call("get_selection", selection_read)) == original_selection);
+    assert(Canonical(call("get_evidence", association_read)) == original_association);
+    assert(call("get_selection", associated_selection_read) == associated_selection);
+    querier.gateway.calls.clear();
+    assert(call("save_evidence", association_save) == association_saved);
+    assert(querier.gateway.calls.empty());
     assert(Get(call("get_artifact_image", image_args), "evidence_sha256") == Get(image, "evidence_sha256"));
     access_plugin.Stop();
     artifacts.Stop();

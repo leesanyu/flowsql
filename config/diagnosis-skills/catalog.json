@@ -1,0 +1,23 @@
+[
+  {
+    "skill_id": "flowsql-dns-diagnosis",
+    "name": "DNS 异常诊断",
+    "description": "核对 DNS 时延、响应结果、重试和观测缺口；结合反证区分事实与候选原因。",
+    "applicability": {"required_fields": ["dns_id", "outcome", "latency_ns"], "minimum_sources": 1, "minimum_scopes": 1},
+    "required_capabilities": ["list_sources", "describe_source", "query", "read_result", "save_evidence"]
+  },
+  {
+    "skill_id": "flowsql-source-correlation",
+    "name": "跨来源关联",
+    "description": "按真实关系与实体键串联多个来源，核对重复、未匹配和覆盖率，保存完整来源链。",
+    "applicability": {"required_fields": [], "minimum_sources": 2, "minimum_scopes": 2},
+    "required_capabilities": ["list_sources", "describe_source", "query", "correlate_results", "read_result", "save_evidence"]
+  },
+  {
+    "skill_id": "flowsql-baseline-comparison",
+    "name": "时段基线对比",
+    "description": "在明确的观察范围与对照范围间比较同一指标，核对口径、样本量及可能推翻解释的证据。",
+    "applicability": {"required_fields": [], "minimum_sources": 1, "minimum_scopes": 2},
+    "required_capabilities": ["describe_source", "query", "correlate_results", "derive_result", "read_result", "save_evidence"]
+  }
+]

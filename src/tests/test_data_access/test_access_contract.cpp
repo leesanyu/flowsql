@@ -63,11 +63,13 @@ int main() {
                                "n WHERE x<10000) SELECT sum(a.x*b.x) AS amount FROM n a,n b") >= 0);
     channel.reset();
     assert(setenv("FLOWSQL_ACCESS_TEST_ALICE", "alice-secret-for-contract-test-only-32", 1) == 0);
+    assert(setenv("FLOWSQL_ACCESS_TEST_BOB", "bob-secret-for-contract-test-only-000", 1) == 0);
     std::ofstream(root + "/policy.json")
         << R"({"subjects":[{"principal":"alice","token_env":"FLOWSQL_ACCESS_TEST_ALICE",
        "sources":[{"locator":{"kind":"database_table","type":"sqlite","name":"business","schema":"main","table":"sales"},"operations":["query"],"filters":[{"fid":"business_date","rule":{"type":"comparison","op":"gte","value":"2026-11-02"}}]},
        {"locator":{"kind":"block_stream","type":"netadapter","name":"absent"},"operations":[]},
-       {"locator":{"kind":"database_table","type":"sqlite","name":"business","schema":"main","table":"slow_sales"},"operations":["query"]}]}]})";
+       {"locator":{"kind":"database_table","type":"sqlite","name":"business","schema":"main","table":"slow_sales"},"operations":["query"]}]},
+       {"principal":"bob","domain_label":"Bob 的数据","token_env":"FLOWSQL_ACCESS_TEST_BOB","sources":[],"max_rows":25,"max_bytes":4096,"timeout_ms":1000}]})";
 
     httplib::Server reservation;
     const int port = reservation.bind_to_any_port("127.0.0.1");
@@ -95,6 +97,29 @@ int main() {
     if (!unauthenticated)
         std::fprintf(stderr, "access transport failed: %s\n", httplib::to_string(unauthenticated.error()).c_str());
     assert(unauthenticated && unauthenticated->status == 401);
+    for (const auto& token : {"alice-secret-for-contract-test-only-32", "bob-secret-for-contract-test-only-000"}) {
+        const auto catalog_response =
+            client.Get("/data-access/tools", {{"Authorization", std::string("Bearer ") + token}});
+        assert(catalog_response && catalog_response->status == 200);
+        const auto catalog = access::Parse(catalog_response->body);
+        const bool alice = std::string(token).rfind("alice", 0) == 0;
+        int bounded = 0;
+        for (const auto& tool : catalog["tools"].GetArray()) {
+            const auto name = Get(tool, "name");
+            if (name != "query" && name != "submit_analysis" && name != "correlate_results") continue;
+            ++bounded;
+            const auto& properties = tool["inputSchema"]["properties"];
+            for (const auto* key : {"max_rows", "max_bytes", "timeout_ms"}) {
+                if (!properties.HasMember(key)) continue;
+                const uint64_t expected = std::string(key) == "max_rows"    ? (alice ? 1000 : 25)
+                                          : std::string(key) == "max_bytes" ? (alice ? 8388608 : 4096)
+                                                                            : (alice ? 5000 : 1000);
+                assert(properties[key]["maximum"].GetUint64() == expected);
+                assert(properties[key]["default"].GetUint64() == expected);
+            }
+        }
+        assert(bounded == 3);
+    }
     auto list =
         client.Post("/data-access/call", headers, R"({"name":"list_sources","arguments":{}})", "application/json");
     assert(list && list->status == 200);
@@ -139,6 +164,25 @@ int main() {
         assert(response && response->status == status);
         return access::Parse(response->body);
     };
+    const auto domains = call("list_access_domains", access::Parse("{}"));
+    assert(domains["domains"].Size() == 1);
+    const auto& domain = domains["domains"][0];
+    assert(Get(domain, "label") == "已授权数据");
+    assert(!Get(domain, "catalog_revision").empty());
+    assert(call("list_access_domains", access::Parse("{}")) == domains);
+    assert(plugin.Invoke("alice", "list_access_domains", access::Parse("{}")) == domains);
+    auto domain_args = access::Parse(R"({"limit":1,"offset":1})");
+    Set(domain_args, "domain_id", Get(domain, "domain_id"), domain_args.GetAllocator());
+    assert(call("list_sources", domain_args) == page_json);
+    Set(domain_args, "domain_id", "ungranted-domain", domain_args.GetAllocator());
+    assert(Get(call("list_sources", domain_args, 403)["error"], "code") == "FORBIDDEN");
+    call("list_access_domains", access::Parse(R"({"principal":"other"})"), 400);
+    const auto bob_domains = plugin.Invoke("bob", "list_access_domains", access::Parse("{}"));
+    assert(Get(bob_domains["domains"][0], "label") == "Bob 的数据");
+    assert(Get(bob_domains["domains"][0], "domain_id") != Get(domain, "domain_id"));
+    Set(domain_args, "domain_id", Get(bob_domains["domains"][0], "domain_id"), domain_args.GetAllocator());
+    call("list_sources", domain_args, 403);
+    assert(plugin.Invoke("bob", "list_sources", domain_args)["sources"].Empty());
     auto wait = [&](const std::string& id) {
         auto args = access::Parse("{}");
         Set(args, "operation_id", id, args.GetAllocator());

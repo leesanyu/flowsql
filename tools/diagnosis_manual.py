@@ -39,6 +39,7 @@ TARGETS = [
     "flowsql_pcapfile",
     "flowsql_flow_labeling",
     "flowsql_scheduler",
+    "flowsql_data_access",
     "flowsql_diagnosis_artifacts",
     "flowsql_npm_basic",
     "diagnosis_agent_package",
@@ -58,7 +59,7 @@ PORTS = {
     "web": 18820,
 }
 PROCESSES = ("framework", "agent", "exploration", "workspace", "web")
-ACTIVE = {"queued", "running", "cancelling"}
+ACTIVE = {"queued", "running", "pausing", "cancelling"}
 
 
 class DeploymentError(RuntimeError):
@@ -270,6 +271,7 @@ class Manual:
             {
                 "FLOWSQL_MANUAL_AGENT_TOKEN": secrets.token_urlsafe(32),
                 "FLOWSQL_MANUAL_ACCESS_TOKEN": secrets.token_urlsafe(32),
+                "FLOWSQL_MANUAL_LOGIN_SECRET": secrets.token_urlsafe(32),
             },
         )
         write_json(
@@ -387,6 +389,33 @@ class Manual:
             ],
         )
         write_json(self.home / "agent.json", agent)
+        write_json(
+            self.home / "workspace-auth.json",
+            {
+                "origins": [
+                    f"http://{host}:{port}"
+                    for host in ("127.0.0.1", "localhost")
+                    for port in sorted(
+                        {
+                            self.config()["workspace_port"],
+                            self.config()["web_port"],
+                            8081,
+                        }
+                    )
+                ],
+                "secure_cookie": False,
+                "ttl_seconds": 28800,
+                "bindings": [
+                    {
+                        "principal": "analyst",
+                        "display_name": "诊断分析员",
+                        "login_secret_env": "FLOWSQL_MANUAL_LOGIN_SECRET",
+                        "data_token_env": "FLOWSQL_MANUAL_ACCESS_TOKEN",
+                        "agent_token_env": "FLOWSQL_MANUAL_AGENT_TOKEN",
+                    }
+                ],
+            },
+        )
 
     def framework_command(self):
         plugins = [
@@ -463,6 +492,7 @@ class Manual:
                     "static_dir": str(OUTPUT / "diagnosis"),
                     "data_url": self.endpoint("data"),
                     "agent_url": self.endpoint("agent"),
+                    "auth_file": str(self.home / "workspace-auth.json"),
                     "exploration_url": self.endpoint("exploration"),
                 }
             )
@@ -507,11 +537,14 @@ class Manual:
         raise DeploymentError(f"{name}启动失败；请查看{self.home / (name + '.log')}")
 
     def seed(self):
+        domains = self.call("list_access_domains", {})["domains"]
         if (self.home / "context.json").exists():
             context = read_json(self.home / "context.json")
-            for scope in context["scopes"].values():
-                self.call("describe_source", {"source_ref": scope["source_ref"]})
+            if context["domain_id"] not in {d["domain_id"] for d in domains}:
+                raise DeploymentError("当前凭证已无法访问部署的数据域。")
             return
+        if len(domains) != 1:
+            raise DeploymentError("隔离部署需要一个可用数据域，请检查接入策略。")
         # All setup operations are confined to this newly created private deployment.
         marker = self.home / "setup.json"
         setup = read_json(marker) if marker.exists() else {}
@@ -599,71 +632,38 @@ class Manual:
             raise DeploymentError(
                 "初始DNS分析未完成；保留原请求身份，请检查操作状态，未盲目重跑。"
             )
-        basis = self.call(
-            "read_result", {"result_ref": result["result_ref"], "limit": 1}
-        )["basis"]
-        relation = next(
-            r
-            for r in basis["derived_sources"]
-            if r["locator"]["table"].endswith("dns_transaction_ipv4_final")
-        )
         write_json(
             self.home / "context.json",
-            {
-                "revision": "manual-dns",
-                "scopes": {
-                    "observed": {
-                        "source_ref": relation["source_ref"],
-                        "npm_run_id": basis["managed_result"]["run_id"],
-                        "dns_ids": [],
-                    }
-                },
-            },
+            {"domain_id": domains[0]["domain_id"]},
         )
 
-    def up(self, args):
-        config = self.initialize(args)
-        records = (
-            read_json(self.home / "processes.json")
-            if (self.home / "processes.json").exists()
-            else {}
-        )
+    def process_records(self):
+        path = self.home / "processes.json"
+        return read_json(path) if path.exists() else {}
+
+    def require_stopped(self):
         if any(
             r["identity"] is not None and process_identity(r["pid"]) == r["identity"]
-            for r in records.values()
+            for r in self.process_records().values()
         ):
-            if len(records) == len(PROCESSES) and self.status():
-                return
-            raise DeploymentError("部署处于部分运行状态；请先down，再up。")
-        check_ports(
-            [config[name + "_port"] for name in PORTS],
-            timeout=65 if (self.home / "processes.json").exists() else 0,
+            raise DeploymentError("本部署仍有服务运行；请先运行down，再构建或安装。")
+
+    def build(self, args):
+        self.require_stopped()
+        print("构建所需服务和Agent包；日志：", self.home / "prepare.log", flush=True)
+        self.run(["cmake", "-B", "build", "src"], "prepare.log")
+        self.run(
+            ["cmake", "--build", "build", "--target", *TARGETS, "-j", str(args.jobs)],
+            "prepare.log",
         )
-        self.prepare_configs()
-        for name in ("frames", "uploads"):
-            (self.home / name).mkdir(exist_ok=True)
-        if not args.skip_build:
-            print(
-                "构建所需服务和Agent包；日志：", self.home / "prepare.log", flush=True
-            )
-            self.run(["cmake", "-B", "build", "src"], "prepare.log")
-            self.run(
-                [
-                    "cmake",
-                    "--build",
-                    "build",
-                    "--target",
-                    *TARGETS,
-                    "-j",
-                    str(args.jobs),
-                ],
-                "prepare.log",
-            )
+        print("构建完成；使用install安装Agent环境，使用up启动服务。")
+
+    def check_runtime(self):
         for path in [
             OUTPUT / "flowsql",
-            OUTPUT / "flowsql-diagnosis-agent.tar.gz",
-            OUTPUT / "flowsql-diagnosis-workspace.tar.gz",
             OUTPUT / "diagnosis/index.html",
+            OUTPUT / "exploration/manifest.json",
+            OUTPUT / "artifacts/index.html",
             OUTPUT / "static/index.html",
             *(
                 OUTPUT / ("lib" + target + ".so")
@@ -673,7 +673,36 @@ class Manual:
             ),
         ]:
             if not path.is_file():
-                raise DeploymentError("缺少构建产物：" + str(path))
+                raise DeploymentError(
+                    "缺少运行产物：" + str(path) + "；请先运行build。"
+                )
+        python = self.home / "venv/bin/python"
+        if not python.is_file():
+            raise DeploymentError("缺少Agent Python环境；请先运行install。")
+        with (self.home / "prepare.log").open("a") as log:
+            result = subprocess.run(
+                [str(python), "-I", "-c", "import flowsql_diagnosis_agent.server"],
+                cwd=self.home,
+                stdout=log,
+                stderr=log,
+                check=False,
+            )
+        if result.returncode:
+            raise DeploymentError(
+                "Agent Python环境不可用；请先运行install；详见"
+                + str(self.home / "prepare.log")
+            )
+        return python
+
+    def install(self):
+        self.require_stopped()
+        package = OUTPUT / "flowsql-diagnosis-agent.tar.gz"
+        if not package.is_file():
+            raise DeploymentError("缺少Agent安装包；请先运行build。")
+        pip = shutil.which("pip") or shutil.which("pip3")
+        if not pip:
+            raise DeploymentError("需要支持--python参数的pip，请先安装Python pip。")
+        print("安装独立Python环境；日志：", self.home / "prepare.log", flush=True)
         python = self.home / "venv/bin/python"
         if not python.exists():
             self.run(
@@ -686,10 +715,6 @@ class Manual:
                 ],
                 "prepare.log",
             )
-        pip = shutil.which("pip") or shutil.which("pip3")
-        if not pip:
-            raise DeploymentError("需要支持--python参数的pip，请先安装Python pip。")
-        print("安装独立Python环境；部署不调用模型。", flush=True)
         self.run(
             [
                 pip,
@@ -698,10 +723,32 @@ class Manual:
                 "install",
                 "--disable-pip-version-check",
                 "--upgrade",
-                str(OUTPUT / "flowsql-diagnosis-agent.tar.gz"),
+                str(package),
             ],
             "prepare.log",
         )
+        print("安装完成；使用up启动服务。")
+
+    def up(self, args):
+        records = self.process_records()
+        if any(
+            r["identity"] is not None and process_identity(r["pid"]) == r["identity"]
+            for r in records.values()
+        ):
+            self.initialize(args)
+            if len(records) == len(PROCESSES) and self.status():
+                return
+            raise DeploymentError("部署处于部分运行状态；请先down，再up。")
+        python = self.check_runtime()
+        config = self.initialize(args)
+        check_ports(
+            [config[name + "_port"] for name in PORTS],
+            timeout=65 if (self.home / "processes.json").exists() else 0,
+        )
+        self.prepare_configs()
+        for name in ("frames", "uploads"):
+            (self.home / name).mkdir(exist_ok=True)
+        print("启动服务；复用现有构建产物和Python环境。", flush=True)
         records = {}
         try:
             child = self.start("framework", self.framework_command(), records)
@@ -748,11 +795,7 @@ class Manual:
 
     def status(self):
         config = self.config()
-        records = (
-            read_json(self.home / "processes.json")
-            if (self.home / "processes.json").exists()
-            else {}
-        )
+        records = self.process_records()
         healthy = len(records) == len(PROCESSES)
         for name in PROCESSES:
             record = records.get(name)
@@ -782,7 +825,9 @@ class Manual:
         print("独立诊断工作台：", self.endpoint("workspace") + "/diagnosis/")
         print("Web内嵌工作台：", self.endpoint("web") + "/diagnose")
         print("数据探索：", self.endpoint("web") + "/explore")
-        print("页面连接凭证取私有credentials.json，不会在终端显示。")
+        print(
+            "诊断账号：analyst；登录凭证取私有credentials.json的FLOWSQL_MANUAL_LOGIN_SECRET，不会在终端显示。"
+        )
         print("报告页：", self.endpoint("data") + "/artifacts/")
         print("状态、配置和私有日志：", self.home)
         print("抓包：", config["capture_source"])
@@ -817,9 +862,19 @@ class Manual:
                 "payload": {
                     "request_id": "manual-" + uuid.uuid4().hex,
                     "text": text,
-                    "context": read_json(self.home / "context.json"),
                 },
             }
+            if sid is None:
+                pending["payload"]["context"] = read_json(self.home / "context.json")
+            else:
+                snapshot = self.agent("/sessions/" + sid)
+                pending["payload"]["expected_context_revision"] = snapshot[
+                    "context_revision"
+                ]
+                if snapshot["pending_input"] is not None:
+                    pending["payload"]["reply_to_question_id"] = snapshot[
+                        "pending_input"
+                    ]["question_id"]
             write_json(path, pending)
         result = self.agent(endpoint, pending["payload"])
         session = result["session"]
@@ -828,6 +883,27 @@ class Manual:
         )
         path.unlink()
         return session
+
+    def control(self, sid, action):
+        path = self.home / "control-pending.json"
+        endpoint = "/sessions/" + sid + "/" + action
+        if path.exists():
+            pending = read_json(path)
+            if pending["endpoint"] != endpoint:
+                raise DeploymentError("有响应未知的控制请求，请先重试原会话的原操作。")
+        else:
+            session = self.agent("/sessions/" + sid)
+            pending = {
+                "endpoint": endpoint,
+                "payload": {
+                    "request_id": "control-" + uuid.uuid4().hex,
+                    "expected_context_revision": session["context_revision"],
+                },
+            }
+            write_json(path, pending)
+        result = self.agent(endpoint, pending["payload"])
+        path.unlink()
+        return result
 
     def session_id(self, sid=None):
         if sid:
@@ -871,7 +947,17 @@ class Manual:
         if session.get("error"):
             print("错误：", session["error"])
         if session.get("pending_input"):
-            print("待补充：", session["pending_input"])
+            question = session["pending_input"]
+            print("待补充：", question["text"])
+            print("原因：", question["reason"])
+            if question["options"]:
+                print("可选：", " / ".join(question["options"]))
+        waiting = sum(
+            message["application_status"] == "accepted"
+            for message in session["messages"]
+        )
+        if waiting:
+            print("待应用补充：", waiting)
         if session["messages"] and session["messages"][-1].get("answer"):
             print(session["messages"][-1]["answer"])
         print("用量：", json.dumps(session["usage"], ensure_ascii=False))
@@ -909,33 +995,56 @@ def default_home():
     )
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="一键部署本机DNS诊断环境；up不调用模型，ask/chat才调用。"
+        description="本机DNS诊断：build构建、install安装、up启动；ask/chat才调用模型。"
     )
-    parser.add_argument(
-        "command",
-        nargs="?",
-        default="up",
-        choices=["up", "status", "down", "chat", "ask", "show", "cancel", "reports"],
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    commands = {}
+    for name, description in (
+        ("build", "构建所需服务、前端及Agent包"),
+        ("install", "从已有包安装或更新独立Agent Python环境"),
+        ("up", "使用已有产物和Python环境启动服务"),
+        ("status", "查看服务状态与就绪情况"),
+        ("down", "停止本部署服务并保留数据"),
+        ("chat", "交互式诊断对话"),
+        ("ask", "提交问题并等待调查结果"),
+        ("show", "查看诊断会话"),
+        ("cancel", "取消正在执行的调查"),
+        ("pause", "暂停后续调度并保留调查"),
+        ("reports", "列出已保存报告"),
+    ):
+        command = subcommands.add_parser(
+            name, help=description, description=description
+        )
+        command.add_argument(
+            "--home", type=Path, default=default_home(), help="Linux本地持久目录"
+        )
+        commands[name] = command
+    commands["build"].add_argument(
+        "--jobs", type=int, default=min(os.cpu_count() or 1, 8), help="并行构建任务数"
     )
-    parser.add_argument("text", nargs="?", help="ask的问题")
-    parser.add_argument(
-        "--home", type=Path, default=default_home(), help="Linux本地持久目录"
+    commands["up"].add_argument("--models", help="首次部署的正式模型配置")
+    commands["up"].add_argument(
+        "--pcap", help="首次部署的DNS抓包，默认仓库Dns.pcap样本"
     )
-    parser.add_argument("--models", help="首次部署的正式模型配置")
-    parser.add_argument("--pcap", help="首次部署的DNS抓包，默认仓库Dns.pcap样本")
-    parser.add_argument(
-        "--session", help="追问、重读或取消的会话ID；show/cancel默认最近会话"
-    )
-    parser.add_argument(
+    for name in PORTS:
+        commands["up"].add_argument(
+            "--" + name + "-port", type=int, help="首次部署的本机端口"
+        )
+    for name in ("chat", "ask", "show", "cancel", "pause"):
+        commands[name].add_argument(
+            "--session", help="会话ID；show/cancel/pause默认最近会话"
+        )
+    commands["ask"].add_argument("text", help="引号括起的调查问题")
+    commands["ask"].add_argument(
         "--continue", dest="resume", action="store_true", help="ask显式继续中断的会话"
     )
-    parser.add_argument("--skip-build", action="store_true", help="使用当前已构建产物")
-    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
-    for name in PORTS:
-        parser.add_argument("--" + name + "-port", type=int, help="首次部署的本机端口")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     os.umask(0o077)
     try:
         if sys.platform != "linux" or sys.version_info < (3, 11):
@@ -943,25 +1052,36 @@ def main():
         home = args.home.expanduser().resolve()
         if any(c in str(home) for c in ",;=\n\r"):
             raise DeploymentError("运行目录不能包含插件参数分隔符。")
-        if args.jobs < 1 or any(
+        if args.command == "build" and args.jobs < 1:
+            raise DeploymentError("jobs必须为正数。")
+        if args.command == "up" and any(
             getattr(args, name + "_port") is not None
             and not 1024 <= getattr(args, name + "_port") <= 65535
             for name in PORTS
         ):
-            raise DeploymentError("jobs必须为正数；端口必须在1024至65535之间。")
+            raise DeploymentError("端口必须在1024至65535之间。")
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
             raise DeploymentError(
                 "运行目录必须属于当前用户且权限为0700；WSL请使用Linux用户目录。"
             )
         app = Manual(home)
-        if args.command in {"up", "down"}:
+        if args.command in {"build", "install", "up", "down"}:
             with (home / "deployment.lock").open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise DeploymentError("另一个部署/停止命令正在执行。") from None
-                app.up(args) if args.command == "up" else app.down()
+                    raise DeploymentError(
+                        "另一个构建/安装/启停命令正在执行。"
+                    ) from None
+                if args.command == "build":
+                    app.build(args)
+                elif args.command == "install":
+                    app.install()
+                elif args.command == "up":
+                    app.up(args)
+                else:
+                    app.down()
         elif args.command == "status":
             return 0 if app.status() else 1
         elif args.command == "chat":
@@ -975,8 +1095,8 @@ def main():
             return 0 if result["state"] == "completed" else 1
         elif args.command == "show":
             app.print_session(app.agent("/sessions/" + app.session_id(args.session)))
-        elif args.command == "cancel":
-            app.agent("/sessions/" + app.session_id(args.session) + "/cancel", {})
+        elif args.command in {"cancel", "pause"}:
+            app.control(app.session_id(args.session), args.command)
             app.watch(app.session_id(args.session))
         else:
             print(
@@ -988,7 +1108,7 @@ def main():
             )
             print("报告页：", app.endpoint("data") + "/artifacts/")
             print(
-                "页面凭证位于私有credentials.json的FLOWSQL_MANUAL_ACCESS_TOKEN字段，请勿分享。"
+                "独立产物阅读器凭证位于私有credentials.json的FLOWSQL_MANUAL_ACCESS_TOKEN字段，请勿分享。"
             )
     except (DeploymentError, ModelError) as error:
         print("失败：" + str(error), file=sys.stderr)

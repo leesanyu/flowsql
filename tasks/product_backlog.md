@@ -23,11 +23,11 @@
 
 ## 待办 Feature
 
-下一阶段围绕“在具体通道/算子上维护说明，并为未来大模型调用提供可理解接口”推进，目标不再是独立标准数据字典产品。
+通道/算子说明与可理解接口已形成当前基础；本次新增工作围绕问题驱动的诊断 Agent 推进，具体 Feature 价值与状态见下表。
 `data-semantics-dictionary` Epic 的 F1～F3 已交付，作为版本、来源和执行契约基础保留；新入口及未实施范围见 [Epic 调整](specs/epic-data-semantics-dictionary.md)。
 对象说明管理及 `npm-data-semantics` 全部实体已完成；`data-semantics-read-optimization` 的静态读取性能、通用 Web 展示与 JSON 下载也已完成并归档。
 `data-semantics-consumption`（F5，P1）已于 2026-11-24 完成工作台 DESC、结果与探索说明增强并归档。
-`llm-skill-diagnosis` 已拆为五个独立 Feature，由[交互式异常诊断 Epic](specs/epic-llm-skill-diagnosis.md)组织责任与依赖；[完整分析报告](../docs/archive/2026-11-25-llm-skill-diagnosis-analysis.md)保留历史依据；截至2026-12-02，F1～F5 均已按各自范围完成验收并归档。
+`llm-skill-diagnosis` 由[交互式异常诊断 Epic](specs/epic-llm-skill-diagnosis.md)组织责任与依赖；[完整分析报告](../docs/archive/2026-11-25-llm-skill-diagnosis-analysis.md)保留历史依据；F1～F5 已按原范围验收归档。2026-12-03 用户认可问题驱动页面原型并授权实施，新增 F6～F8 补齐来源发现/跨源关联、持续调查与正式工作台体验，F6～F8 已完成实现、真实服务验收与归档，当前范围以各特性完成证据为准。
 诊断目标包含独立/探索双入口、外置通用 Agent、独立部署的专用 Agent、表图文字交互及 Markdown/PDF 报告；继续复用现有说明与查询能力。
 长期采集/分析任务恢复、通用探索方案持久化与原始报文调查仍在长远规划；诊断会话状态和诊断证据/报告保存由本次拆分承担，不以这些长期规划为前置。
 
@@ -52,6 +52,9 @@
 | [x] | 诊断模型配置与正式交付 (`diagnosis-model-release`) | P1 | 让外置诊断的部署者和验收人员从正式管理的模型/网关配置及可复建分发包启动宿主和复验接入，消除开发机临时配置依赖，并在不分发秘密的前提下核对配置、Skills与工具的发布身份。 | [归档](archive/feat-diagnosis-model-release.md) |
 | [x] | 独立部署的专用诊断 Agent (`diagnosis-agent`) | P1 | 让部署者独立运行 FlowSQL 诊断 Agent，使程序客户端持续提问、补充和取消调查，得到按主体隔离、状态可观察、断连或重启后能核对继续且不重复写入的证据化结果；实测选择运行时，共用标准工具、Skills 和报告能力。 | [归档](archive/feat-diagnosis-agent.md) |
 | [x] | 交互诊断工作台与探索联动 (`diagnosis-workspace`) | P1 | 让用户从独立工作台或探索选区进入同一会话，核对表图与结论、选择追问并编辑保存及导出报告，也能将历史证据带回探索继续分析；保持来源、筛选和观测依据准确，独立与内嵌部署共用体验。 | [归档](archive/feat-diagnosis-workspace.md) |
+| [x] | 面向 Agent 的来源发现与关联证据 (`agent-source-correlation`) | P1 | 让面对多表问题的程序及内外 Agent 从已授权数据域发现来源、核对真实关联条件并取得有界关联证据，无需用户预先猜表名；保证权限、完整性、资源预算和多来源依据可复核，并可独立保存、重读与导出。 | [规格](archive/feat-agent-source-correlation.md) |
+| [x] | 可观察、可干预的持续调查 (`diagnosis-investigation`) | P1 | 让诊断用户仅描述问题、时间和对象即可开始自主调查，看到实际采用的 Skill、动作目的、工具状态及证据，并能在运行中补充、暂停和继续；保证关注点不替代授权范围、过程可恢复、操作不重复，报告按需生成。 | [归档](archive/feat-diagnosis-investigation.md) |
+| [x] | 问题驱动的诊断 Agent 工作台 (`diagnosis-agent-experience`) | P1 | 让 FlowSQL 用户获得已认可原型对应的正式明暗主题与连续调查体验，从问题进入、查看过程和 Skill、按需展开证据并中途纠偏；衔接真实身份与服务状态，保留独立/探索入口、历史恢复和报告编辑导出，消除选表前置及空白结果常驻栏。 | [规格](archive/feat-diagnosis-agent-experience.md) |
 
 ---
 

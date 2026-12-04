@@ -30,19 +30,28 @@ def private_json(path, value):
 
 
 class Fixture:
-    def __init__(self, output, evidence, static_dir=None):
+    def __init__(self, output, evidence, static_dir=None, *, workspace_auth=True):
         self.output, self.evidence = output, evidence
         self.static_dir = static_dir or output / "diagnosis"
         self.root = Path(tempfile.mkdtemp(prefix="flowsql-workspace-"))
         self.processes = []
+        self.workspace_auth = workspace_auth
         self.tokens = {
-            name: secrets.token_urlsafe(32) for name in ("alice", "bob", "agent")
+            name: secrets.token_urlsafe(32)
+            for name in ("alice", "bob", "agent", "agent_bob")
+        }
+        self.login_secrets = {
+            name: secrets.token_urlsafe(32) for name in ("alice", "bob")
         }
         self.environment = dict(
             os.environ,
             LD_LIBRARY_PATH=str(output),
             WORKSPACE_ALICE=self.tokens["alice"],
             WORKSPACE_BOB=self.tokens["bob"],
+            WORKSPACE_AGENT=self.tokens["agent"],
+            WORKSPACE_AGENT_BOB=self.tokens["agent_bob"],
+            WORKSPACE_LOGIN_ALICE=self.login_secrets["alice"],
+            WORKSPACE_LOGIN_BOB=self.login_secrets["bob"],
         )
         self.ports = {
             name: port()
@@ -213,6 +222,29 @@ class Fixture:
             ),
             "/exploration/",
         )
+        self.start_workbench()
+
+    def start_workbench(self):
+        if self.workspace_auth:
+            private_json(
+                self.root / "workspace-auth.json",
+                {
+                    "origins": [self.url("workspace"), self.url("web")],
+                    "secure_cookie": False,
+                    "ttl_seconds": 3600,
+                    "bindings": [
+                        {
+                            "principal": name,
+                            "display_name": name.title(),
+                            "login_secret_env": "WORKSPACE_LOGIN_" + name.upper(),
+                            "data_token_env": "WORKSPACE_" + name.upper(),
+                            "agent_token_env": "WORKSPACE_AGENT"
+                            + ("_BOB" if name == "bob" else ""),
+                        }
+                        for name in ("alice", "bob")
+                    ],
+                },
+            )
         self.start_role(
             "workspace",
             [self.plugin("diagnosis_workspace")],
@@ -223,6 +255,9 @@ class Fixture:
                     "data_url": self.url("data"),
                     "agent_url": self.url("agent"),
                     "exploration_url": self.url("visualization"),
+                    "auth_file": str(self.root / "workspace-auth.json")
+                    if self.workspace_auth
+                    else "",
                 }
             ),
             "/workspace/health",
@@ -247,10 +282,11 @@ class Fixture:
             state_path=str(self.root / "agent.sqlite"),
             bindings=[
                 {
-                    "principal": "alice",
-                    "token_env": "WORKSPACE_AGENT",
-                    "upstream_token_env": "WORKSPACE_ALICE",
+                    "principal": name,
+                    "token_env": "WORKSPACE_AGENT" + ("_BOB" if name == "bob" else ""),
+                    "upstream_token_env": "WORKSPACE_" + name.upper(),
                 }
+                for name in ("alice", "bob")
             ],
         )
         configuration["limits"]["events"] = 8

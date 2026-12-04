@@ -6,6 +6,7 @@ from pathlib import Path
 
 from evidence_checks import check_evidence
 from fixture import ROOT, Fixture, private_json
+from test_auth_http import Browser
 
 
 def main():
@@ -16,31 +17,35 @@ def main():
         / os.environ.get("FLOWSQL_TEST_RUN_ID", "local")
     )
     with Fixture(output, evidence) as fixture:
-        token = fixture.tokens["alice"]
-        status, listing = fixture.request("/workspace/sources", {}, token)
+        alice, bob = Browser(fixture), Browser(fixture)
+        assert (
+            alice.login(base="workspace")[0]
+            == bob.login("bob", base="workspace")[0]
+            == 200
+        )
+
+        def request(path, body=None):
+            return alice.request(path, body, base="workspace")[:2]
+
+        status, listing = request("/workspace/sources", {})
         assert status == 200 and len(listing["sources"]) == 1, listing
         source = listing["sources"][0]["source_ref"]
         assert (
-            fixture.request(
-                "/workspace/describe", {"source_ref": source}, fixture.tokens["bob"]
+            bob.request(
+                "/workspace/describe", {"source_ref": source}, base="workspace"
             )[0]
             == 403
         )
-        status, data = fixture.request("/workspace/runs", {"source_ref": source}, token)
+        status, data = request("/workspace/runs", {"source_ref": source})
         assert status == 200 and {row[0]["value"] for row in data["rows"]} == {
             "run-a",
             "run-b",
         }, data
         assert (
-            fixture.request(
-                "/data-access/call", {"name": "query", "arguments": {}}, token
-            )[0]
-            == 403
+            request("/data-access/call", {"name": "query", "arguments": {}})[0] == 403
         )
-        assert (
-            fixture.request("/agent/sessions", token=fixture.tokens["agent"])[0] == 503
-        )
-        status, catalog = fixture.request("/api/visualization/sources")
+        assert request("/agent/sessions")[0] == 503
+        status, catalog = request("/api/visualization/sources")
         assert status == 200
         assert any(
             s["label"].endswith(".dns_transaction_ipv4_final")
@@ -56,14 +61,14 @@ def main():
             "schema_revision": "stale",
             "source_ref": source,
         }
-        assert fixture.request("/workspace/handoff", handoff, token)[0] == 409
-        status, described = fixture.request(
+        assert request("/workspace/handoff", handoff)[0] == 409
+        status, described = request(
             "/api/visualization/sources/" + exploration["source_id"]
         )
         assert status == 200
         handoff["schema_revision"] = described["schema_revision"]
-        assert fixture.request("/workspace/handoff", handoff, token)[0] == 200
-        artifacts = check_evidence(fixture, source)
+        assert request("/workspace/handoff", handoff)[0] == 200
+        artifacts = check_evidence(fixture, source, alice, bob)
         private = fixture.root / "browser.json"
         private_json(
             private,
@@ -71,9 +76,7 @@ def main():
                 **artifacts,
                 "direct": fixture.url("workspace"),
                 "host": fixture.url("web"),
-                "token": token,
-                "denied_token": fixture.tokens["bob"],
-                "agent_token": fixture.tokens["agent"],
+                "logins": fixture.login_secrets,
             },
         )
         subprocess.run(

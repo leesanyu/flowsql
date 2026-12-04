@@ -1437,7 +1437,7 @@ flowsql/
 - [受控数据与 MCP 接入](docs/agent-data-access.md) — 来源与分析发现、主体授权、有界查询、固定方案分析、结果租约和独立 MCP 部署
 - [诊断证据、图表与报告](docs/diagnosis-artifacts.md) — 持久证据与报告修订、八类交互图形、独立阅读、选区、编辑及 Markdown/PDF 离线导出，已完成接入与权限验收
 - [外置 Agent 诊断与 Skills](docs/diagnosis-skills.md) — 通用 Agent Skill、DNS 调查方法、普通报告页与 MCP Apps 选择追问，以及正式模型配置、接入工具和可复建分发包
-- [交互诊断工作台](docs/diagnosis-workspace.md) — 独立页面与 Web 内嵌入口、探索选区追问、历史证据探索、报告编排及一键部署
+- [交互诊断工作台](docs/diagnosis-workspace.md) — 从问题开始跨来源调查，查看实际过程与 Skill、运行中补充线索、选择证据追问和按需报告；统一明暗主题及独立构建、安装与启停
 - [通道与算子说明](docs/data-semantics.md) — 对象内保存、算子输入/参数/输出说明、默认 usage/显式 full、核查边界及 HTTP 客户端；兼容标准/字典、版本/绑定与导入导出
 
 - [SQL 采集、分析与输出：能力发现、执行入口与可复现示例](docs/sql-workflow.md)

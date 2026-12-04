@@ -4,8 +4,11 @@ import sqlite3
 import time
 
 
-def check_evidence(fixture, source):
+def check_evidence(fixture, source, alice, bob):
     token = fixture.tokens["alice"]
+
+    def workspace(path, body, owner=alice):
+        return owner.request(path, body, base="workspace")[:2]
 
     def call(name, arguments, base="data"):
         status, result = fixture.request(
@@ -93,20 +96,21 @@ def check_evidence(fixture, source):
             "rows": [1],
         },
     )
-    status, bound = fixture.request(
-        "/workspace/selection", {"selection_id": selection["selection_id"]}, token
+    status, bound = workspace(
+        "/workspace/selection", {"selection_id": selection["selection_id"]}
     )
-    assert status == 200 and bound["source_ref"] == source, bound
-    assert fields["dns_id"] in str(bound["filters"]) and '"2"' in str(
-        bound["filters"]
-    ).replace("'", '"'), bound
+    assert status == 200 and bound == {
+        "selection_id": selection["selection_id"],
+        "evidence_id": eid,
+        "report_id": saved_report["report_id"],
+    }, bound
     query = {
         "workflow": workflow
         + [{"type": "sort", "by": [fields["dns_id"]], "sort": "descending"}]
     }
     # Existing workflow sort contract uses descending/ascending.
-    status, computed = fixture.request(
-        "/workspace/evidence/compute", {"evidence_id": eid, "query": query}, token
+    status, computed = workspace(
+        "/workspace/evidence/compute", {"evidence_id": eid, "query": query}
     )
     assert status == 200, computed
     assert computed["input_evidence_ids"] == [eid]
@@ -114,18 +118,18 @@ def check_evidence(fixture, source):
     assert computed["rows"][0][1]["value"] == "2", computed
     assert any(row[3] is None for row in computed["rows"])
     assert (
-        fixture.request(
+        workspace(
             "/workspace/evidence/compute",
             {"evidence_id": eid, "query": query},
-            fixture.tokens["bob"],
+            bob,
         )[0]
         == 404
     )
     assert (
-        fixture.request(
+        workspace(
             "/workspace/selection",
             {"selection_id": selection["selection_id"]},
-            fixture.tokens["bob"],
+            bob,
         )[0]
         == 404
     )
@@ -136,8 +140,8 @@ def check_evidence(fixture, source):
     with sqlite3.connect(fixture.root / "dns.db") as database:
         database.execute("DROP VIEW dns_transaction_ipv4_final")
     try:
-        status, offline = fixture.request(
-            "/workspace/evidence/compute", {"evidence_id": eid, "query": query}, token
+        status, offline = workspace(
+            "/workspace/evidence/compute", {"evidence_id": eid, "query": query}
         )
         assert status == 200 and offline["rows"] == computed["rows"], offline
     finally:

@@ -83,10 +83,22 @@ source credentials.env
 
 ## 来源和结构化查询
 
-先调用 `list_sources`，用 `offset/limit` 分页（默认 32、最多 100）；再按返回的 `source_ref` 调用 `describe_source`。
+先调用 `list_access_domains` 取得当前认证主体的数据域；当前每个主体的已授权来源集合形成一个域，
+部署策略可用 `domain_label` 设置显示名，未设置时显示“已授权数据”。返回的 `domain_id` 稳定绑定主体，
+`catalog_revision` 随来源修订及授权条件变化；两者不包含凭证，不读取业务数据。
+调用 `list_sources` 时可指定该 `domain_id`，用 `offset/limit` 分页（默认 32、最多 100）；
+未指定域时发现本主体全部授权来源。其他主体的域或伪造域明确拒绝，不能用域参数改变身份。
+再按返回的 `source_ref` 调用 `describe_source`。
 描述返回真实 locator、结构、语义说明、修订及逐操作的 `supported/authorized/available/reason`。
 目录只包含主体显式授权的对象及其获准分析实际发布的派生对象；身份不可由展示名或表名拼造。
 目录过大返回 `RESULT_PAGE_LIMIT` 时减少页大小。
+
+`describe_source` 还返回 `relations` 与 `relation_state`。只有当前有效的关系说明指向本主体可描述的来源，
+且精确字典修订、字段映射均能核对，才返回该关系；`keys` 已转换成双方查询使用的 `fN` 字段 ID。
+`description_refs` 固定双方说明依据，`constraints` 保留实体身份、时间及限制声明，并提供字典字段到 `fN` 的映射。
+当前元数据没有声明一对一/一对多基数，因此 `cardinality` 为 `unknown`，客户端不能按字段同名或常识补成确定关系。
+没有关系声明时状态为 `unknown`；明确声明不适用为 `not_applicable`；全部声明可解析为 `declared`，部分无法解析为 `partial`。
+未授权目标和不匹配的精确修订不返回目标标识或字段。公开来源描述中的原始跨来源关系不直接外发，客户端应使用上述规范化结果。
 
 | 来源 | 可用操作及边界 |
 | --- | --- |
@@ -123,16 +135,17 @@ source credentials.env
 可用计算包括 raw 明细、count/sum/mean/min/max/distinctCount 聚合、day/month 时间分组、等宽直方图、过滤和排序；
 具体输入约束以 [机器 Schema](../config/agent-data-access/api.schema.json) 为准，后端不支持的类型/计算明确拒绝。
 服务端生成 SQL 并绑定值；DataFrame 在有界快照上计算。ClickHouse 不宣称跨查询事务一致性。
-不隐式截断完整结果；超过 `max_rows/max_bytes` 失败，显式 `limit` 的结果在 `basis.scope` 中声明范围。
+不隐式截断完整结果；超过 `max_rows/max_bytes` 失败，显式 `limit/offset` 的结果在 `basis.scope` 中声明范围，
+并以 `basis.complete=false` 表明不能作为完整关联输入。没有截断的结果为 `basis.complete=true`。
 查询不提供采样、任意表达式或未声明分位数；上限不代表数据库扫描行数保证，执行由实际期限和取消控制。
 
 ## 操作与结果交接
 
-查询/分析提交先持久登记，立即返回 `operation_id/request_id/kind/status`。用 `get_operation` 按操作身份或请求身份查询；二者只提供一个。
+查询/关联/分析提交先持久登记，立即返回 `operation_id/request_id/kind/status`。用 `get_operation` 按操作身份或请求身份查询；二者只提供一个。
 同主体、同请求身份、同参数返回原操作；参数不同返回 `REQUEST_CONFLICT`。提交响应丢失时先按 `request_id` 核对。
 MCP 断连、传输取消或 MCP 进程退出不取消业务任务。业务取消使用 `cancel_operation`，等待实际 `cancelled/failed/completed`。
 
-查询服务重启时未完成查询为 `interrupted`。分析结果不明时为 `reconcile_required`，保留稳定底层任务身份；
+查询服务重启时未完成查询或关联为 `interrupted`。分析结果不明时为 `reconcile_required`，保留稳定底层任务身份；
 后续读取会尝试核对，找不到底层任务仍待核对，不自动重投。管理员应按操作记录核查实际输出；不要用新请求身份盲目重复分析。
 
 完成后按 `result_ref` 调用 `read_result`，使用 `offset/limit` 分页（最多 1000 行、单响应 1 MiB）。
@@ -168,6 +181,42 @@ content_sha256 = SHA256(UTF-8(integrity_header + LF + 每个 row_json + LF))
 计算采用安全范围内的 IEEE754 float64，零分母为 NULL，非数值或超出安全范围明确拒绝。
 继承主体行数/字节/时间预算，新结果有效期为 10 分钟，同请求重试返回原操作。
 图形映射、输出字段及持久保存示例见[诊断证据、图表与报告](diagnosis-artifacts.md#计算与图形映射)。
+
+## 有界结果关联
+
+先分别查询来源，再调用 `correlate_results`。输入必须属于当前主体、仍可读取且声明完整；
+关联会重新检查来源身份、查询权限和当时的授权筛选摘要，权限或来源变化时要求重新查询。
+`request_id` 按操作契约复用，返回 `kind=correlation`，必须等待 `get_operation` 的真实终态。
+
+```json
+{
+  "name": "correlate_results",
+  "arguments": {
+    "request_id": "orders-customers-001",
+    "left_result_ref": "<订单查询结果>",
+    "right_result_ref": "<客户查询结果>",
+    "operation": "left_join",
+    "keys": [
+      {"left_field_id":"f0","right_field_id":"f0"},
+      {"left_field_id":"f1","right_field_id":"f1"}
+    ],
+    "projection": [
+      {"side":"left","field_id":"f2","as":"amount"},
+      {"side":"right","field_id":"f2","as":"region"}
+    ]
+  }
+}
+```
+
+示例的复合键可表示租户与客户，必须根据真实描述替换，不能只凭列名连接。支持 `inner_join`、`left_join`，
+以及全外比较 `compare`；比较额外给出 `both/left_only/right_only`，差值、比率和时间分组应显式计算。
+NULL 不匹配，重复键保留全部匹配；输出字段重新编号为 fN，`basis.field_lineage` 追溯输入字段，
+`basis.correlation` 保留双方结果/内容摘要/完整查询依据、输入输出及未匹配行数。关联结果可继续关联第三个来源。
+双方键的原生/逻辑类型需一致；整数保留精度，Decimal 键要求先明确归一化，不能按浮点转换后连接。
+已有单位或时间声明冲突返回 `KEY_SEMANTICS_MISMATCH`，没有足够语义时保留 `key_semantics=unknown`，不能视为已证明业务关系。
+输入总行数、输出行数及输入输出编码字节数受请求和主体预算限制，多对多超预算失败而不截断；
+`CORRELATION_INCOMPLETE/RESULT_EXPIRED/POLICY_CHANGED/SOURCE_CHANGED` 分别说明不完整、过期、授权条件或来源变化。
+关联结果可通过 `save_evidence` 保存为永久证据，保留全部输入依据、关联键与字段角色，参见[证据与报告](diagnosis-artifacts.md)。
 
 ## 固定方案有限分析
 

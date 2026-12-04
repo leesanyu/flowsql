@@ -10,11 +10,13 @@ import httpx
 import jsonschema
 
 from .config import Issue
+from .context import add_binding, source_binding
 from .store import encode, fingerprint
 
-ACCESS_WRITES = {"query", "submit_analysis", "derive_result"}
+ACCESS_WRITES = {"query", "submit_analysis", "derive_result", "correlate_results"}
 ARTIFACT_WRITES = {"save_evidence", "save_report", "save_selection", "export_report"}
 WRITES = ACCESS_WRITES | ARTIFACT_WRITES
+OPERATION_ACTIVE = {"queued", "running", "cancelling"}
 AUTH_ERRORS = {
     "UNAUTHORIZED",
     "FORBIDDEN",
@@ -71,35 +73,6 @@ class Backend:
 
     async def close(self):
         await self.client.aclose()
-
-
-def constrained(filters, field, values):
-    """A conjunction implies a bound only if one conjunct enforces it; all OR arms must."""
-    for item in filters:
-        if item.get("op") == "and" and constrained(item["filters"], field, values):
-            return True
-        if (
-            item.get("op") == "or"
-            and item["filters"]
-            and all(constrained([part], field, values) for part in item["filters"])
-        ):
-            return True
-        if item.get("fid") != field:
-            continue
-        rule = item["rule"]
-        if (
-            rule["type"] == "comparison"
-            and rule.get("op") == "eq"
-            and rule.get("value") in values
-        ):
-            return True
-        if (
-            rule["type"] == "one of"
-            and rule.get("value")
-            and set(rule["value"]) <= set(values)
-        ):
-            return True
-    return False
 
 
 def includes_filter(filters, required):
@@ -193,46 +166,46 @@ class Tools:
                     "expected": error.validator_value,
                 },
             )
-        scopes = session["context"].get("scopes", {})
-        if name in {
-            "query",
-            "describe_source",
-            "preflight_analysis",
-            "submit_analysis",
-        }:
-            allowed = [
-                s for s in scopes.values() if s["source_ref"] == arguments["source_ref"]
+        context = session["context"]
+        if (
+            name == "list_sources"
+            and arguments.get("domain_id", context["domain_id"]) != context["domain_id"]
+        ):
+            raise Issue("FORBIDDEN", 403)
+        if name == "query":
+            if fingerprint(arguments["source_ref"]) not in session.get(
+                "source_fields", {}
+            ):
+                raise Issue("DESCRIBE_SOURCE_REQUIRED", 400)
+            bindings = [
+                b
+                for b in context["source_bindings"]
+                if b["source_ref"]["source_id"] == arguments["source_ref"]["source_id"]
             ]
-            if not allowed:
-                raise Issue("SCOPE_REQUIRED", 403)
-            if name == "query":
-                fields = session.get("source_fields", {}).get(
-                    fingerprint(arguments["source_ref"])
-                )
-                if fields is None:
-                    raise Issue("DESCRIBE_SOURCE_REQUIRED", 400)
-                filters = [
-                    f
-                    for node in arguments["workflow"]
-                    if node["type"] == "filter"
-                    for f in node["filters"]
-                ]
-                if not any(
-                    constrained(filters, fields["__npm_run_id"], [s["npm_run_id"]])
-                    and (
-                        not s.get("dns_ids")
-                        or constrained(filters, fields["dns_id"], s["dns_ids"])
-                    )
-                    and all(includes_filter(filters, f) for f in s.get("filters", []))
-                    for s in allowed
-                ):
-                    raise Issue("SCOPE_VIOLATION", 403)
-            if name in {"preflight_analysis", "submit_analysis"} and arguments[
-                "operation_ref"
-            ] not in session["context"].get("analyses", []):
-                raise Issue("ANALYSIS_AUTHORIZATION_REQUIRED", 403)
+            current = [
+                b for b in bindings if b["source_ref"] == arguments["source_ref"]
+            ]
+            if bindings and not current:
+                raise Issue("SOURCE_BINDING_STALE", 409)
+            filters = [
+                f
+                for node in arguments["workflow"]
+                if node["type"] == "filter"
+                for f in node["filters"]
+            ]
+            if current and not any(
+                all(includes_filter(filters, f) for f in b["constraints"])
+                for b in current
+            ):
+                raise Issue("FOCUS_VIOLATION", 403)
+        if name in {"preflight_analysis", "submit_analysis"} and arguments[
+            "operation_ref"
+        ] not in context["focus"].get("analysis_refs", []):
+            raise Issue("ANALYSIS_AUTHORIZATION_REQUIRED", 403)
         for key in (
             "result_ref",
+            "left_result_ref",
+            "right_result_ref",
             "evidence_id",
             "report_id",
             "selection_id",
@@ -241,8 +214,15 @@ class Tools:
         ):
             if key not in arguments:
                 continue
-            known = {item["id"] for item in session["artifacts"] if item["kind"] == key}
-            known.update(session["context"].get(key + "s", []))
+            kind = (
+                "result_ref" if key in {"left_result_ref", "right_result_ref"} else key
+            )
+            known = {
+                item["id"] for item in session["artifacts"] if item["kind"] == kind
+            }
+            known.update(b[kind] for b in context["selection_bindings"] if kind in b)
+            if kind == "selection_id":
+                known.update(context["focus"]["selection_refs"])
             if arguments[key] not in known:
                 raise Issue("REFERENCE_OUTSIDE_SESSION", 403)
         evidence_ids = arguments.get("input_evidence_ids", [])
@@ -252,7 +232,7 @@ class Tools:
         known_evidence = {
             item["id"] for item in session["artifacts"] if item["kind"] == "evidence_id"
         }
-        known_evidence.update(session["context"].get("evidence_ids", []))
+        known_evidence.update(b["evidence_id"] for b in context["selection_bindings"])
         if not set(evidence_ids) <= known_evidence:
             raise Issue("REFERENCE_OUTSIDE_SESSION", 403)
         if name == "save_report" and arguments.get("report_id"):
@@ -269,6 +249,118 @@ class Tools:
             ):
                 return args.get("request_id")
         raise Issue("REQUEST_OUTSIDE_SESSION", 403)
+
+    def project(self, record, result=None, error=None):
+        name = record["tool"]
+        arguments = json.loads(record["arguments"])
+        status = (
+            "running"
+            if result is None
+            else result.get("status", "completed")
+            if name in WRITES
+            else "completed"
+        )
+        if status == "cancelling":
+            status = "running"
+        elif status == "reconcile_required":
+            status = "interrupted"
+        if error is not None:
+            status = "interrupted" if error.status >= 500 else "failed"
+        references = [
+            {
+                "kind": key,
+                "id": result[key],
+                **(
+                    {"revision": result["revision"]}
+                    if key == "report_id" and "revision" in result
+                    else {}
+                ),
+            }
+            for key in (
+                "operation_id",
+                "result_ref",
+                "evidence_id",
+                "report_id",
+                "selection_id",
+            )
+            if result and isinstance(result.get(key), str)
+        ]
+        details = {
+            "tool": name,
+            "call_id": record["call_id"],
+            "arguments": arguments,
+            "timing": "client_observed",
+            "phase": "request"
+            if result is None
+            else "operation"
+            if name in WRITES
+            else "response",
+        }
+        if result is not None:
+            details.update(
+                result_status=result.get("status"),
+                operation_id=result.get("operation_id"),
+                failure_code=result.get("error_code"),
+                result_unconfirmed=result.get("status") == "reconcile_required",
+            )
+        if error is not None:
+            details["failure_code"] = error.code
+        session = self.session()
+        activity = self.store.activity(
+            session,
+            "tool:" + record["call_id"],
+            "tool",
+            status,
+            name,
+            self.catalog[name].get("description", name),
+            references,
+            details,
+            run_id=record["run_id"],
+            context_revision=record["context_revision"],
+        )
+        if name == "save_evidence" and status == "completed" and result is not None:
+            self.store.activity(
+                session,
+                "evidence:" + result["evidence_id"],
+                "evidence",
+                "completed",
+                "已保存证据",
+                "供后续判断与复核引用",
+                references,
+                {"tool_activity_id": activity["activity_id"]},
+                run_id=record["run_id"],
+                context_revision=record["context_revision"],
+            )
+        return activity
+
+    def checked(self, record, result):
+        state = (
+            "running"
+            if result.get("status") in OPERATION_ACTIVE
+            else "unknown"
+            if result.get("status") == "reconcile_required"
+            else "completed"
+        )
+        self.store.db.execute(
+            "UPDATE operations SET state=?,result=? WHERE sid=? AND run_id=? AND call_id=?",
+            (state, encode(result), self.sid, record["run_id"], record["call_id"]),
+        )
+        self.remember(result)
+        self.project(record, result)
+        return state
+
+    def observe_operation(self, arguments, result):
+        for record in self.store.operations(self.sid):
+            if record["tool"] not in WRITES:
+                continue
+            request = json.loads(record["arguments"])
+            if arguments.get("request_id") == request["request_id"] or (
+                arguments.get("operation_id") is not None
+                and json.loads(record["result"] or "{}").get("operation_id")
+                == arguments["operation_id"]
+            ):
+                self.checked(record, result)
+                break
 
     async def reconcile(self, record, cancelling=False):
         name = record["tool"]
@@ -295,11 +387,7 @@ class Tools:
                 if error.code == "NOT_FOUND":
                     raise Issue("OPERATION_RECONCILIATION_REQUIRED") from None
                 raise
-            if cancelling and result.get("status") in {
-                "queued",
-                "running",
-                "cancel_requested",
-            }:
+            if cancelling and result.get("status") in OPERATION_ACTIVE:
                 cancel = (
                     "cancel_operation"
                     if name in ACCESS_WRITES
@@ -314,19 +402,12 @@ class Tools:
                     result = await self.backend.request(
                         check, {"request_id": args["request_id"]}
                     )
-        state = (
-            "running"
-            if result.get("status") in {"queued", "running", "cancel_requested"}
-            else "completed"
-        )
         with self.store.db:
-            self.store.db.execute(
-                "UPDATE operations SET state=?,result=? WHERE sid=? AND run_id=? AND call_id=?",
-                (state, encode(result), self.sid, record["run_id"], record["call_id"]),
-            )
-            self.remember(result)
+            state = self.checked(record, result)
         if state == "running":
             raise Issue("OPERATION_STILL_RUNNING")
+        if state == "unknown":
+            raise Issue("OPERATION_RECONCILIATION_REQUIRED")
         return result
 
     async def reconcile_all(self, cancelling=False):
@@ -373,9 +454,16 @@ class Tools:
                 )
         elif alias is not None:
             arguments["request_id"] = self.alias(alias)
+        record = {
+            "tool": name,
+            "arguments": encode(arguments),
+            "call_id": call_id,
+            "run_id": self.run,
+            "context_revision": self.session()["context_revision"],
+        }
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO operations VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     self.sid,
                     self.run,
@@ -385,12 +473,20 @@ class Tools:
                     encode(arguments),
                     "prepared",
                     None,
+                    self.session()["context_revision"],
                 ),
             )
             session = self.session()
             self.store.event(
-                session, "TOOL_CALL_START", {"tool": name, "call_id": call_id}
+                session,
+                "TOOL_CALL_START",
+                {
+                    "tool": name,
+                    "call_id": call_id,
+                    "context_revision": session["context_revision"],
+                },
             )
+            self.project(record)
         try:
             result = await self.backend.request(name, arguments)
         except Issue as error:
@@ -405,16 +501,28 @@ class Tools:
                         call_id,
                     ),
                 )
+                activity = self.project(record, error=error)
+                self.store.event(
+                    self.session(),
+                    "TOOL_CALL_END",
+                    {
+                        "tool": name,
+                        "call_id": call_id,
+                        "status": activity["status"],
+                        "error": error.code,
+                    },
+                )
             if error.status >= 500:
                 raise Issue("OPERATION_RECONCILIATION_REQUIRED") from None
             raise
         with self.store.db:
             state = (
                 "running"
-                if name in WRITES
-                and result.get("status") in {"queued", "running", "cancel_requested"}
+                if name in WRITES and result.get("status") in OPERATION_ACTIVE
                 else "completed"
             )
+            if name in WRITES and result.get("status") == "reconcile_required":
+                state = "unknown"
             self.store.db.execute(
                 "UPDATE operations SET state=?,result=? WHERE sid=? AND run_id=? AND call_id=?",
                 (state, encode(result), self.sid, self.run, call_id),
@@ -425,6 +533,21 @@ class Tools:
                 session.setdefault("source_fields", {})[
                     fingerprint(arguments["source_ref"])
                 ] = {f["name"]: f["field_id"] for f in result["description"]["fields"]}
+                if not any(
+                    b["source_ref"]["source_id"] == arguments["source_ref"]["source_id"]
+                    for b in session["context"]["source_bindings"]
+                ):
+                    add_binding(
+                        session["context"],
+                        source_binding(
+                            {
+                                "source_ref": arguments["source_ref"],
+                                "description": result["description"],
+                            },
+                            [],
+                            "discovery",
+                        ),
+                    )
             if name == "get_report":
                 session.setdefault("report_revisions", {})[result["report_id"]] = (
                     result["revision"]
@@ -438,4 +561,14 @@ class Tools:
                     "status": result.get("status", "completed"),
                 },
             )
+            self.project(record, result)
+            if name in {
+                "get_operation",
+                "get_artifact_operation",
+                "cancel_operation",
+                "cancel_artifact_export",
+            }:
+                self.observe_operation(arguments, result)
+        if state == "unknown":
+            raise Issue("OPERATION_RECONCILIATION_REQUIRED")
         return result

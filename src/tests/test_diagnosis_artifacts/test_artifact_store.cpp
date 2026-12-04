@@ -156,6 +156,19 @@ int main() {
         second.join();
         assert(accepted == 1 && conflicts == 1);
         assert(store.Report("alice", report_id)["revision"].GetUint64() == 2);
+        const auto page = store.List("alice", "report", 0, 1);
+        assert(page["items"].Size() == 1 && page["has_more"].GetBool());
+        assert(Get(page["items"][0], "title") == "历史");
+        assert(Get(page["items"][0], "report_id") == report_id);
+        assert(page["items"][0]["revision"].GetUint64() == 1);
+        assert(page["items"][0]["saved_at_ms"].GetInt64() ==
+               store.Report("alice", report_id, 1)["saved_at_ms"].GetInt64());
+        assert(!page["items"][0].HasMember("blocks"));
+        const auto next = store.List("alice", "report", 1, 1);
+        assert(next["items"].Size() == 1 && !next["has_more"].GetBool());
+        assert(next["items"][0]["revision"].GetUint64() == 2);
+        assert(store.List("bob", "report", 0, 1)["items"].Empty());
+
         assert(store.Report("alice", report_id, 1)["revision"].GetUint64() == 1);
         assert(Get(store.Selection("alice", selection_id), "context_revision") == "ctx1");
         assert(Canonical(store.Operation("alice", "r1")) == Canonical(receipt));
@@ -220,6 +233,25 @@ int main() {
         Set(selection, "report_id", Get(distinct_report, "report_id"), selection.GetAllocator());
         Error("ARTIFACT_LIMIT", [&] { store.SaveSelection("alice", selection, quota); });
         assert(store.Retry("alice", "too-many-series", "").IsNull());
+    }
+    {
+        ArtifactStore store(std::string(directory) + "/direct.db");
+        const auto data = store.SaveEvidence("alice", evidence_args, snapshot, quota);
+        auto select = Parse(R"({"request_id":"direct","evidence_id":"","rows":[0,1]})");
+        Set(select, "evidence_id", Get(data, "evidence_id"), select.GetAllocator());
+        const auto receipt = store.SaveSelection("alice", select, quota);
+        const auto selected = store.Selection("alice", Get(receipt, "selection_id"));
+        assert(Get(selected["values"][0], "value") == "9223372036854775807");
+        assert(selected["values"][1].IsNull());
+        assert(!selected.HasMember("report_id") && !selected.HasMember("context_revision") &&
+               !selected.HasMember("block_id"));
+        assert(store.List("alice", "report", 0, 10)["items"].Empty());
+        assert(Canonical(store.SaveSelection("alice", select, quota)) == Canonical(receipt));
+        Error("NOT_FOUND", [&] { store.SaveSelection("bob", select, quota); });
+        auto invalid = Parse(Canonical(select));
+        Set(invalid, "request_id", "invalid-fields", invalid.GetAllocator());
+        invalid.AddMember("fields", Copy(Parse(R"(["unknown"])"), invalid.GetAllocator()), invalid.GetAllocator());
+        Error("INVALID_FIELD", [&] { store.SaveSelection("alice", invalid, quota); });
     }
     std::puts("[PASS] atomic rollback, durable receipts, claims, ownership, quotas and concurrent immutable revisions");
 }

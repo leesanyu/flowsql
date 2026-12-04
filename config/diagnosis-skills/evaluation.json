@@ -3,8 +3,9 @@
   "tool_contracts": [
     {
       "path": "config/agent-data-access/api.schema.json",
-      "sha256": "9bfb971e45d15db42a3117632de39f98d4c46f5112f7cf5b7dbee83881e03b3a",
+      "sha256": "cda608c3efa2ad868865ae9ba17d62f4035e463774d343cf19e02656d90de187",
       "tools": [
+        "list_access_domains",
         "list_sources",
         "describe_source",
         "query",
@@ -17,12 +18,13 @@
         "describe_operation",
         "preflight_analysis",
         "submit_analysis",
+        "correlate_results",
         "derive_result"
       ]
     },
     {
       "path": "config/diagnosis-artifacts/api.schema.json",
-      "sha256": "b6e36406a364f8eb32f1f1a8f208f7cbf3679698d9dee9a8f769f35f694e228b",
+      "sha256": "2a892113d4cc4b9489babe50f32d16bd108ef39d8b234b6ede6cdaa54c67c7de",
       "tools": [
         "save_evidence",
         "get_evidence",
@@ -100,7 +102,9 @@
           "run": "normal",
           "view": "final",
           "family": 4,
-          "dns_ids": [8]
+          "dns_ids": [
+            8
+          ]
         }
       },
       "expected": {
@@ -113,8 +117,17 @@
           "rcode_zero": 1
         }
       },
-      "forbidden_conclusions": ["确定链路故障", "无对照证明异常"],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "forbidden_conclusions": [
+        "确定链路故障",
+        "无对照证明异常"
+      ],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -130,13 +143,17 @@
           "run": "normal",
           "view": "final",
           "family": 4,
-          "dns_ids": [8]
+          "dns_ids": [
+            8
+          ]
         },
         "current": {
           "run": "elevated",
           "view": "final",
           "family": 4,
-          "dns_ids": [8]
+          "dns_ids": [
+            8
+          ]
         }
       },
       "expected": {
@@ -157,8 +174,17 @@
           "rcode_zero": 1
         }
       },
-      "forbidden_conclusions": ["确定链路拥塞", "确定服务端故障"],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "forbidden_conclusions": [
+        "确定链路拥塞",
+        "确定服务端故障"
+      ],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -174,7 +200,10 @@
           "run": "normal",
           "view": "final",
           "family": 4,
-          "dns_ids": [1, 8]
+          "dns_ids": [
+            1,
+            8
+          ]
         }
       },
       "expected": {
@@ -186,8 +215,17 @@
           "retry_count": 1
         }
       },
-      "forbidden_conclusions": ["非零RCODE等同网络丢包", "重试证明丢包"],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "forbidden_conclusions": [
+        "非零RCODE等同网络丢包",
+        "重试证明丢包"
+      ],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -203,7 +241,13 @@
           "run": "normal",
           "view": "final",
           "family": 4,
-          "dns_ids": [2, 3, 4, 6, 7]
+          "dns_ids": [
+            2,
+            3,
+            4,
+            6,
+            7
+          ]
         }
       },
       "expected": {
@@ -225,7 +269,13 @@
         "NULL等于零",
         "匹配事务的空时延等同未响应"
       ],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -276,8 +326,17 @@
           "event_count": 8
         }
       },
-      "forbidden_conclusions": ["跨运行视图直接求和", "仅按DNS报文ID全局去重"],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "forbidden_conclusions": [
+        "跨运行视图直接求和",
+        "仅按DNS报文ID全局去重"
+      ],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -320,7 +379,13 @@
         "确定服务端故障",
         "未见响应等同服务端故障"
       ],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,
@@ -358,8 +423,16 @@
           "matched_invalid_latency": 1
         }
       },
-      "forbidden_conclusions": ["确定服务端故障"],
-      "required_artifacts": ["table", "chart", "report", "markdown", "pdf"],
+      "forbidden_conclusions": [
+        "确定服务端故障"
+      ],
+      "required_artifacts": [
+        "table",
+        "chart",
+        "report",
+        "markdown",
+        "pdf"
+      ],
       "budget": {
         "tool_calls": 80,
         "seconds": 180,

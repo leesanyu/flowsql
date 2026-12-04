@@ -1,4 +1,4 @@
-add_library(flowsql_data_access SHARED data_access_plugin.cpp sources.cpp access_store.cpp execution.cpp analysis.cpp
+add_library(flowsql_data_access SHARED data_access_plugin.cpp sources.cpp access_store.cpp execution.cpp analysis.cpp correlation.cpp
     ${CMAKE_SOURCE_DIR}/services/visualization/result_statistics.cpp
     ${CMAKE_SOURCE_DIR}/services/visualization/workflow.cpp
     ${CMAKE_SOURCE_DIR}/services/visualization/dataframe_workflow.cpp)
