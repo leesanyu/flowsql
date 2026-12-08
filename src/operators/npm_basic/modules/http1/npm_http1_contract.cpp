@@ -42,7 +42,9 @@ NpmHttp1ConfigStatus ParseNpmHttp1Config(std::string_view json, NpmHttp1Config* 
                 }
             }
             if (name != "primary_label_ids" && name != "response_timeout_ns" && name != "max_pending_per_session" &&
-                name != "max_header_bytes") {
+                name != "max_header_bytes" && name != "save_uri_query" && name != "request_labeling" &&
+                name != "extra_headers" && name != "max_uri_bytes" && name != "max_uri_query_bytes" &&
+                name != "max_field_bytes") {
                 return Fail(NpmHttp1ConfigError::kUnknownField, path);
             }
         }
@@ -89,6 +91,25 @@ NpmHttp1ConfigStatus ParseNpmHttp1Config(std::string_view json, NpmHttp1Config* 
                 return Fail(NpmHttp1ConfigError::kInvalidRange, "/http1/max_header_bytes");
             }
             next.max_header_bytes = static_cast<uint32_t>(header->GetUint64());
+        }
+        for (const auto& [name, member] : {std::pair{"save_uri_query", &NpmHttp1Config::save_uri_query},
+                                           std::pair{"request_labeling", &NpmHttp1Config::request_labeling},
+                                           std::pair{"extra_headers", &NpmHttp1Config::extra_headers}}) {
+            if (const auto* value = Find(document, name)) {
+                if (!value->IsBool()) return Fail(NpmHttp1ConfigError::kInvalidType, "/http1/" + std::string(name));
+                next.*member = value->GetBool();
+            }
+        }
+        for (const auto& [name, member] : {std::pair{"max_uri_bytes", &NpmHttp1Config::max_uri_bytes},
+                                           std::pair{"max_uri_query_bytes", &NpmHttp1Config::max_uri_query_bytes},
+                                           std::pair{"max_field_bytes", &NpmHttp1Config::max_field_bytes}}) {
+            if (const auto* value = Find(document, name)) {
+                const std::string path = "/http1/" + std::string(name);
+                if (!value->IsUint64()) return Fail(NpmHttp1ConfigError::kInvalidType, path);
+                if (value->GetUint64() == 0 || value->GetUint64() > 65536)
+                    return Fail(NpmHttp1ConfigError::kInvalidRange, path);
+                next.*member = static_cast<uint32_t>(value->GetUint64());
+            }
         }
         *output = std::move(next);
         return {};

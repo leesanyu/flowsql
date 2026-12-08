@@ -3,6 +3,8 @@
 
 #include "npm_http1_transactions.h"
 
+#include <algorithm>
+#include <cassert>
 #include <cerrno>
 #include <limits>
 #include <new>
@@ -48,6 +50,8 @@ const char* NpmHttp1OutcomeName(NpmHttp1Outcome outcome) noexcept {
             return "matched";
         case NpmHttp1Outcome::kRequestOnly:
             return "request_only";
+        case NpmHttp1Outcome::kIncomplete:
+            return "incomplete";
         case NpmHttp1Outcome::kResponseOnly:
             return "response_only";
     }
@@ -84,6 +88,15 @@ const char* NpmHttp1IncompleteReasonName(NpmHttp1IncompleteReason reason) noexce
     return nullptr;
 }
 
+int NpmHttp1TransactionTracker::BindLabeling(IFlowLabelMatcher* matcher) {
+    assert(sessions_.empty());
+    if (!config_.request_labeling) return 0;
+    if (!matcher || matcher->HttpRequestPlan().rule_count == 0) return ENOTSUP;
+    matcher_ = matcher;
+    cursor_bytes_ = matcher->HttpRequestPlan().cursor_bytes;
+    return 0;
+}
+
 uint64_t NpmHttp1TransactionTracker::NextId() noexcept {
     if (next_id_ == 0) return 0;
     return next_id_++;
@@ -97,15 +110,36 @@ void NpmHttp1TransactionTracker::Release(uint64_t bytes) noexcept {
     if (budget_ && bytes) budget_->Release(NpmBudgetCategory::kModuleState, bytes);
 }
 
-uint64_t NpmHttp1TransactionTracker::SessionCharge() const noexcept { return 4096 + 4ULL * config_.max_header_bytes; }
+uint64_t NpmHttp1TransactionTracker::HeadCharge() const noexcept {
+    // std::string growth can double capacity; normalized authority is a second bounded copy.
+    const uint64_t saved = 1024ULL + config_.max_uri_bytes +
+                           (config_.save_uri_query ? config_.max_uri_query_bytes : 0) +
+                           (3ULL + (config_.extra_headers ? 4ULL : 0ULL)) * config_.max_field_bytes;
+    return sizeof(NpmHttp1MessageHead) + 512 + 2 * std::min<uint64_t>(saved, 2ULL * config_.max_header_bytes);
+}
+uint64_t NpmHttp1TransactionTracker::SessionCharge() const noexcept {
+    return sizeof(Session) + 4096 + 2 * HeadCharge() + 4ULL * config_.max_header_bytes + 2 * cursor_bytes_;
+}
+uint64_t NpmHttp1TransactionTracker::PendingCharge() const noexcept {
+    return sizeof(Pending) + sizeof(NpmHttp1TransactionResult) + 512 + 2 * HeadCharge();
+}
+uint64_t NpmHttp1TransactionTracker::EventCharge() const noexcept {
+    // Production drains after each header/message boundary: at most two events, independent of input size.
+    return 4096 + 2 * sizeof(NpmHttp1FramedMessage) + HeadCharge();
+}
 
-uint64_t NpmHttp1TransactionTracker::PendingCharge() const noexcept { return 1024 + 2ULL * config_.max_header_bytes; }
-
-uint64_t NpmHttp1TransactionTracker::EventCharge(size_t bytes) const noexcept {
-    // A minimum HTTP start line consumes far more than eight bytes; this also covers
-    // the temporary vector, copied heads and result rows produced by one event.
-    if (bytes > (std::numeric_limits<uint64_t>::max() - 4096) / 32) return 0;
-    return 4096 + 32ULL * bytes;
+void NpmHttp1TransactionTracker::UpdateMetrics(Session* session, NpmPacketDirection direction) {
+    const auto& framer = session->framers[DirectionIndex(direction)];
+    const auto id = framer.CurrentMessageId();
+    if (!id || !session->request_direction) return;
+    const bool response = direction != *session->request_direction;
+    for (auto& pending : session->pending) {
+        if (!response && pending.request_message_id == id) pending.request.metrics = framer.Metrics();
+        if (response && pending.response && pending.response_message_id == id)
+            pending.response->metrics = framer.Metrics();
+    }
+    if (response && session->orphan && session->orphan->message_id == id)
+        session->orphan->response.metrics = framer.Metrics();
 }
 
 NpmHttp1ResponseContext NpmHttp1TransactionTracker::ResponseContext(
@@ -139,20 +173,34 @@ void NpmHttp1TransactionTracker::Seal(uint64_t session_id, Session* session, Rea
         NpmHttp1TransactionResult row;
         row.entity_instance_id = pending.entity_instance_id;
         row.session_id = session_id;
-        row.outcome = NpmHttp1Outcome::kRequestOnly;
+        row.primary_label_id = session->primary_label_id;
+        row.outcome = pending.response ? NpmHttp1Outcome::kIncomplete : NpmHttp1Outcome::kRequestOnly;
         row.incomplete_reason = first ? first_reason : later_reason;
         row.observed_at_ns = observed_at_ns;
         row.request_direction = session->request_direction;
         row.request = std::move(pending.request);
+        row.response = std::move(pending.response);
+        if (row.response) row.response_direction = Opposite(*session->request_direction);
         row.informational_count = pending.informational_count;
+        row.informational_bytes = pending.informational_bytes;
         results->push_back(std::move(row));
         session->reserved_bytes -= PendingCharge();
         result_charges_ += PendingCharge();
         first = false;
     }
     if (session->orphan) {
+        NpmHttp1TransactionResult row;
+        row.entity_instance_id = session->orphan->entity_instance_id;
+        row.session_id = session_id;
+        row.primary_label_id = session->primary_label_id;
+        row.outcome = NpmHttp1Outcome::kResponseOnly;
+        row.incomplete_reason = Reason::kNoPendingRequest;
+        row.observed_at_ns = observed_at_ns;
+        row.response_direction = Opposite(*session->request_direction);
+        row.response = std::move(session->orphan->response);
+        results->push_back(std::move(row));
         session->orphan.reset();
-        Release(PendingCharge());
+        result_charges_ += PendingCharge();
         session->reserved_bytes -= PendingCharge();
     }
     session->sealed = true;
@@ -166,13 +214,15 @@ int NpmHttp1TransactionTracker::EmitReady(uint64_t session_id, Session* session,
         NpmHttp1TransactionResult row;
         row.entity_instance_id = pending.entity_instance_id;
         row.session_id = session_id;
+        row.primary_label_id = session->primary_label_id;
         row.outcome = NpmHttp1Outcome::kMatched;
-        row.observed_at_ns = pending.response->complete_at_ns.value_or(observed_at_ns);
+        row.observed_at_ns = pending.response->metrics.end_at_ns.value_or(observed_at_ns);
         row.request_direction = session->request_direction;
         row.response_direction = Opposite(*session->request_direction);
         row.request = std::move(pending.request);
         row.response = std::move(pending.response);
         row.informational_count = pending.informational_count;
+        row.informational_bytes = pending.informational_bytes;
         row.latency_ns = Latency(row.request->complete_at_ns, row.response->complete_at_ns);
         results->push_back(std::move(row));
         session->pending.pop_front();
@@ -183,9 +233,10 @@ int NpmHttp1TransactionTracker::EmitReady(uint64_t session_id, Session* session,
         NpmHttp1TransactionResult row;
         row.entity_instance_id = session->orphan->entity_instance_id;
         row.session_id = session_id;
+        row.primary_label_id = session->primary_label_id;
         row.outcome = NpmHttp1Outcome::kResponseOnly;
         row.incomplete_reason = Reason::kNoPendingRequest;
-        row.observed_at_ns = session->orphan->response.complete_at_ns.value_or(observed_at_ns);
+        row.observed_at_ns = session->orphan->response.metrics.end_at_ns.value_or(observed_at_ns);
         row.response_direction = Opposite(*session->request_direction);
         row.response = std::move(session->orphan->response);
         results->push_back(std::move(row));
@@ -197,10 +248,9 @@ int NpmHttp1TransactionTracker::EmitReady(uint64_t session_id, Session* session,
 }
 
 int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* session, NpmPacketDirection direction,
-                                                const std::vector<NpmHttp1FramedMessage>& messages,
-                                                int64_t observed_at_ns,
+                                                std::vector<NpmHttp1FramedMessage>& messages, int64_t observed_at_ns,
                                                 std::vector<NpmHttp1TransactionResult>* results) {
-    for (const auto& message : messages) {
+    for (auto& message : messages) {
         if (session->sealed) break;
         if (message.headers_complete) {
             if (!session->request_direction) {
@@ -223,8 +273,8 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
                 }
                 try {
                     pending.request_message_id = message.message_id;
-                    pending.request = message.head;
-                    pending.deadline_ns = Deadline(message.head.complete_at_ns, config_.response_timeout_ns);
+                    pending.request = std::move(message.head);
+                    pending.deadline_ns = Deadline(pending.request.complete_at_ns, config_.response_timeout_ns);
                     session->pending.push_back(std::move(pending));
                 } catch (...) {
                     Release(PendingCharge());
@@ -234,10 +284,12 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
             } else {
                 const uint16_t status = message.head.status_code.value();
                 if (!IsFinal(status)) {
-                    if (!session->pending.empty()) {
-                        if (session->pending.front().informational_count == std::numeric_limits<uint32_t>::max())
-                            return EOVERFLOW;
-                        ++session->pending.front().informational_count;
+                    for (auto& pending : session->pending) {
+                        if (pending.response) continue;
+                        if (pending.informational_count == std::numeric_limits<uint32_t>::max()) return EOVERFLOW;
+                        ++pending.informational_count;
+                        pending.informational_bytes += message.metrics.message_bytes;
+                        break;
                     }
                     continue;
                 }
@@ -252,8 +304,7 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
                     status == 101 || (match && match->request.method == "CONNECT" && status >= 200 && status < 300);
                 if (match) {
                     match->response_message_id = message.message_id;
-                    match->response = message.head;
-                    match->response_body_complete = message.head.framing == NpmHttp1Framing::kCloseDelimited;
+                    match->response = std::move(message.head);
                 } else {
                     if (session->orphan) return EINVAL;
                     if (!Reserve(PendingCharge())) return ENOSPC;
@@ -265,8 +316,7 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
                     }
                     try {
                         orphan.message_id = message.message_id;
-                        orphan.response = message.head;
-                        orphan.body_complete = message.head.framing == NpmHttp1Framing::kCloseDelimited;
+                        orphan.response = std::move(message.head);
                         session->orphan = std::move(orphan);
                     } catch (...) {
                         Release(PendingCharge());
@@ -284,15 +334,18 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
                 for (auto& pending : session->pending) {
                     if (pending.request_message_id == message.message_id) {
                         pending.request_body_complete = true;
+                        pending.request.metrics = message.metrics;
                         break;
                     }
                 }
             } else if (session->orphan && session->orphan->message_id == message.message_id) {
                 session->orphan->body_complete = true;
+                session->orphan->response.metrics = message.metrics;
             } else {
                 for (auto& pending : session->pending) {
                     if (pending.response_message_id == message.message_id) {
                         pending.response_body_complete = true;
+                        pending.response->metrics = message.metrics;
                         break;
                     }
                 }
@@ -307,14 +360,15 @@ int NpmHttp1TransactionTracker::ProcessMessages(uint64_t session_id, Session* se
     return 0;
 }
 
-int NpmHttp1TransactionTracker::OnStreamEvent(uint64_t session_id, NpmPacketDirection direction,
-                                              NpmTcpStreamOrigin origin, const NpmTcpStreamEvent& event,
-                                              int64_t observed_at_ns, std::vector<NpmHttp1TransactionResult>* results) {
+int NpmHttp1TransactionTracker::OnStreamEvent(uint64_t session_id, uint32_t primary_label_id,
+                                              NpmPacketDirection direction, NpmTcpStreamOrigin origin,
+                                              const NpmTcpStreamEvent& event, int64_t observed_at_ns,
+                                              std::vector<NpmHttp1TransactionResult>* results) {
     if (aborted_ || !results || session_id == 0 ||
         (direction != NpmPacketDirection::kAToB && direction != NpmPacketDirection::kBToA))
         return EINVAL;
     try {
-        const uint64_t event_charge = EventCharge(event.kind == NpmTcpStreamEventKind::kData ? event.bytes.size : 0);
+        const uint64_t event_charge = EventCharge();
         if (!event_charge || !Reserve(event_charge)) return ENOSPC;
         struct EventRelease {
             const std::shared_ptr<INpmTaskBudget>& budget;
@@ -327,20 +381,42 @@ int NpmHttp1TransactionTracker::OnStreamEvent(uint64_t session_id, NpmPacketDire
         if (found == sessions_.end()) {
             if (!Reserve(SessionCharge())) return ENOSPC;
             try {
-                found = sessions_.try_emplace(session_id, config_.max_header_bytes).first;
+                found = sessions_.try_emplace(session_id, config_).first;
             } catch (...) {
                 Release(SessionCharge());
                 throw;
             }
             found->second.reserved_bytes = SessionCharge();
+            found->second.primary_label_id = primary_label_id;
+            if (config_.request_labeling) {
+                assert(matcher_);
+                for (size_t index = 0; index < 2; ++index) {
+                    IFlowHttpRequestMatcher* cursor = nullptr;
+                    const int error = matcher_->CreateHttpRequestMatcher(primary_label_id, &cursor);
+                    if (error) {
+                        Release(found->second.reserved_bytes);
+                        sessions_.erase(found);
+                        return error;
+                    }
+                    found->second.matchers[index].reset(cursor);
+                    found->second.framers[index].BindMatcher(cursor);
+                }
+            }
         }
         Session& session = found->second;
         if (session.sealed) return 0;
         std::vector<NpmHttp1FramedMessage> messages;
+        messages.reserve(2);
         auto response_context = [&] { return ResponseContext(session, messages); };
+        int processed = 0;
+        auto drain = [&] {
+            processed = ProcessMessages(session_id, &session, direction, messages, observed_at_ns, results);
+            messages.clear();
+            return processed;
+        };
         const auto error =
-            session.framers[DirectionIndex(direction)].Consume(event, origin, &messages, response_context);
-        const int processed = ProcessMessages(session_id, &session, direction, messages, observed_at_ns, results);
+            session.framers[DirectionIndex(direction)].Consume(event, origin, &messages, response_context, drain);
+        UpdateMetrics(&session, direction);
         if (processed) return processed;
         if (error == NpmHttp1FramerError::kAllocationFailed) return ENOMEM;
         if (error == NpmHttp1FramerError::kInvalidOutput) return EINVAL;

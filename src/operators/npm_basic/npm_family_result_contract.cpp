@@ -3,6 +3,7 @@
 
 #include "npm_family_result_contract.h"
 #include <arrow/api.h>
+#include <operators/npm_basic/modules/http1/npm_http1_contract.h>
 #include <stdexcept>
 
 namespace flowsql::npm {
@@ -161,17 +162,46 @@ NpmEntityDescriptor NpmFamilyEntityDescriptor(NpmFamilyEntityKind kind, packet::
                 arrow::field("b_port", arrow::uint16(), false),
                 arrow::field("outcome", arrow::utf8(), false),
                 arrow::field("informational_count", arrow::uint32(), false),
+                arrow::field("informational_bytes", arrow::uint64(), false),
+                arrow::field("primary_label_id", arrow::uint32(), true),
+                arrow::field("request_label_id", arrow::uint32(), true),
+                arrow::field("request_label_status", arrow::utf8(), false),
                 arrow::field("request_direction", arrow::uint8(), true),
                 arrow::field("response_direction", arrow::uint8(), true),
                 arrow::field("method", arrow::utf8(), true),
-                arrow::field("target", arrow::utf8(), true),
-                arrow::field("host", arrow::utf8(), true),
                 arrow::field("status_code", arrow::uint16(), true),
+                arrow::field("target_form", arrow::utf8(), true),
+                arrow::field("authority_source", arrow::utf8(), true),
+                arrow::field("request_port", arrow::uint16(), true),
+                arrow::field("request_version", arrow::utf8(), true),
+                arrow::field("response_version", arrow::utf8(), true),
+                arrow::field("request_content_length", arrow::uint64(), true),
+                arrow::field("response_content_length", arrow::uint64(), true),
+                arrow::field("request_framing", arrow::utf8(), true),
+                arrow::field("response_framing", arrow::utf8(), true),
                 arrow::field("request_headers_at_ns", arrow::int64(), true),
                 arrow::field("response_headers_at_ns", arrow::int64(), true),
                 arrow::field("latency_ns", arrow::int64(), true),
                 arrow::field("incomplete_reason", arrow::utf8(), true),
             };
+            for (const auto& text : kNpmHttp1TextColumns) {
+                fields.push_back(arrow::field(text.name, arrow::utf8(), true));
+                fields.push_back(arrow::field(std::string(text.name) + "_status", arrow::utf8(), false));
+                fields.push_back(arrow::field(std::string(text.name) + "_length", arrow::uint64(), true));
+            }
+            for (const std::string side : {"request_", "response_"}) {
+                fields.push_back(arrow::field(side + "header_bytes", arrow::uint64(), true));
+                fields.push_back(arrow::field(side + "body_bytes", arrow::uint64(), true));
+                fields.push_back(arrow::field(side + "message_bytes", arrow::uint64(), true));
+                fields.push_back(arrow::field(side + "complete", arrow::boolean(), true));
+                fields.push_back(arrow::field(side + "times_known", arrow::boolean(), true));
+                fields.push_back(arrow::field(side + "start_at_ns", arrow::int64(), true));
+                fields.push_back(arrow::field(side + "last_at_ns", arrow::int64(), true));
+                fields.push_back(arrow::field(side + "end_at_ns", arrow::int64(), true));
+                fields.push_back(arrow::field(side + "duration_ns", arrow::int64(), true));
+            }
+            fields.push_back(arrow::field("transaction_duration_ns", arrow::int64(), true));
+            fields.push_back(arrow::field("response_wait_ns", arrow::int64(), true));
             break;
         case NpmFamilyEntityKind::kTls:
             module = "tls";

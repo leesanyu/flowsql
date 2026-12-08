@@ -1,4 +1,42 @@
-# 即时工作台：智能化分析与诊断章节命名
+# 即时工作台：NPM HTTP/1 Feature 已完成
+
+- 状态：已完成；WIP=0。用户授权的 `npm-http1-observability` 已完成 T1～T4、验收并归档。
+- 规格：[HTTP/1 性能与请求特征补强](archive/feat-npm-http1-observability.md)；Backlog 已标记完成并归入 NPM，愿景状态同步。
+- 完成时间：2026-12-08 16:43（Asia/Shanghai）。未部署、未 git commit/push，未移动/删除目录。
+
+## 交付与验收
+
+- 固定 86 列：无参数 URI、独立可选 query、Host/有效 authority/UA/补充头、状态和完整长度、消息计量、采集时间与两类标签。
+- `parameters.http1.save_uri_query=false` 默认不保存参数内容；true 独立保留有界前缀，两个模式同 Schema、同 URI 检索能力。
+  URI 超限 NULL/too_long；保存上限不限制完整字段匹配，扫描另受整头上限约束。
+- 流式增量提取不缓存整条长请求行/UA；多模式自动机按请求分类；flow 标签准入与请求规则的依赖在打开时校验。
+- Arrow 使用一次对齐数据分配，输出独立拥有内容；OOM、下游错误、预算不足、部分消息与取消均有断言。
+- 16 个相关测试、5 个 fixture 最新执行均通过、零环境跳过；完整清单及每例最新 run 在
+  `evidence/npm-http1-observability/acceptance-runs.json`。覆盖 HTTP、匹配内核/插件、框架、NPM runtime、
+  家族 Schema/输出路由、SQLite、生产数据说明/发布、专用 Scheduler HTTP SQL。
+- 最终编码/模块/SQLite/真实 Scheduler runner `20261208T082840Z-7c59bc90` 5/5；
+  模板 `20261208T083455Z-a7a297ba` 1/1；其他 runner 见归档。framer、事务、matcher、编码 ASan+UBSan 通过。
+- 默认 ON 配置及受影响 targets 编译成功；OFF+BUILD_TESTING=OFF 生产配置成功；本 Feature 专用测试受可选插件 TARGET 条件保护。
+- 所有 33 个修改/新增 C++ 文件 clang-format 与版权检查通过，JSON/YAML、86 字段、文档本地链接、
+  Backlog 其他 Feature 行不变与 git diff --check 通过；已按本次 diff 完成一轮 P0/P1 审查。
+
+## 性能与文档
+
+- `benchmark_npm_http1` 可独立复建；-O3/CPU 2/三次中位数，32 组最终工况。48 KiB query 解析约
+  369.35→70.94 μs，流→事务→Arrow 约 369.02→90.63 μs；短请求旧 22 列约 18.08 μs、当前 86 列约 21.22 μs。
+  Arrow 数据分配从中间实现 204 次降至 1 次；所有工况预算和 pool 归零。不代表抓包/重组/存储或生产容量。
+- [NPM](../docs/npm.md)包含配置、86 字段、SQL 和测量口径；[Flow Labeling](../docs/flow-labeling.md)包含 scope/字段/操作/依赖。
+- 原始日志、旧源码及驱动、三次样本、源码/产物摘要、复建快照和完整切片工作台在 `evidence/npm-http1-observability/`，Git 忽略、不入库。
+
+## 已隔离的跨任务问题
+
+- `test_scheduler_e2e.cpp:2364` 在 HTTP 前要求普通 packet→dataframe 响应只有 4 字段；当前生产响应已包含语义上下文/列/检查。
+  runner `20261208T080013Z-f199f8bf` 7/8，保留失败，不放宽断言。目标：Scheduler 测试维护；本 Feature 的完整 HTTP SQL 链路由专用真实插件测试通过。
+- OFF+BUILD_TESTING=ON 在既有 `test_config_channel/CMakeLists.txt:230`、`test_data_access/CMakeLists.txt:88`
+  因 operator_contract_host/access_analysis_host 无条件依赖插件失败；这两个文件未修改，日志保留。
+  不声称广测试或 OFF 全测试配置通过；未运行无关数据库/Kafka、部署/容器矩阵或全仓测试。
+
+## 前序工作记录
 
 ## 已完成 Atomic Slice：按业务目标调整章节名称
 

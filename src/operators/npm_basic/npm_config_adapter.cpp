@@ -63,6 +63,12 @@ Value Module(const std::string& id, const std::string& json, Alloc& a) {
         PARAM(response_timeout_ns);
         PARAM(max_pending_per_session);
         PARAM(max_header_bytes);
+        PARAM(save_uri_query);
+        PARAM(request_labeling);
+        PARAM(extra_headers);
+        PARAM(max_uri_bytes);
+        PARAM(max_uri_query_bytes);
+        PARAM(max_field_bytes);
     } else if (id == "tls") {
         NpmTlsConfig c;
         const auto status = ParseNpmTlsConfig(json, &c);

@@ -184,6 +184,102 @@ UDP 的 TCP 专属指标为 NULL，相关状态为 `not_applicable`。NULL 表�
 `measurement_flags` 提示观察条件，可以组合：1 为中途开始捕获，2 为 payload 截断，4 为时间戳倒退，
 8 为序列判定存在歧义，16 为 SYN 重传。结合状态字段判断哪些指标可用，不要仅凭 flags 推断服务故障。
 
+## HTTP/1 请求特征与性能
+
+启用 `features='http1,labeling'`，通过 `http1.primary_label_ids` 选择已定义的 flow 标签。每条事务保存
+无参数 URI、Host、UA、请求/响应大小、采集时间和不完整状态；可额外逐请求分类。同一连接上的请求可以有不同
+`request_label_id`，连接的 `primary_label_id` 保持不变。完整 Labeling 配置见[请求规则](flow-labeling.md#http-请求规则)。
+
+### 参数保存与提取限额
+
+以下均为 `parameters.http1` 中的运行时参数，在任务打开时冻结，无需重新编译。布尔值必须使用 JSON
+`true`/`false`，限额按字节计算；更改配置后启动新任务。
+
+| 参数 | 默认值 | 范围与作用 |
+| --- | ---: | --- |
+| `save_uri_query` | false | 是否将参数独立保存到 `uri_query` |
+| `request_labeling` | false | 开启逐请求分类；引用的规则集必须含 `scope: http_request` 规则 |
+| `extra_headers` | false | 保存 Referer、请求/响应 Content-Type、Content-Encoding 及响应 Server |
+| `max_uri_bytes` | 2048 | 1～65536；无参数 URI 的精确保存上限 |
+| `max_uri_query_bytes` | 4096 | 1～65536；开启保存时的参数前缀上限 |
+| `max_field_bytes` | 4096 | 1～65536；Host、UA 和补充头的保存上限 |
+| `max_header_bytes` | 65536 | 1024～1048576；整条头部扫描上限，独立于各字段保存上限，也约束 chunk/trailer 控制信息 |
+| `response_timeout_ns` | 5000000000 | 1000000～300000000000；等待最终响应头的采集时间期限，单位 ns |
+| `max_pending_per_session` | 128 | 1～4096；同一会话待配对请求的 FIFO 上限 |
+
+对请求目标 `/orders?id=1&sort=asc`，两种模式的 `uri` 都是 `/orders`：
+
+| 保存模式 | `uri_query` | `uri_query_status` | `uri_query_length` |
+| --- | --- | --- | ---: |
+| false | NULL | not_saved | 13 |
+| true，限额足够 | `id=1&sort=asc` | complete | 13 |
+| true，限额为 4 | `id=1` | truncated | 13 |
+
+按第一个字面 `?` 拆分，`%3F` 保留在 URI 内；不解码百分号、加号，不排序或合并参数。问号不计入参数字段。
+保存开启时，`/orders` 的参数是 NULL/absent/0，`/orders?` 是空串/complete/0；关闭保存时，两者均为
+NULL/not_saved/0。没有请求头的单边结果使用 unavailable 与 NULL 长度。
+
+`uri` 超限为 NULL、状态 too_long，不能用截断前缀充当精确检索值；query、UA 等保存有界前缀，并用
+`_status`、`_length` 区分完整、截断、未保存和证据不足。长度表示完整扫描后的原始字节数，头值去除首尾空格/制表符。
+origin-form 的 URI 是路径；absolute-form 保留 scheme/authority/path；CONNECT authority 和 OPTIONS `*` 保持形式。
+Host 原值单独保留；`request_host` 是有效 authority 中的小写主机，显式端口在 `request_port`，不推断默认端口。
+absolute/CONNECT 优先使用请求目标 authority，其他形式使用 Host，来源见 `authority_source`。
+
+实现直接消费借用的流片段，跨分片只保留有限状态与字段前缀，不缓存整条长请求行或 UA。
+关闭 query 保存时不创建参数字符串或参数 map；开启后仅拷贝有界前缀。完成的事实移入事务，Arrow 编码使用一次
+对齐的数据分配；输出拥有自己的内容，可在源事务销毁后继续读取。
+保存上限不限制规则扫描范围：query 不保存、UA 截断、补充头未保存时，相关规则仍扫描完整字段。
+整头超过 `max_header_bytes` 会停止该方向解析；尚未验证完整的请求头不输出请求事实。处理更长参数时可提高扫描上限，
+同时保持较小保存限额。当前选定文本支持可打印 ASCII 与头部空白，不做正文内容分析、HTTPS 解密或 HTTP/2/3 分析。
+
+### 配置与纯 URI 检索
+
+先按 [Flow Labeling 说明](flow-labeling.md) 发布含 flow 标签 1001 和请求规则的配置，替换为返回的精确引用。
+假设已登记 PCAP 通道 `capture` 与 SQLite 数据库通道 `local`：
+
+```sql
+SELECT * FROM pcapfile.capture
+USING npm.basic
+WITH input_namespace='pcapfile.capture',
+     source_domains='0:77',
+     features='http1,labeling',
+     observing='http1_transaction_ipv4',
+     parameters='{"schema_version":1,"core":{"labeling":"config.web-labels@1"},"http1":{"primary_label_ids":[1001],"save_uri_query":true,"request_labeling":true,"extra_headers":true,"max_uri_bytes":2048,"max_uri_query_bytes":4096,"max_field_bytes":4096}}'
+INTO sqlite.local
+```
+
+需要丢弃参数内容时将 `save_uri_query` 改为 false；Schema 和 URI 查询写法保持相同。替换本次响应里的 run_id：
+
+```sql
+SELECT uri,COUNT(*) AS requests
+FROM sqlite.local.npm_http1_transaction_ipv4_final
+WHERE __npm_run_id='替换为本次响应中的run_id' AND uri='/orders'
+GROUP BY uri
+INTO dataframe.orders_count
+```
+
+查看参数时一并读取状态和原始长度；truncated 的参数只能作为前缀证据，不能当作完整请求：
+
+```sql
+SELECT uri,uri_query,uri_query_status,uri_query_length,user_agent,user_agent_status,request_label_id
+FROM sqlite.local.npm_http1_transaction_ipv4_final
+WHERE __npm_run_id='替换为本次响应中的run_id' AND uri='/orders'
+INTO dataframe.orders_requests
+```
+
+### 消息大小与时间的口径
+
+请求/最终响应分别给出 header/body/message 字节数。body 去除 chunk 定界而不解压；message 包含 HTTP
+定界与 trailer，不包含 IP/TCP 头和重传。1xx 次数与字节单独保存，101 是终结响应。
+`Content-Length` 是头部声明，不能代替已观察 body 字节；正文内容不保存。
+
+start/last 是已接受字节采集时间的最小/最大值，任一字节时间缺失会使该消息 `times_known=false`，相应采集时间和
+派生时差为 NULL。完整消息边界才有 end/duration；close-delimited 响应只认实际 FIN，EOF/reset 不代表正文完整。
+`latency_ns` 是双方头完成时差，`transaction_duration_ns` 是响应结束减请求开始，`response_wait_ns` 是响应开始减
+请求结束；需对应时间可靠、非负且可用。latency 仅在 matched 时提供。配对但消息未完整时 outcome=incomplete，
+已知双方事实仍保留。
+
+
 ## 组合协议分析与结果语义
 
 多个模块在同一次读取中共享报文解码、会话归属、协议识别和主标签，避免重复分析同一份输入。
@@ -293,7 +389,7 @@ NPM 字段字典是随算子契约提供的静态产品定义。SQLite、MySQL�
 在“通道管理 → 数据库通道 → 浏览”选定后即可查看默认说明，空表也适用，无需重新执行 NPM。
 系统按受管目录核验实体、结构版本和关系身份，并保留数据库实际类型及可空性；不只凭表名套用。
 使用已配置且支持 NPM 托管结果的数据库通道即可，无需先建立标准或手工填写字典、字段身份、绑定。
-Basic、Session、DNS、HTTP1、TLS、ICMP 的 IPv4/IPv6 共十二个实体包含 358 个分析字段；每个启用实体的
+Basic、Session、DNS、HTTP1、TLS、ICMP 的 IPv4/IPv6 共十二个实体包含 486 个分析字段；每个启用实体的
 history/latest/final 三个视图均可读取静态说明，真实执行时再分别形成精确字典与绑定。三个附加运行列和 `npm_result_runs` 运行目录也有必要解释。
 未启用实体不属于本次运行，说明已发布也不表示某实体一定观察到了分析行。
 
@@ -408,13 +504,13 @@ ClickHouse 使用 MergeTree 存储，通过 ArrowStream 列式批次同步写入
 | --- | --- | ---: | ---: | ---: | --- |
 | basic | basic_ipv4 / basic_ipv6 | 31 | 33 | 34 | 会话累计快照 + 周期增量 |
 | session | session_ipv4 / session_ipv6 | 49 | 51 | 52 | 会话累计性能快照 |
-| http1 | http1_transaction_ipv4 / http1_transaction_ipv6 | 22 | 24 | 25 | 一次 HTTP/1 事务终态 |
+| http1 | http1_transaction_ipv4 / http1_transaction_ipv6 | 86 | 88 | 89 | 一次 HTTP/1 事务终态 |
 | tls | tls_handshake_ipv4 / tls_handshake_ipv6 | 25 | 27 | 28 | 一个初始 TLS 候选握手终态 |
 | dns | dns_transaction_ipv4 / dns_transaction_ipv6 | 25 | 27 | 28 | 一次 UDP/TCP DNS 事务终态 |
 | icmp | icmp_event_ipv4 / icmp_event_ipv6 | 27 | 29 | 30 | 一次 Echo 关联或错误事件 |
 
-列数包含身份、时间、维度、状态和数值指标，不能把全部列都当成数值指标。六类 Schema 单族合计 179 个
-列定义，两族合计 358 个；它们分布在 12 个实体中，不是一张 358 列的宽表。
+列数包含身份、时间、维度、状态和数值指标，不能把全部列都当成数值指标。六类 Schema 单族合计 243 个
+列定义，两族合计 486 个；它们分布在 12 个实体中，不是一张 486 列的宽表。
 物理表比分析结果多 2 列，公开 history/latest/final 关系多 3 列，详见[存储附加字段](#存储附加字段与类型映射)。
 
 字典类型为 Arrow 类型：UInt8/16/32/64 为无符号整数，Int64 为有符号整数，Float64 为双精度，
@@ -568,39 +664,106 @@ UDP 的所有 TCP 专属数值/发起端字段为 NULL，TCP 状态为 not_appli
 
 ### http1 分析字段
 
-实体：`http1_transaction_ipv4` / `http1_transaction_ipv6`，每族 22 列。
+实体：`http1_transaction_ipv4` / `http1_transaction_ipv6`，每族固定 86 列；保存开关不改变结构。
 
 | 字段 | Arrow 类型 | 可为 NULL | 含义、单位与有效条件 |
 | --- | --- | --- | --- |
-| `entity_instance_id` | `UInt64` | 否 | 身份：独立事务/事件 ID；同一会话可有多个事务，跨模块或运行不能仅凭该值关联。 |
-| `revision` | `UInt64` | 否 | 版本：独立事件固定为 1。 |
-| `observed_at` | `Int64` | 否 | 时间：本条结果的观察/交付参考时间，单位 ns；来源见字典开头的时间口径，不能代替报文时间或统计周期。 |
-| `is_final` | `Boolean` | 否 | 生命周期：独立事件固定为 true；须另看 outcome 判断证据。 |
-| `session_id` | `UInt64` | 否 | 身份：任务内唯一会话实例 ID；复用同一五元组的新连接使用新 ID；跨运行须结合 run_id。 |
-| `observation_domain_id` | `UInt64` | 否 | 维度：由 source_domains 解析的观测域 ID；不等同输入 source_id。 |
-| `a_ip` | `IP` | 否 | 维度：规范化端点 A 的 IP；不是固定的客户端地址。 |
-| `b_ip` | `IP` | 否 | 维度：规范化端点 B 的 IP；不是固定的服务端地址。 |
-| `a_port` | `UInt16` | 否 | 维度：规范化端点 A 的 TCP/UDP 端口。 |
-| `b_port` | `UInt16` | 否 | 维度：规范化端点 B 的 TCP/UDP 端口。 |
-| `outcome` | `Utf8` | 否 | 状态：matched / request_only / response_only；matched 不代表 HTTP 状态码成功。 |
-| `informational_count` | `UInt32` | 否 | 指标：事务关联中观察到的非终结 1xx 响应次数；101 作为终结响应，不计入此值。 |
-| `request_direction` | `UInt8` | 是 | 维度：请求方向，0=A→B、1=B→A；response_only 时为 NULL。 |
-| `response_direction` | `UInt8` | 是 | 维度：响应方向，0=A→B、1=B→A；request_only 时为 NULL。 |
-| `method` | `Utf8` | 是 | 维度：请求方法，如 GET/POST；没有请求时为 NULL。 |
-| `target` | `Utf8` | 是 | 维度：请求行中的 request-target，可能含查询参数；没有请求时为 NULL。 |
-| `host` | `Utf8` | 是 | 维度：可见 Host 头；没有请求或没有 Host 时为 NULL。 |
-| `status_code` | `UInt16` | 是 | 维度：终结 HTTP 响应状态码，包括 101 或 2xx～5xx；没有响应时为 NULL。 |
-| `request_headers_at_ns` | `Int64` | 是 | 时间：完整请求头对应的采集时间，单位 ns；缺少请求或可靠时间时为 NULL。 |
-| `response_headers_at_ns` | `Int64` | 是 | 时间：完整终结响应头对应的采集时间，单位 ns；缺少响应或可靠时间时为 NULL。 |
-| `latency_ns` | `Int64` | 是 | 派生指标：response_headers_at_ns - request_headers_at_ns，单位 ns；仅配对且时间可靠/非倒退时填写；不是正文传输时长。 |
-| `incomplete_reason` | `Utf8` | 是 | 状态：matched 为 NULL；单边结果填写未配对/期限/缺口/定界/会话结束等原因，具体取值见下方。 |
+| `entity_instance_id` | `UInt64` | 否 | 独立事务/事件 ID；同一会话可有多个事务，跨模块或运行不能仅凭该值关联。 |
+| `revision` | `UInt64` | 否 | 独立事件固定为 1。 |
+| `observed_at` | `Int64` | 否 | 结果观察/交付参考时间，单位 ns；可能来自消息采集、期限水位或会话收尾的运行参考时间。不能替代本事件请求/响应/Hello 的采集时间，也不统一等于入库时间。 |
+| `is_final` | `Boolean` | 否 | 独立事件固定为 true；须另看 outcome 判断证据。 |
+| `session_id` | `UInt64` | 否 | 任务内唯一会话实例 ID；复用同一五元组的新连接使用新 ID；跨运行须结合 run_id。 |
+| `observation_domain_id` | `UInt64` | 否 | 由 source_domains 解析的观测域 ID；不等同输入 source_id。 |
+| `a_ip` | `IP` | 否 | 规范化端点 A 的地址；A/B 按地址网络序字节、同地址时按端口排序，不固定为客户端或服务端。IPv4 是无符号数值，IPv6 是网络序十六字节，物理类型以本实体声明为准。 |
+| `b_ip` | `IP` | 否 | 规范化端点 B 的地址；A/B 按地址网络序字节、同地址时按端口排序，不固定为客户端或服务端。IPv4 是无符号数值，IPv6 是网络序十六字节，物理类型以本实体声明为准。 |
+| `a_port` | `UInt16` | 否 | 规范化端点 A 的 TCP/UDP 端口。 |
+| `b_port` | `UInt16` | 否 | 规范化端点 B 的 TCP/UDP 端口。 |
+| `outcome` | `Utf8` | 否 | matched / request_only / response_only / incomplete；incomplete 保留已配对但消息边界未完成的双方事实；matched 不代表 HTTP 状态码成功。 |
+| `informational_count` | `UInt32` | 否 | 事务关联中观察到的非终结 1xx 响应次数；101 作为终结响应，不计入此值。 |
+| `informational_bytes` | `UInt64` | 否 | 已关联非终结 1xx 的 HTTP 消息字节合计，含头部定界；101 作为最终响应独立计算。 单位 byte。 |
+| `primary_label_id` | `UInt32` | 是 | 稳定的会话 flow 主标签；请求分类不修改此值。未启用流标签时为空。 |
+| `request_label_id` | `UInt32` | 是 | 本请求匹配的 http_request 标签 ID；已完整分类但未命中为 0，未启用/不完整/无请求为 NULL。 |
+| `request_label_status` | `Utf8` | 否 | 请求分类状态：disabled 未启用，complete 已完整判断，incomplete 规则所需事实不确定，unavailable 无可用请求。 |
+| `request_direction` | `UInt8` | 是 | 请求方向，0=A→B、1=B→A；response_only 时为 NULL。 |
+| `response_direction` | `UInt8` | 是 | 响应方向，0=A→B、1=B→A；request_only 时为 NULL。 |
+| `method` | `Utf8` | 是 | 请求方法，如 GET/POST；没有请求时为 NULL。 |
+| `status_code` | `UInt16` | 是 | 终结 HTTP 响应状态码，包括 101 或 2xx～5xx；没有响应时为 NULL。 |
+| `target_form` | `Utf8` | 是 | request-target 形式：origin、absolute、authority（CONNECT）、asterisk。 |
+| `authority_source` | `Utf8` | 是 | 有效目标主机的来源：request_target 或 host_header；absolute/CONNECT 优先使用目标 authority。 |
+| `request_port` | `UInt16` | 是 | 有效 authority 显式声明的端口；未声明时 NULL，不推断 80/443。 |
+| `request_version` | `Utf8` | 是 | 请求 HTTP/1.0 或 HTTP/1.1。 |
+| `response_version` | `Utf8` | 是 | 最终响应 HTTP/1.0 或 HTTP/1.1。 |
+| `request_content_length` | `UInt64` | 是 | 请求声明的 Content-Length，独立于实际正文计量；没有声明时 NULL。 单位 byte。 |
+| `response_content_length` | `UInt64` | 是 | 最终响应声明的 Content-Length，独立于实际正文计量；没有声明时 NULL。 单位 byte。 |
+| `request_framing` | `Utf8` | 是 | 请求消息定界方式；no_body/content_length/chunked/close_delimited。 |
+| `response_framing` | `Utf8` | 是 | 最终响应消息定界方式；close_delimited 仅实际 FIN 可证明完整。 |
+| `request_headers_at_ns` | `Int64` | 是 | 完整请求头对应的采集时间，单位 ns；缺少请求或可靠时间时为 NULL。 |
+| `response_headers_at_ns` | `Int64` | 是 | 完整终结响应头对应的采集时间，单位 ns；缺少响应或可靠时间时为 NULL。 |
+| `latency_ns` | `Int64` | 是 | response_headers_at_ns - request_headers_at_ns，单位 ns；仅配对且时间可靠/非倒退时填写；不是正文传输时长。 |
+| `incomplete_reason` | `Utf8` | 是 | matched 为 NULL；单边或已配对但消息不完整时记录期限、缺口、定界或会话结束原因。 |
+| `uri` | `Utf8` | 是 | 第一个字面问号之前的原始 request-target；无 query。absolute-form 保留 scheme/authority/path，百分号不解码；超保存上限为 NULL、status=too_long。 |
+| `uri_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `uri_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `uri_query` | `Utf8` | 是 | 第一个字面问号后的原始参数，不含问号；save_uri_query=false 为 NULL，true 保存有界前缀；保持百分号、加号及参数顺序。 |
+| `uri_query_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `uri_query_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `host` | `Utf8` | 是 | 原始请求 Host 头值，去除首尾 OWS；保留大小写和显式端口。 |
+| `host_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `host_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `request_host` | `Utf8` | 是 | 从有效 authority 得到的小写主机；端口独立，IPv6 字面地址保留方括号。来源见 authority_source。 |
+| `request_host_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `request_host_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `user_agent` | `Utf8` | 是 | 原始请求 User-Agent，去除首尾 OWS，按 max_field_bytes 保存前缀；不做产品识别。 |
+| `user_agent_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `user_agent_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `referer` | `Utf8` | 是 | 原始请求 Referer，extra_headers=true 才保存有界前缀；此字段是独立头值。 |
+| `referer_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `referer_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `request_content_type` | `Utf8` | 是 | 原始请求 Content-Type；extra_headers=true 才保存。 |
+| `request_content_type_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `request_content_type_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `request_content_encoding` | `Utf8` | 是 | 原始请求 Content-Encoding；extra_headers=true 才保存，不据此解压正文。 |
+| `request_content_encoding_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `request_content_encoding_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `response_content_type` | `Utf8` | 是 | 原始最终响应 Content-Type；extra_headers=true 才保存。 |
+| `response_content_type_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `response_content_type_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `response_content_encoding` | `Utf8` | 是 | 原始最终响应 Content-Encoding；extra_headers=true 才保存，不据此解压正文。 |
+| `response_content_encoding_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `response_content_encoding_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `server` | `Utf8` | 是 | 原始最终响应 Server；extra_headers=true 才保存。 |
+| `server_status` | `Utf8` | 否 | 字段状态：absent 缺失，complete 完整，not_saved 配置不保存，truncated 保存前缀，incomplete 扫描不完整，unavailable 无消息，too_long 精确值超限，ambiguous 重复字段，invalid authority 无效。 |
+| `server_length` | `UInt64` | 是 | 对应字段扫描的完整字节长度，去除头值首尾 OWS；query 不含问号。保存关闭/截断仍可知；缺失或显式空值为 0，无消息/不确定长度为 NULL。 单位 byte。 |
+| `request_header_bytes` | `UInt64` | 是 | 请求起始行、头字段和结尾 CRLF 的实测字节数。 单位 byte。 |
+| `request_body_bytes` | `UInt64` | 是 | 请求已观察正文数据字节；去 chunk 定界，不解压 Content-Encoding，不保存正文内容。 单位 byte。 |
+| `request_message_bytes` | `UInt64` | 是 | 请求已观察 HTTP 消息字节，包括起始行、头、正文、chunk 定界和 trailer；不含 TCP/IP 头或重传。 单位 byte。 |
+| `request_complete` | `Boolean` | 是 | 请求是否达到支持范围内的完整消息边界；close-delimited 仅 FIN 完整。 |
+| `request_times_known` | `Boolean` | 是 | 请求所有已接受流字节是否有采集时间；false 时采集时间和派生时差均为 NULL。 |
+| `request_start_at_ns` | `Int64` | 是 | 请求已接受字节采集时间的最小值；时间全部可靠时填写。 单位 ns。 |
+| `request_last_at_ns` | `Int64` | 是 | 请求已接受字节采集时间的最大值；时间全部可靠时填写，不表示已完成。 单位 ns。 |
+| `request_end_at_ns` | `Int64` | 是 | 请求完整消息边界对应的采集跨度终点；消息完整且时间全部可靠时填写。 单位 ns。 |
+| `request_duration_ns` | `Int64` | 是 | 请求end_at_ns - start_at_ns；消息完整且采集时间可靠、差值可表示时填写。 单位 ns。 |
+| `response_header_bytes` | `UInt64` | 是 | 最终响应起始行、头字段和结尾 CRLF 的实测字节数。 单位 byte。 |
+| `response_body_bytes` | `UInt64` | 是 | 最终响应已观察正文数据字节；去 chunk 定界，不解压 Content-Encoding，不保存正文内容。 单位 byte。 |
+| `response_message_bytes` | `UInt64` | 是 | 最终响应已观察 HTTP 消息字节，包括起始行、头、正文、chunk 定界和 trailer；不含 TCP/IP 头或重传。 单位 byte。 |
+| `response_complete` | `Boolean` | 是 | 最终响应是否达到支持范围内的完整消息边界；close-delimited 仅 FIN 完整。 |
+| `response_times_known` | `Boolean` | 是 | 最终响应所有已接受流字节是否有采集时间；false 时采集时间和派生时差均为 NULL。 |
+| `response_start_at_ns` | `Int64` | 是 | 最终响应已接受字节采集时间的最小值；时间全部可靠时填写。 单位 ns。 |
+| `response_last_at_ns` | `Int64` | 是 | 最终响应已接受字节采集时间的最大值；时间全部可靠时填写，不表示已完成。 单位 ns。 |
+| `response_end_at_ns` | `Int64` | 是 | 最终响应完整消息边界对应的采集跨度终点；消息完整且时间全部可靠时填写。 单位 ns。 |
+| `response_duration_ns` | `Int64` | 是 | 最终响应end_at_ns - start_at_ns；消息完整且采集时间可靠、差值可表示时填写。 单位 ns。 |
+| `transaction_duration_ns` | `Int64` | 是 | 响应消息完成时间减请求消息开始时间；两条消息完整且采集时间可靠、非倒退时填写，描述捕获点跨度。 单位 ns。 |
+| `response_wait_ns` | `Int64` | 是 | 响应消息开始时间减请求消息完成时间；请求完整且两边采集时间可靠、差值非负时填写。 单位 ns。 |
 
-HTTP/1 只处理明文 TCP。请求/响应按流水线顺序关联，matched 需满足支持范围内的消息定界完成；
-latency 仍按头部完成时间差计算。当前不入库 HTTP 版本、正文、正文长度、Content-Length 或完整头集合。
+文本状态为 absent（已确定不存在）、complete（完整，含空串）、not_saved（关闭保存）、truncated（保存前缀）、
+incomplete（未扫描完整）、unavailable（无对应消息）、too_long（无法保留精确值）、ambiguous（重复选定头）、invalid（无效值）。
+URI 超限不保存值；其他已选文本可保存前缀。无法确定的长度为 NULL；request_host 无法从截断 authority 得出时长度也为 NULL。
+请求标签状态 disabled/complete/incomplete/unavailable 与数值分列；只有 complete 且未命中才用 0。
 
 `incomplete_reason` 取值为 no_pending_request、response_not_observed_by_deadline、pipeline_alignment_lost、
 request_path_gap、response_path_gap、capture_truncation、framing_unsupported、header_limit_exceeded、
-malformed_response、response_stream_end、session_end；matched 时为 NULL。
+malformed_response、response_stream_end、session_end；matched 时为 NULL。matched 不代表 HTTP 状态码成功。
+完整字段的保存/匹配及采集时间口径见[HTTP/1 请求特征与性能](#http1-请求特征与性能)。
 
 ### tls 分析字段
 
@@ -787,7 +950,7 @@ SQL 响应中的 rows_written、entities 等汇总值也不是报文分析列；
 | HTTP1/TLS 不存 transport_protocol | 模块限定 TCP；Basic/Session/DNS 同时支持 TCP/UDP，需显式区分 |
 | NPI protocol_id/sub_id 和 protocol 名称 | 编号与名称有关联，名称取决于词典；不能仅看重复而忽略查询解释需要 |
 | outcome/status/reason 为 Utf8 | 是枚举含义的字符串；存储类型压缩应同时定义枚举值和查询展示契约 |
-| 协议事务不存 primary_label_id | 当前只能通过同 run 的 Basic/Session 会话结果补充标签，若未启用这两模块，事务表自身不提供标签 ID |
+| HTTP1 直接保存 flow/request 标签 | DNS/TLS 的 flow 标签需关联同 run、同族的 Basic/Session；未启用会话结果时无法补充 |
 | ICMP 的 quoted_ip_family 只接受同族引用 | 族值与实体有关联，但 NULL 仍表达引用信息不可得 |
 | observed_at 跨路径的时间来源不同 | 不能拿该列替代所有模块的采集时间；指标比较应选各自明确的消息/周期时间列 |
 
@@ -825,11 +988,51 @@ HTTP/1 与 TLS 的分析能力受当前捕获视图约束；TLS 不解密应用�
 
 ## 性能说明
 
-以下是 2026-10-13 的固定负载样本，本次文档整理没有重新测量。使用 Intel i9-13900H、20 逻辑 CPU、
+测量需同时注明负载、输出字段和计时范围；下列不同日期的样本不能直接横向比较。
+
+### HTTP/1 流式提取与固定输出（2026-12-08）
+
+本机样本：i9-13900H、WSL2 Linux 6.18.58.1 x86_64、GCC 13.3、Arrow 22.0.0，统一 `-O3 -DNDEBUG`、
+固定 CPU 2，预热后独立进程测量三次取中位数。输入按 1024 字节分片；短/4 KiB 工况每次 5000 请求，48 KiB 工况
+1000 请求。下表无请求规则、当前 query 保存关闭，UA 默认保存前缀；基线为修改前 `ee56803f` 源码的 22 列结果，
+当前为 86 列。每次包含 `q=`/尾部标记、UA 尾部标记和固定头，表内负载长度仅为填充部分。
+
+| query / UA 填充字节 | 基线解析 μs/请求 | 当前解析 μs/请求 | 基线流→事务→Arrow μs/请求 | 当前流→事务→Arrow μs/请求 |
+| --- | ---: | ---: | ---: | ---: |
+| 32 / 64 | 1.38 | 0.99 | 18.08 | 21.22 |
+| 4096 / 1024 | 35.50 | 9.20 | 57.61 | 29.28 |
+| 48000 / 1024 | 369.35 | 70.94 | 369.02 | 90.63 |
+| 32 / 48000 | 326.10 | 76.63 | 332.75 | 100.59 |
+
+短请求输出增加约四倍列数，完整链路约 18.08→21.22 μs；48 KiB query 约 369.02→90.63 μs。
+单事务 Arrow 数据分配为 1 次，短请求 C++ `new/new[]` 调用约 276 次（基线约 280 次）；列元数据仍有固定成本。
+关闭保存时参数保留为 0 字节；开启默认限额时，48,011 字节参数只保存 4096 字节，其他规则仍可匹配尾部。
+4 KiB 与 48 KiB query 的关闭保存工况均保留 1070 字节请求文本，HTTP 账面预算峰值同为 534,452 字节；
+开启保存的对应峰值同为 575,412 字节。所有工况终止后预算与 Arrow pool 占用归零。
+
+48 KiB query 的完整链路在保存开启时约 96.68 μs；加入 64 条 query/UA contains 请求规则后，
+保存关闭/开启分别约 134.50/138.32 μs。48 KiB UA 默认保存 4096 字节前缀；关闭 query 保存、无规则时完整链路约
+100.59 μs，启用 64 规则约 142.90 μs。匹配内核不在 Append 中分配堆内存；规则编译不计入上述处理时间。
+
+当前基准可独立复建，无数据库或 DPDK EAL 启动依赖：
+
+```bash
+cmake -B build src
+cmake --build build --target benchmark_npm_http1 -j4
+build/output/benchmark_npm_http1
+```
+
+程序输出 32 组 JSON，覆盖四种负载、保存开关、0/64 请求规则和两个计时阶段，包含扫描/保存字节、
+C++ 普通 new 的调用/申请字节、Arrow pool 分配、吞吐和预算。new 统计只覆盖计时线程的普通 C++ 分配，
+不代表 libc/对齐分配总量；字段保存字节不等于底层复制指令总字节，账面预算不等于 RSS。
+完整链路包含分片消费、FIFO 关联、固定 Arrow 构造与同步 emitter 回调，不含抓包、NPI/TCP 重组、PCAP I/O、
+Scheduler HTTP、数据库保存或网络背压。这是指定环境下的样本，不是生产容量保证。
+
+### 分族处理与结果批量化（2026-10-13）
+
+以下两节是 2026-10-13 的历史固定负载样本，本次没有重新测量。使用 Intel i9-13900H、20 逻辑 CPU、
 WSL2/Linux x86_64、GCC 13.3、Release `-O3 -DNDEBUG`，固定 CPU 2，同配置旧/新版本交替至少七次独立进程，结果等价。
 packet/s 表示处理的输入网络数据包数；结果 row/s 取决于模块、周期与事件数量，没有通用固定换算。
-
-### 分族处理与结果批量化
 
 以下选取包含 NPI 解码/输入物化、业务校验、必要 EOF 和输出释放的计时口径，不含 PCAP 文件 I/O、Scheduler HTTP
 和最终 DataFrame 登记。RST 是 96 字节报文、512 包一批、200 次；ACK 是 96 字节报文、30,000 活动会话、10 次。
@@ -843,7 +1046,7 @@ packet/s 表示处理的输入网络数据包数；结果 row/s 取决于模块�
 分族结果批量编码摊薄高输出负载的 Arrow 构造成本。三万会话的 EOF 快照拥有期堆下降约 32%～33%，
 默认容量与预算不变。持续会话、复杂协议和数据库输出具有不同成本，不能直接套用该表的速率。
 
-### ClickHouse 托管写入
+### ClickHouse 托管写入（2026-10-13）
 
 另一次独立比较使用 ClickHouse 24.3.18.7、同步写入（async_insert=0）：计时输入 512 个 mixed TCP RST 包，
 启用 Basic+Session，输出 1,024 行，预热不计分子。计时包含 ProcessBlock、Flush/EOF 与输出释放，

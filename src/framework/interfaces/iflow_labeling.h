@@ -7,6 +7,7 @@
 #include <common/guid.h>
 #include <common/typedef.h>
 #include <framework/interfaces/iconfig_channel_registry.h>
+#include <framework/interfaces/iflow_http_request.h>
 
 #include <cstdint>
 
@@ -70,8 +71,17 @@ struct FlowLabelingCompileRequest {
 
 constexpr uint32_t kFlowLabelingCompileRequestSize = static_cast<uint32_t>(sizeof(FlowLabelingCompileRequest));
 
+enum class FlowLabelScope : uint8_t { kFlow, kHttpRequest };
+
+struct FlowHttpRequestPlan {
+    uint64_t fields = 0;
+    uint64_t cursor_bytes = 0;
+    uint32_t rule_count = 0;
+};
+
 /** Matcher-owned label metadata. String pointers remain valid until matcher Release. */
 struct FlowPrimaryLabelView {
+    FlowLabelScope scope = FlowLabelScope::kFlow;
     uint32_t label_id = 0;
     int32_t priority = 0;
     const char* name = nullptr;
@@ -93,6 +103,9 @@ interface IFlowLabelMatcher {
     /** Returns zero for whole-batch success; on failure primary_label_ids is undefined. */
     virtual int ClassifyBatch(const FlowLabelFacts* facts, uint32_t count, uint32_t* primary_label_ids) const = 0;
     virtual bool FindLabel(uint32_t label_id, FlowPrimaryLabelView * output) const = 0;
+    virtual FlowHttpRequestPlan HttpRequestPlan() const noexcept = 0;
+    /** Output unchanged on error. Cursor release must precede this matcher's Release. */
+    virtual int CreateHttpRequestMatcher(uint32_t flow_label_id, IFlowHttpRequestMatcher * *output) const = 0;
     virtual void Release() noexcept = 0;
 };
 

@@ -23,8 +23,10 @@
 #include <utility>
 #include <vector>
 
+#include <operators/npm_basic/core/npm_task_budget.h>
 #include <operators/npm_basic/modules/dns/npm_dns_contract.h>
 #include <operators/npm_basic/modules/http1/npm_http1_contract.h>
+#include <operators/npm_basic/modules/http1/npm_http1_result_encoder.h>
 #include <operators/npm_basic/npm_basic_result_consumer.h>
 #include <operators/npm_basic/npm_family_result_contract.h>
 #include <operators/npm_basic/npm_result_progress.h>
@@ -93,6 +95,46 @@ class BoundedBudget final : public INpmTaskBudget {
     NpmBudgetUsage usage_;
     uint64_t peak_pending_ = 0;
 };
+
+// Exercise the production parser, FIFO and encoder before the real database consumer.
+std::shared_ptr<arrow::RecordBatch> HttpRows(bool save, std::string_view query) {
+    namespace npm = flowsql::npm;
+    struct Emitter final : npm::INpmResultEmitter {
+        std::shared_ptr<arrow::RecordBatch> batch;
+        int Emit(std::string_view, const arrow::RecordBatch& rows) override {
+            batch = rows.Slice(0, rows.num_rows());
+            return 0;
+        }
+    } emitter;
+    auto budget = std::make_shared<npm::NpmTaskBudget>(npm::NpmAnalysisConfig{});
+    npm::NpmHttp1Config config;
+    config.save_uri_query = save;
+    npm::NpmHttp1TransactionTracker tracker(config, budget);
+    std::vector<npm::NpmHttp1TransactionResult> rows;
+    const std::string request = "GET /orders?" + std::string(query) + " HTTP/1.1\r\nHost: api.example\r\n\r\n";
+    const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    for (const auto& item : {std::pair{npm::NpmPacketDirection::kAToB, std::string_view(request)},
+                             std::pair{npm::NpmPacketDirection::kBToA, std::string_view(response)}}) {
+        npm::NpmTcpStreamEvent event;
+        event.kind = npm::NpmTcpStreamEventKind::kData;
+        event.bytes = {reinterpret_cast<const uint8_t*>(item.second.data()), item.second.size()};
+        event.captured_at_ns = item.first == npm::NpmPacketDirection::kAToB ? 10 : 20;
+        assert(tracker.OnStreamEvent(1, 1001, item.first, npm::NpmTcpStreamOrigin::kSyn, event, 20, &rows) == 0);
+    }
+    assert(rows.size() == 1);
+    npm::NpmHttp1Result4 result;
+    result.a_ip = flowsql::network::IPv4Address{{192, 0, 2, 1}};
+    result.b_ip = flowsql::network::IPv4Address{{198, 51, 100, 2}};
+    result.a_port = 53000;
+    result.b_port = 80;
+    result.transaction = std::move(rows[0]);
+    result.transaction.entity_instance_id = 7001;
+    assert(npm::EmitNpmHttp1Transaction(result, budget, emitter) == 0);
+    tracker.ReleaseResults(&rows);
+    tracker.Abort();
+    assert(npm::NpmTrackedBudgetBytes(budget->Usage()) == 0);
+    return emitter.batch;
+}
 
 // Simulate a lost acknowledgement after the real commit. The writer must not retry or publish position 2.
 class LostPublicationAck final : public IDatabaseChannel, public IDatabasePreparedCommand {
@@ -720,12 +762,12 @@ int main(int argc, char** argv) {
     const auto http1 = flowsql::npm::NpmHttp1TransactionEntityDescriptor(flowsql::packet::AddressFamily::kIPv4);
     auto http_first =
         CreateConsumer(factory.get(), {"task-http1", "run-http1-1"}, {http1}, std::make_shared<BoundedBudget>());
-    assert(http_first->Consume({"task-http1", "run-http1-1"}, http1, *MakeRows(http1, 7001, 1)) == 0);
+    assert(http_first->Consume({"task-http1", "run-http1-1"}, http1, *HttpRows(false, "a=1")) == 0);
     assert(http_first->Finish() == 0);
     AssertSummary(http_first->ResultJson(), "run-http1-1", "completed", 1, 1);
     auto http_second =
         CreateConsumer(factory.get(), {"task-http1", "run-http1-2"}, {http1}, std::make_shared<BoundedBudget>());
-    assert(http_second->Consume({"task-http1", "run-http1-2"}, http1, *MakeRows(http1, 7001, 1)) == 0);
+    assert(http_second->Consume({"task-http1", "run-http1-2"}, http1, *HttpRows(true, "a=2")) == 0);
     assert(http_second->Finish() == 0);
     for (const char* relation : {"history", "latest", "final"}) {
         const std::string name = std::string("npm_http1_transaction_ipv4_") + relation;
@@ -737,6 +779,16 @@ int main(int argc, char** argv) {
     assert(probe.Text("SELECT entity_instance_id FROM npm_http1_transaction_ipv4_final WHERE "
                       "__npm_run_id='run-http1-1'") == "7001");
     assert(probe.Int64("SELECT schema_version FROM npm_result_entities WHERE entity_id='http1_transaction_ipv4'") == 1);
+
+    assert(probe.Int64("SELECT COUNT(*) FROM npm_http1_transaction_ipv4_final WHERE uri='/orders'") == 2);
+    assert(probe.Int64("SELECT COUNT(*) FROM (SELECT uri, COUNT(*) AS n FROM npm_http1_transaction_ipv4_final "
+                       "WHERE uri='/orders' GROUP BY uri HAVING n=2)") == 1);
+    assert(probe.Int64("SELECT COUNT(*) FROM npm_http1_transaction_ipv4_final WHERE __npm_run_id='run-http1-1' "
+                       "AND uri_query IS NULL AND uri_query_status='not_saved' AND uri_query_length='3'") == 1);
+    assert(probe.Text("SELECT uri_query FROM npm_http1_transaction_ipv4_final WHERE __npm_run_id='run-http1-2'") ==
+           "a=2");
+    assert(probe.Text("SELECT uri_status FROM npm_http1_transaction_ipv4_final WHERE __npm_run_id='run-http1-2'") ==
+           "complete");
 
     auto second_budget = std::make_shared<BoundedBudget>();
     auto second = CreateConsumer(factory.get(), {"task-repeat", "run-2"}, entities, second_budget);

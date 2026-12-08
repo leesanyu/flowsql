@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "flow_labeling_plugin.h"
+#include "flow_http_matcher.h"
 
 #include <rte_acl.h>
 #include <rte_byteorder.h>
@@ -54,6 +55,7 @@ void SetDiagnostic(FlowLabelingDiagnostic* diagnostic, FlowLabelingError error, 
 }
 
 struct LabelRecord {
+    FlowLabelScope scope = FlowLabelScope::kFlow;
     uint32_t id = 0;
     int32_t priority = 0;
     std::string name;
@@ -465,6 +467,7 @@ struct CompileResult {
     size_t max_runtime_bytes = 0;
     std::vector<LabelRecord> labels;
     std::vector<FlowAclRule> rules;
+    std::unique_ptr<FlowHttpProgram> http;
 };
 
 class ConfigCompiler {
@@ -495,7 +498,8 @@ class ConfigCompiler {
         if (!CheckMap(spec, {"engine", "labels", "rules"}, {"engine", "labels", "rules"}, "/spec")) return error_;
         if (!ParseEngine(spec["engine"], output)) return error_;
         if (!ParseLabels(spec["labels"], &output->labels)) return error_;
-        if (!ParseRules(spec["rules"], output->labels, &output->rules)) return error_;
+        std::vector<FlowHttpRule> http_rules;
+        if (!ParseRules(spec["rules"], output->labels, &output->rules, &http_rules)) return error_;
 
         // DPDK retains one raw copy of every unique rule after the temporary compiler vector is destroyed.
         uint64_t matcher_state_bytes = kMatcherOverheadBytes + output->labels.capacity() * sizeof(LabelRecord) +
@@ -508,6 +512,13 @@ class ConfigCompiler {
             matcher_state_bytes > request_.reserved_module_state_bytes - output->max_runtime_bytes) {
             return Fail(FlowLabelingError::kBudgetExceeded, "/spec/engine/max_runtime_bytes",
                         "ACL runtime, retained rules, and matcher-owned state exceed the reserved task budget");
+        }
+        if (!http_rules.empty()) {
+            output->http = FlowHttpProgram::Compile(
+                http_rules, request_.reserved_module_state_bytes - output->max_runtime_bytes - matcher_state_bytes);
+            if (!output->http)
+                return Fail(FlowLabelingError::kBudgetExceeded, "/spec/rules",
+                            "HTTP request automata exceed the reserved task budget");
         }
         SetDiagnostic(diagnostic_, FlowLabelingError::kNone, "", "");
         return FlowLabelingError::kNone;
@@ -701,11 +712,19 @@ class ConfigCompiler {
         for (size_t index = 0; index < labels.size(); ++index) {
             const std::string path = "/spec/labels/" + std::to_string(index);
             const YAML::Node node = labels[index];
-            if (!CheckMap(node, {"id", "priority", "name", "display_name", "description"}, {"id", "priority", "name"},
-                          path)) {
+            if (!CheckMap(node, {"id", "priority", "name", "display_name", "description", "scope"},
+                          {"id", "priority", "name"}, path)) {
                 return false;
             }
             LabelRecord label;
+            if (node["scope"].IsDefined()) {
+                if (ExactScalar(node["scope"], "http_request"))
+                    label.scope = FlowLabelScope::kHttpRequest;
+                else if (!ExactScalar(node["scope"], "flow")) {
+                    Fail(FlowLabelingError::kInvalidConfig, path + "/scope", "scope must be flow or http_request");
+                    return false;
+                }
+            }
             if (!ParseUnsigned(node["id"], &label.id) || label.id == 0) {
                 Fail(FlowLabelingError::kInvalidConfig, path + "/id", "label id must be a nonzero uint32");
                 return false;
@@ -738,7 +757,8 @@ class ConfigCompiler {
         return true;
     }
 
-    bool ParseRules(const YAML::Node& rules, const std::vector<LabelRecord>& labels, std::vector<FlowAclRule>* output) {
+    bool ParseRules(const YAML::Node& rules, const std::vector<LabelRecord>& labels, std::vector<FlowAclRule>* output,
+                    std::vector<FlowHttpRule>* http) {
         if (!rules.IsSequence()) {
             Fail(FlowLabelingError::kInvalidConfig, "/spec/rules", "rules must be a sequence");
             return false;
@@ -748,15 +768,18 @@ class ConfigCompiler {
             return false;
         }
         std::unordered_map<uint32_t, int32_t> priorities;
-        for (const LabelRecord& label : labels) priorities.emplace(label.id, label.priority);
+        std::unordered_map<uint32_t, FlowLabelScope> scopes;
+        for (const LabelRecord& label : labels) {
+            priorities.emplace(label.id, label.priority);
+            scopes.emplace(label.id, label.scope);
+        }
         std::unordered_set<std::string> rule_ids;
         output->reserve(rules.size() * 2);
 
         for (size_t index = 0; index < rules.size(); ++index) {
             const std::string path = "/spec/rules/" + std::to_string(index);
             const YAML::Node node = rules[index];
-            if (!CheckMap(node, {"id", "label_id", "direction", "match_all", "matches"},
-                          {"id", "label_id", "direction"}, path)) {
+            if (!CheckMap(node, {"id", "label_id", "direction", "match_all", "matches"}, {"id", "label_id"}, path)) {
                 return false;
             }
             std::string id;
@@ -771,16 +794,27 @@ class ConfigCompiler {
                 Fail(FlowLabelingError::kInvalidConfig, path + "/label_id", "rule references an unknown label");
                 return false;
             }
-            if (!ExactScalar(node["direction"], "bidirectional")) {
-                Fail(FlowLabelingError::kInvalidConfig, path + "/direction", "direction must be bidirectional");
-                return false;
-            }
             const bool have_match_all = node["match_all"].IsDefined();
             const bool have_matches = node["matches"].IsDefined();
             if (have_match_all == have_matches || (have_match_all && !ExactScalar(node["match_all"], "true")) ||
                 (have_matches && (!node["matches"].IsSequence() || node["matches"].size() == 0))) {
                 Fail(FlowLabelingError::kInvalidConfig, path,
                      "rule requires exactly one of match_all: true or nonempty matches");
+                return false;
+            }
+            if (scopes.at(label_id) == FlowLabelScope::kHttpRequest) {
+                if (node["direction"].IsDefined()) {
+                    Fail(FlowLabelingError::kInvalidConfig, path + "/direction",
+                         "request rules have no bidirectional expansion");
+                    return false;
+                }
+                FlowHttpRule rule{label_id, priorities.at(label_id), 0, {}};
+                if (have_matches && !ParseHttpMatches(node["matches"], path + "/matches", scopes, &rule)) return false;
+                http->push_back(std::move(rule));
+                continue;
+            }
+            if (!node["direction"].IsDefined() || !ExactScalar(node["direction"], "bidirectional")) {
+                Fail(FlowLabelingError::kInvalidConfig, path + "/direction", "flow direction must be bidirectional");
                 return false;
             }
             FlowAclRule forward = WildcardRule(label_id, priorities.at(label_id));
@@ -794,10 +828,94 @@ class ConfigCompiler {
         }
         std::sort(output->begin(), output->end(), FlowAclRuleLess);
         output->erase(std::unique(output->begin(), output->end(), FlowAclRuleEqual), output->end());
-        if (output->size() > max_compiled_rules_) {
+        if (output->size() + http->size() > max_compiled_rules_) {
             Fail(FlowLabelingError::kLimitExceeded, "/spec/rules",
                  "bidirectional expansion exceeds max_compiled_rules");
             return false;
+        }
+        return true;
+    }
+
+    bool ParseHttpMatches(const YAML::Node& matches, const std::string& path,
+                          const std::unordered_map<uint32_t, FlowLabelScope>& scopes, FlowHttpRule* rule) {
+        if (matches.size() > 32) {
+            Fail(FlowLabelingError::kLimitExceeded, path, "a request rule supports at most 32 predicates");
+            return false;
+        }
+        const std::unordered_map<std::string, FlowHttpField> fields = {
+            {"http.request.method", FlowHttpField::kMethod},
+            {"http.request.uri", FlowHttpField::kUri},
+            {"http.request.uri_query", FlowHttpField::kUriQuery},
+            {"http.request.path", FlowHttpField::kPath},
+            {"http.request.host", FlowHttpField::kHost},
+            {"http.request.user_agent", FlowHttpField::kUserAgent},
+            {"http.request.referer", FlowHttpField::kReferer},
+            {"http.request.content_type", FlowHttpField::kContentType},
+            {"http.request.content_encoding", FlowHttpField::kContentEncoding}};
+        const std::unordered_map<std::string, FlowHttpOp> operations = {{"eq", FlowHttpOp::kEq},
+                                                                        {"prefix", FlowHttpOp::kPrefix},
+                                                                        {"contains", FlowHttpOp::kContains},
+                                                                        {"domain_suffix", FlowHttpOp::kDomainSuffix},
+                                                                        {"exists", FlowHttpOp::kExists},
+                                                                        {"absent", FlowHttpOp::kAbsent}};
+        for (size_t i = 0; i < matches.size(); ++i) {
+            const auto item = matches[i];
+            const std::string at = path + "/" + std::to_string(i);
+            if (!CheckMap(item, {"field", "op", "value"}, {"field", "op"}, at)) return false;
+            if (!item["field"].IsScalar() || !item["op"].IsScalar()) {
+                Fail(FlowLabelingError::kInvalidConfig, at, "field and op must be strings");
+                return false;
+            }
+            const auto name = item["field"].Scalar();
+            const auto op = operations.find(item["op"].Scalar());
+            if (name == "flow.primary_label_id") {
+                uint32_t id = 0;
+                if (rule->flow_label_id || !ExactScalar(item["op"], "eq") ||
+                    (!item["value"].IsDefined() || !ParseUnsigned(item["value"], &id)) || !id ||
+                    scopes.find(id) == scopes.end() || scopes.at(id) != FlowLabelScope::kFlow) {
+                    Fail(FlowLabelingError::kInvalidConfig, at,
+                         "flow selector requires one eq reference to a flow label");
+                    return false;
+                }
+                rule->flow_label_id = id;
+                continue;
+            }
+            const auto field = fields.find(name);
+            if (field == fields.end() || op == operations.end()) {
+                Fail(FlowLabelingError::kInvalidConfig, at, "unsupported request field or operator");
+                return false;
+            }
+            FlowHttpPredicate predicate{field->second, op->second, {}};
+            if (op->second == FlowHttpOp::kExists || op->second == FlowHttpOp::kAbsent) {
+                if (item["value"].IsDefined()) {
+                    Fail(FlowLabelingError::kInvalidConfig, at, "presence operators take no value");
+                    return false;
+                }
+            } else {
+                if (!item["value"].IsDefined() || !item["value"].IsScalar() || item["value"].Scalar().size() > 4096) {
+                    Fail(FlowLabelingError::kInvalidConfig, at, "request value must be a string of at most 4096 bytes");
+                    return false;
+                }
+                predicate.value = item["value"].Scalar();
+                for (unsigned char c : predicate.value) {
+                    if (c != '\t' && (c < 32 || c > 126)) {
+                        Fail(FlowLabelingError::kInvalidConfig, at,
+                             "request patterns must contain supported HTTP text bytes");
+                        return false;
+                    }
+                }
+                if (op->second == FlowHttpOp::kDomainSuffix &&
+                    (field->second != FlowHttpField::kHost || predicate.value.empty() ||
+                     predicate.value.front() == '.' ||
+                     predicate.value.find_first_of(" /:@[]\t") != std::string::npos)) {
+                    Fail(FlowLabelingError::kInvalidConfig, at, "domain_suffix requires a host domain value");
+                    return false;
+                }
+                if (field->second == FlowHttpField::kHost)
+                    for (char& c : predicate.value)
+                        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            }
+            rule->predicates.push_back(std::move(predicate));
         }
         return true;
     }
@@ -1166,12 +1284,13 @@ int InitializeEal(const FlowLabelingStartupOptions& options) {
 class FlowLabelingPlugin::Matcher final : public IFlowLabelMatcher {
  public:
     Matcher(FlowLabelingPlugin* owner, rte_acl_ctx* context, enum rte_acl_classify_alg algorithm, bool have_rules,
-            std::vector<LabelRecord> labels)
+            std::vector<LabelRecord> labels, std::unique_ptr<FlowHttpProgram> http)
         : owner_(owner),
           context_(context),
           algorithm_(algorithm),
           have_rules_(have_rules),
-          labels_(std::move(labels)) {}
+          labels_(std::move(labels)),
+          http_(std::move(http)) {}
 
     int ClassifyBatch(const FlowLabelFacts* facts, uint32_t count, uint32_t* primary_label_ids) const override {
         if (facts == nullptr || count == 0 || primary_label_ids == nullptr) return -1;
@@ -1203,6 +1322,7 @@ class FlowLabelingPlugin::Matcher final : public IFlowLabelMatcher {
                                             [](const LabelRecord& label, uint32_t id) { return label.id < id; });
         if (found == labels_.end() || found->id != label_id) return false;
         FlowPrimaryLabelView view;
+        view.scope = found->scope;
         view.label_id = found->id;
         view.priority = found->priority;
         view.name = found->name.c_str();
@@ -1210,6 +1330,21 @@ class FlowLabelingPlugin::Matcher final : public IFlowLabelMatcher {
         view.description = found->description.c_str();
         *output = view;
         return true;
+    }
+
+    FlowHttpRequestPlan HttpRequestPlan() const noexcept override {
+        if (!http_) return {};
+        return {http_->Fields(), http_->CursorBytes(), static_cast<uint32_t>(http_->RuleCount())};
+    }
+    int CreateHttpRequestMatcher(uint32_t flow_label_id, IFlowHttpRequestMatcher** output) const override {
+        if (!output) return EINVAL;
+        if (!http_) return ENOTSUP;
+        try {
+            *output = http_->Create(flow_label_id);
+            return 0;
+        } catch (const std::bad_alloc&) {
+            return ENOMEM;
+        }
     }
 
     void Release() noexcept override {
@@ -1225,6 +1360,7 @@ class FlowLabelingPlugin::Matcher final : public IFlowLabelMatcher {
     enum rte_acl_classify_alg algorithm_ = RTE_ACL_CLASSIFY_DEFAULT;
     bool have_rules_ = false;
     std::vector<LabelRecord> labels_;
+    std::unique_ptr<FlowHttpProgram> http_;
 };
 
 int FlowLabelingPlugin::Option(const char* arg) {
@@ -1375,8 +1511,8 @@ FlowLabelingError FlowLabelingPlugin::CreateMatcher(const FlowLabelingCompileReq
         }
     }
 
-    Matcher* matcher = new (std::nothrow)
-        Matcher(this, context, compiled.algorithm, !compiled.rules.empty(), std::move(compiled.labels));
+    Matcher* matcher = new (std::nothrow) Matcher(this, context, compiled.algorithm, !compiled.rules.empty(),
+                                                  std::move(compiled.labels), std::move(compiled.http));
     if (matcher == nullptr) {
         rte_acl_free(context);
         SetDiagnostic(diagnostic, FlowLabelingError::kAllocationFailed, "/runtime/matcher",

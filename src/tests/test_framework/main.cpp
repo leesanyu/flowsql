@@ -4191,6 +4191,9 @@ void test_config_channel_public_contract() {
 // ============================================================
 class MockFlowLabelMatcher final : public IFlowLabelMatcher {
  public:
+    flowsql::FlowHttpRequestPlan HttpRequestPlan() const noexcept override { return {}; }
+    int CreateHttpRequestMatcher(uint32_t, flowsql::IFlowHttpRequestMatcher**) const override { return ENOTSUP; }
+
     explicit MockFlowLabelMatcher(bool* released) : released_(released) {}
 
     int ClassifyBatch(const FlowLabelFacts* facts, uint32_t count, uint32_t* primary_label_ids) const override {
@@ -4295,6 +4298,10 @@ void test_flow_labeling_public_contract() {
         const FlowLabelingCompileRequest&, IFlowLabelMatcher**, FlowLabelingDiagnostic*);
     using ClassifyBatchMethod = int (IFlowLabelMatcher::*)(const FlowLabelFacts*, uint32_t, uint32_t*) const;
     using FindLabelMethod = bool (IFlowLabelMatcher::*)(uint32_t, FlowPrimaryLabelView*) const;
+    using PlanMethod = FlowHttpRequestPlan (IFlowLabelMatcher::*)() const noexcept;
+    using RequestMatcherMethod = int (IFlowLabelMatcher::*)(uint32_t, IFlowHttpRequestMatcher**) const;
+    static_assert(std::is_same_v<decltype(&IFlowLabelMatcher::HttpRequestPlan), PlanMethod>);
+    static_assert(std::is_same_v<decltype(&IFlowLabelMatcher::CreateHttpRequestMatcher), RequestMatcherMethod>);
     using ReleaseMethod = void (IFlowLabelMatcher::*)() noexcept;
     static_assert(std::is_same_v<decltype(&IFlowLabelingProvider::RuntimeStatus), RuntimeStatusMethod>);
     static_assert(std::is_same_v<decltype(&IFlowLabelingProvider::CreateMatcher), CreateMatcherMethod>);

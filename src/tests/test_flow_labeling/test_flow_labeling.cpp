@@ -644,6 +644,88 @@ void ExpectFailure(flowsql::IFlowLabelingProvider* provider, const std::string& 
     }
 }
 
+std::string HttpConfig() {
+    std::string yaml = EmptyConfig();
+    const size_t labels = yaml.find("  labels: []");
+    yaml.replace(labels, yaml.size() - labels, R"(  labels:
+    - {id: 1001, priority: 10, name: web, scope: flow}
+    - {id: 2001, priority: 30, name: query, scope: http_request}
+    - {id: 2002, priority: 20, name: orders, scope: http_request}
+  rules:
+    - {id: web-flow, label_id: 1001, direction: bidirectional, match_all: true}
+    - id: query-request
+      label_id: 2001
+      matches:
+        - {field: flow.primary_label_id, op: eq, value: 1001}
+        - {field: http.request.uri_query, op: contains, value: tail}
+    - id: orders-request
+      label_id: 2002
+      matches:
+        - {field: http.request.uri, op: prefix, value: /orders}
+        - {field: http.request.host, op: domain_suffix, value: Example.COM}
+)");
+    return yaml;
+}
+
+void TestHttpRequests(flowsql::IFlowLabelingProvider* provider) {
+    using Field = flowsql::FlowHttpField;
+    const auto snapshot = MakeSnapshot(kSchemaId, HttpConfig());
+    auto request = MakeRequest(&snapshot);
+    flowsql::IFlowLabelMatcher* matcher = nullptr;
+    flowsql::FlowLabelingDiagnostic diagnostic;
+    assert(provider->CreateMatcher(request, &matcher, &diagnostic) == flowsql::FlowLabelingError::kNone);
+    const auto plan = matcher->HttpRequestPlan();
+    assert(plan.rule_count == 2 && plan.cursor_bytes > 0 &&
+           (plan.fields & (1ULL << static_cast<int>(Field::kUriQuery))));
+    flowsql::FlowPrimaryLabelView label;
+    assert(matcher->FindLabel(1001, &label) && label.scope == flowsql::FlowLabelScope::kFlow);
+    assert(matcher->FindLabel(2001, &label) && label.scope == flowsql::FlowLabelScope::kHttpRequest);
+    auto facts = WebFacts();
+    uint32_t primary = 0;
+    assert(matcher->ClassifyBatch(&facts, 1, &primary) == 0 && primary == 1001);
+    flowsql::IFlowHttpRequestMatcher* cursor = nullptr;
+    assert(matcher->CreateHttpRequestMatcher(primary, &cursor) == 0 && cursor);
+    std::string query(48000, 'x');
+    query += "tail";
+    for (char c : query) cursor->Append(Field::kUriQuery, {&c, 1});
+    cursor->End(Field::kUriQuery, query.size());
+    assert(cursor->Finish().complete && cursor->Finish().label_id == 2001);
+    cursor->Reset();
+    cursor->Append(Field::kUri, "/orders/1");
+    cursor->End(Field::kUri, 9);
+    cursor->Append(Field::kHost, "api.example.com");
+    cursor->End(Field::kHost, 15);
+    assert(cursor->Finish().complete && cursor->Finish().label_id == 2002);
+    cursor->Invalidate(Field::kHost);
+    assert(!cursor->Finish().complete);
+    cursor->Release();
+    assert(matcher->CreateHttpRequestMatcher(99, &cursor) == 0);
+    cursor->Append(Field::kUriQuery, "tail");
+    cursor->End(Field::kUriQuery, 4);
+    assert(cursor->Finish().complete && cursor->Finish().label_id == 0);
+    cursor->Release();
+    matcher->Release();
+
+    for (const auto& edit : std::vector<std::pair<std::string, std::string>>{
+             {"scope: http_request", "scope: response"},
+             {"label_id: 2001\n      matches:", "label_id: 2001\n      direction: bidirectional\n      matches:"},
+             {"http.request.uri_query", "http.response.status_code"},
+             {"op: contains", "op: regex"},
+             {"op: eq, value: 1001", "op: eq, value: 2001"},
+             {"http.request.host, op: domain_suffix", "http.request.uri, op: domain_suffix"},
+             {"op: contains", "op: exists"},
+             {"value: tail", "value: " + std::string(4097, 'x')},
+             {"op: contains, value: tail", "op: contains"},
+             {"op: eq, value: 1001", "op: eq"},
+             {"direction: bidirectional, match_all: true", "match_all: true"}}) {
+        std::string invalid = HttpConfig();
+        const auto at = invalid.find(edit.first);
+        assert(at != std::string::npos);
+        invalid.replace(at, edit.first.size(), edit.second);
+        ExpectFailure(provider, invalid, flowsql::FlowLabelingError::kInvalidConfig);
+    }
+}
+
 void TestStrictFailures(flowsql::IFlowLabelingProvider* provider) {
     ExpectFailure(provider, R"(api_version: flowsql.io/flow-labeling
 kind: FlowLabelingSet
@@ -976,6 +1058,7 @@ int main(int argc, char** argv) {
            flowsql::FlowLabelingError::kInvalidSnapshot);
     assert(sentinel == reinterpret_cast<flowsql::IFlowLabelMatcher*>(static_cast<uintptr_t>(0x1)));
 
+    TestHttpRequests(provider);
     TestStrictFailures(provider);
     TestCompressionEquivalence(provider);
     TestPresenceBitmap(provider);

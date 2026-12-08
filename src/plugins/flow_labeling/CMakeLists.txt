@@ -2,6 +2,7 @@ project(flowsql_flow_labeling)
 
 add_library(${PROJECT_NAME} SHARED
     flow_labeling_plugin.cpp
+    flow_http_matcher.cpp
     plugin_register.cpp
 )
 

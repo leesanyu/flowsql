@@ -4,6 +4,7 @@
 #ifndef FLOWSQL_NPM_HTTP1_TRANSACTIONS_H_
 #define FLOWSQL_NPM_HTTP1_TRANSACTIONS_H_
 
+#include <framework/interfaces/iflow_labeling.h>
 #include "npm_http1_framer.h"
 
 #include <array>
@@ -16,7 +17,7 @@
 
 namespace flowsql::npm {
 
-enum class NpmHttp1Outcome : uint8_t { kMatched, kRequestOnly, kResponseOnly };
+enum class NpmHttp1Outcome : uint8_t { kMatched, kRequestOnly, kResponseOnly, kIncomplete };
 enum class NpmHttp1IncompleteReason : uint8_t {
     kNone,
     kNoPendingRequest,
@@ -39,6 +40,7 @@ const char* NpmHttp1IncompleteReasonName(NpmHttp1IncompleteReason reason) noexce
 struct NpmHttp1TransactionResult {
     uint64_t entity_instance_id = 0;
     uint64_t session_id = 0;
+    uint32_t primary_label_id = 0;
     NpmHttp1Outcome outcome = NpmHttp1Outcome::kRequestOnly;
     NpmHttp1IncompleteReason incomplete_reason = NpmHttp1IncompleteReason::kNone;
     int64_t observed_at_ns = 0;
@@ -48,6 +50,7 @@ struct NpmHttp1TransactionResult {
     std::optional<NpmHttp1MessageHead> response;
     std::optional<int64_t> latency_ns;
     uint32_t informational_count = 0;
+    uint64_t informational_bytes = 0;
 };
 
 /** Task-private FIFO tracker; successful calls append rows, errors abort the enclosing task. */
@@ -57,8 +60,9 @@ class NpmHttp1TransactionTracker final {
         : config_(std::move(config)), budget_(std::move(budget)) {}
     ~NpmHttp1TransactionTracker() { Abort(); }
 
-    int OnStreamEvent(uint64_t session_id, NpmPacketDirection direction, NpmTcpStreamOrigin origin,
-                      const NpmTcpStreamEvent& event, int64_t observed_at_ns,
+    int BindLabeling(IFlowLabelMatcher* matcher);
+    int OnStreamEvent(uint64_t session_id, uint32_t primary_label_id, NpmPacketDirection direction,
+                      NpmTcpStreamOrigin origin, const NpmTcpStreamEvent& event, int64_t observed_at_ns,
                       std::vector<NpmHttp1TransactionResult>* results);
     int OnCaptureWatermark(std::optional<int64_t> watermark_ns, std::vector<NpmHttp1TransactionResult>* results);
     std::optional<int64_t> NextEventDeadlineNs() const noexcept;
@@ -76,6 +80,7 @@ class NpmHttp1TransactionTracker final {
         bool request_body_complete = false;
         std::optional<int64_t> deadline_ns;
         uint32_t informational_count = 0;
+        uint64_t informational_bytes = 0;
         uint64_t response_message_id = 0;
         std::optional<NpmHttp1MessageHead> response;
         bool response_body_complete = false;
@@ -86,10 +91,17 @@ class NpmHttp1TransactionTracker final {
         NpmHttp1MessageHead response;
         bool body_complete = false;
     };
+    struct CursorRelease {
+        void operator()(IFlowHttpRequestMatcher* cursor) const noexcept {
+            if (cursor) cursor->Release();
+        }
+    };
+    using Cursor = std::unique_ptr<IFlowHttpRequestMatcher, CursorRelease>;
     struct Session {
-        explicit Session(uint32_t max_header_bytes)
-            : framers{NpmHttp1Framer(max_header_bytes), NpmHttp1Framer(max_header_bytes)} {}
+        explicit Session(const NpmHttp1Config& config) : framers{NpmHttp1Framer(config), NpmHttp1Framer(config)} {}
+        std::array<Cursor, 2> matchers;
         std::array<NpmHttp1Framer, 2> framers;
+        uint32_t primary_label_id = 0;
         std::optional<NpmPacketDirection> request_direction;
         std::deque<Pending> pending;
         std::optional<Orphan> orphan;
@@ -99,7 +111,7 @@ class NpmHttp1TransactionTracker final {
     };
 
     int ProcessMessages(uint64_t session_id, Session* session, NpmPacketDirection direction,
-                        const std::vector<NpmHttp1FramedMessage>& messages, int64_t observed_at_ns,
+                        std::vector<NpmHttp1FramedMessage>& messages, int64_t observed_at_ns,
                         std::vector<NpmHttp1TransactionResult>* results);
     int EmitReady(uint64_t session_id, Session* session, int64_t observed_at_ns,
                   std::vector<NpmHttp1TransactionResult>* results);
@@ -113,9 +125,13 @@ class NpmHttp1TransactionTracker final {
     void Release(uint64_t bytes) noexcept;
     uint64_t SessionCharge() const noexcept;
     uint64_t PendingCharge() const noexcept;
-    uint64_t EventCharge(size_t bytes) const noexcept;
+    uint64_t EventCharge() const noexcept;
+    uint64_t HeadCharge() const noexcept;
+    void UpdateMetrics(Session* session, NpmPacketDirection direction);
 
     NpmHttp1Config config_;
+    IFlowLabelMatcher* matcher_ = nullptr;
+    uint64_t cursor_bytes_ = 0;
     std::shared_ptr<INpmTaskBudget> budget_;
     std::map<uint64_t, Session> sessions_;
     uint64_t next_id_ = 1;

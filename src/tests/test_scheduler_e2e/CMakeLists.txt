@@ -173,3 +173,26 @@ target_compile_definitions(test_operator_contract_outputs PRIVATE FIXTURE_OUTPUT
 add_dependencies(test_operator_contract_outputs fixture_contract_output)
 add_test(NAME test_operator_contract_outputs COMMAND $<TARGET_FILE:test_operator_contract_outputs>)
 set_tests_properties(test_operator_contract_outputs PROPERTIES TIMEOUT 60)
+
+if(TARGET flowsql_flow_labeling)
+    add_executable(test_scheduler_http1 test_scheduler_http1.cpp
+        ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_contract.cpp
+        ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_family_result_contract.cpp)
+    target_include_directories(test_scheduler_http1 PRIVATE ${CMAKE_SOURCE_DIR})
+    target_compile_options(test_scheduler_http1 PRIVATE -UNDEBUG -Wall -Wextra -Werror
+        -Wno-unused-parameter -Wno-type-limits -Wno-pessimizing-move)
+    add_thirddepen(test_scheduler_http1 arrow rapidjson)
+    target_link_libraries(test_scheduler_http1 flowsql_common OpenSSL::Crypto)
+    foreach(component IN ITEMS config_channel database builtin catalog npi pcapfile scheduler binaddon flow_labeling npm_basic)
+        string(TOUPPER ${component} upper)
+        if(component STREQUAL "config_channel")
+            set(upper CONFIG)
+        endif()
+        target_compile_definitions(test_scheduler_http1 PRIVATE ${upper}_PLUGIN_PATH="$<TARGET_FILE:flowsql_${component}>")
+        add_dependencies(test_scheduler_http1 flowsql_${component})
+    endforeach()
+    target_compile_definitions(test_scheduler_http1 PRIVATE FLOWSQL_NPI_PROTOCOLS_PATH="${CMAKE_SOURCE_DIR}/plugins/npi/conf/protocols.yml")
+    set_target_properties(test_scheduler_http1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+    add_test(NAME test_scheduler_http1 COMMAND $<TARGET_FILE:test_scheduler_http1>)
+    set_tests_properties(test_scheduler_http1 PROPERTIES TIMEOUT 120 RESOURCE_LOCK scheduler_port_18803)
+endif()

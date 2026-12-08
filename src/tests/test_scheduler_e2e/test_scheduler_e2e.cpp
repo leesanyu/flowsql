@@ -123,6 +123,9 @@ class SchedulerE2eProtocol final : public IProtocol {
 
 class SchedulerHttp1Matcher final : public IFlowLabelMatcher {
  public:
+    flowsql::FlowHttpRequestPlan HttpRequestPlan() const noexcept override { return {}; }
+    int CreateHttpRequestMatcher(uint32_t, flowsql::IFlowHttpRequestMatcher**) const override { return ENOTSUP; }
+
     int ClassifyBatch(const FlowLabelFacts* facts, uint32_t count, uint32_t* labels) const override {
         if (facts == nullptr || labels == nullptr) return EINVAL;
         for (uint32_t index = 0; index < count; ++index) {

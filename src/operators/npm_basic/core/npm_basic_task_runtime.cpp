@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "npm_basic_task_runtime.h"
+#include <operators/npm_basic/modules/http1/npm_http1_module.h>
 
 #include <framework/core/packet_codec.h>
 #include <operators/npm_basic/modules/icmp/npm_icmp_module.h>
@@ -167,7 +168,8 @@ NpmBasicTaskRuntimeStatus NpmBasicTaskRuntime::CreateWithTimeCapabilities(
             if (matcher && entry.plan.primary_label_ids) {
                 for (uint32_t id : *entry.plan.primary_label_ids) {
                     FlowPrimaryLabelView label;
-                    if (matcher->FindLabel(id, &label)) capabilities.available_label_ids.push_back(id);
+                    if (matcher->FindLabel(id, &label) && label.scope == FlowLabelScope::kFlow)
+                        capabilities.available_label_ids.push_back(id);
                 }
             }
             status.module_status = ValidateNpmModulePlan(entry.plan, capabilities);
@@ -219,6 +221,14 @@ NpmBasicTaskRuntimeStatus NpmBasicTaskRuntime::CreateWithTimeCapabilities(
             if (entry.plan.module_id == "icmp" && instance.protocol) {
                 if (auto* icmp = dynamic_cast<NpmIcmpProtocolModule*>(instance.protocol.get())) {
                     icmp->BindSessions(runtime->sessions_.get(), runtime->config_.domains.input_namespace);
+                }
+            }
+            if (auto* http = dynamic_cast<NpmHttp1ProtocolModule*>(instance.protocol.get())) {
+                if (http->BindLabeling(matcher) != 0) {
+                    instance.protocol->Abort();
+                    status.error = NpmBasicTaskRuntimeError::kModulePlanError;
+                    status.module_status = {NpmProtocolContractError::kUnavailableCapability, "http1/request_labeling"};
+                    return status;
                 }
             }
             status.module_status = ValidateNpmModuleInstance(entry.plan, instance);

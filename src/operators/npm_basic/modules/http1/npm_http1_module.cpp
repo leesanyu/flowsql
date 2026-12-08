@@ -133,8 +133,9 @@ int NpmHttp1ProtocolModule::OnTcpStreamReadable(const NpmTcpStreamContext& conte
     NpmTcpStreamEvent event;
     while (cursor.Peek(&event)) {
         std::vector<NpmHttp1TransactionResult> rows;
-        const int error = transactions_.OnStreamEvent(context.session->session_id, context.direction, context.origin,
-                                                      event, context.observed_at_ns, &rows);
+        const int error =
+            transactions_.OnStreamEvent(context.session->session_id, context.session->primary_label_id,
+                                        context.direction, context.origin, event, context.observed_at_ns, &rows);
         if (error) {
             transactions_.ReleaseResults(&rows);
             return error;

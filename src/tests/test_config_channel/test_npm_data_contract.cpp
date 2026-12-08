@@ -114,6 +114,24 @@ void CheckConfigAdapter() {
     assert(resolved["normalized_config"]["dns"]["response_timeout_ns"].GetInt64() == 5000000000LL);
     assert(resolved["normalized_config"]["dns"]["primary_label_ids"][0].GetUint() == 53);
     assert(resolved["execution_context"]["label_selection_state"] == "not_checked");
+    Set(request["parameters"], "features", "http1,labeling", request.GetAllocator());
+    Set(request["parameters"], "observing", "http1_transaction_ipv4", request.GetAllocator());
+    for (bool save : {false, true}) {
+        Json tuning;
+        tuning.Parse(
+            R"({"schema_version":1,"core":{"labeling":"config.labels@7"},"http1":{"primary_label_ids":[1001]}})");
+        Set(tuning["http1"], "save_uri_query", Value(save), tuning.GetAllocator());
+        Set(request["parameters"], "parameters", Encode(tuning), request.GetAllocator());
+        assert(configured.ResolveInvocation(Encode(request).c_str(), &response, &error) == 0);
+        resolved.Parse(response.c_str());
+        const auto& http = resolved["normalized_config"]["http1"];
+        assert(http["save_uri_query"].GetBool() == save && !http["request_labeling"].GetBool() &&
+               !http["extra_headers"].GetBool());
+        assert(http["max_uri_bytes"].GetUint() == 2048 && http["max_uri_query_bytes"].GetUint() == 4096 &&
+               http["max_field_bytes"].GetUint() == 4096);
+        assert(ValidateOperatorParameters(Json().Parse(flowsql_operator_data_contract(0)),
+                                          resolved["effective_parameters"], &error) == 0);
+    }
     services.available = false;
     assert(configured.ResolveInvocation(Encode(request).c_str(), &response, &error) != 0 && response.empty());
     assert(error.code == "UNAVAILABLE");
@@ -254,9 +272,16 @@ void CheckProtocolDictionary(const Value& dictionary, const npm::NpmEntityDescri
     }
     if (entity.module_id == "http1") {
         assert(Codes(Field(dictionary, "outcome")) ==
-               (std::set<std::string>{"matched", "request_only", "response_only"}));
+               (std::set<std::string>{"matched", "request_only", "response_only", "incomplete"}));
         assert(Get(Field(dictionary, "outcome")["definition"], "value").find("不代表") != std::string::npos);
         assert(Get(Field(dictionary, "latency_ns")["definition"], "value").find("正文") != std::string::npos);
+        assert(entity.schema->num_fields() == 86 && !entity.schema->GetFieldByName("target"));
+        assert(Codes(Field(dictionary, "uri_query_status")).count("not_saved"));
+        assert(Codes(Field(dictionary, "uri_status")).count("too_long"));
+        assert(Codes(Field(dictionary, "request_label_status")).count("incomplete"));
+        assert(Field(dictionary, "request_body_bytes")["unit"]["value"]["code"] == "byte");
+        assert(Field(dictionary, "request_content_length")["unit"]["value"]["code"] == "byte");
+        assert(Field(dictionary, "transaction_duration_ns")["time_semantics"]["value"]["kind"] == "duration");
     } else if (entity.module_id == "tls") {
         assert(Codes(Field(dictionary, "outcome")) ==
                (std::set<std::string>{"server_hello_observed", "fatal_alert_observed", "incomplete"}));

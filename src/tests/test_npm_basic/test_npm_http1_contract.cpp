@@ -78,6 +78,30 @@ void TestConfigAndPlan() {
     reject(R"({"primary_label_ids":[1],"max_header_bytes":1023})", Error::kInvalidRange, "/http1/max_header_bytes");
     reject(R"({"primary_label_ids":[1],"max_header_bytes":1048577})", Error::kInvalidRange, "/http1/max_header_bytes");
     reject(R"({"primary_label_ids":[1],"max_header_bytes":"1024"})", Error::kInvalidType, "/http1/max_header_bytes");
+    for (const std::string key : {"save_uri_query", "request_labeling", "extra_headers"}) {
+        for (const std::string value : {"null", "1", "\"false\""}) {
+            reject("{\"primary_label_ids\":[1],\"" + key + "\":" + value + "}", Error::kInvalidType, "/http1/" + key);
+        }
+    }
+    for (const std::string key : {"max_uri_bytes", "max_uri_query_bytes", "max_field_bytes"}) {
+        for (const std::string value : {"0", "65537"}) {
+            reject("{\"primary_label_ids\":[1],\"" + key + "\":" + value + "}", Error::kInvalidRange, "/http1/" + key);
+        }
+        reject("{\"primary_label_ids\":[1],\"" + key + "\":true}", Error::kInvalidType, "/http1/" + key);
+    }
+    npm::NpmHttp1Config enabled;
+    assert(npm::ParseNpmHttp1Config(
+               R"({"primary_label_ids":[1],"save_uri_query":true,"request_labeling":true,"extra_headers":true,)"
+               R"("max_uri_bytes":1,"max_uri_query_bytes":65536,"max_field_bytes":8192})",
+               &enabled)
+               .error == Error::kNone);
+    assert(enabled.save_uri_query && enabled.request_labeling && enabled.extra_headers);
+    assert(enabled.max_uri_bytes == 1 && enabled.max_uri_query_bytes == 65536 && enabled.max_field_bytes == 8192);
+    assert(!config.save_uri_query && !config.request_labeling && !config.extra_headers);
+    assert(config.max_uri_bytes == 2048 && config.max_uri_query_bytes == 4096 && config.max_field_bytes == 4096);
+    assert(npm::ParseNpmHttp1Config(R"({"primary_label_ids":[1],"save_uri_query":false})", &enabled).error ==
+           Error::kNone);
+    assert(!enabled.save_uri_query && enabled.max_uri_bytes == 2048 && enabled.max_uri_query_bytes == 4096);
     std::string labels_json = R"({"primary_label_ids":[)";
     for (uint32_t id = 1; id <= 257; ++id) {
         if (id != 1) labels_json += ',';
@@ -150,16 +174,81 @@ void TestSchemaAndRows() {
         {"b_port", arrow::Type::UINT16, false},
         {"outcome", arrow::Type::STRING, false},
         {"informational_count", arrow::Type::UINT32, false},
+        {"informational_bytes", arrow::Type::UINT64, false},
+        {"primary_label_id", arrow::Type::UINT32, true},
+        {"request_label_id", arrow::Type::UINT32, true},
+        {"request_label_status", arrow::Type::STRING, false},
         {"request_direction", arrow::Type::UINT8, true},
         {"response_direction", arrow::Type::UINT8, true},
         {"method", arrow::Type::STRING, true},
-        {"target", arrow::Type::STRING, true},
-        {"host", arrow::Type::STRING, true},
         {"status_code", arrow::Type::UINT16, true},
+        {"target_form", arrow::Type::STRING, true},
+        {"authority_source", arrow::Type::STRING, true},
+        {"request_port", arrow::Type::UINT16, true},
+        {"request_version", arrow::Type::STRING, true},
+        {"response_version", arrow::Type::STRING, true},
+        {"request_content_length", arrow::Type::UINT64, true},
+        {"response_content_length", arrow::Type::UINT64, true},
+        {"request_framing", arrow::Type::STRING, true},
+        {"response_framing", arrow::Type::STRING, true},
         {"request_headers_at_ns", arrow::Type::INT64, true},
         {"response_headers_at_ns", arrow::Type::INT64, true},
         {"latency_ns", arrow::Type::INT64, true},
-        {"incomplete_reason", arrow::Type::STRING, true}};
+        {"incomplete_reason", arrow::Type::STRING, true},
+        {"uri", arrow::Type::STRING, true},
+        {"uri_status", arrow::Type::STRING, false},
+        {"uri_length", arrow::Type::UINT64, true},
+        {"uri_query", arrow::Type::STRING, true},
+        {"uri_query_status", arrow::Type::STRING, false},
+        {"uri_query_length", arrow::Type::UINT64, true},
+        {"host", arrow::Type::STRING, true},
+        {"host_status", arrow::Type::STRING, false},
+        {"host_length", arrow::Type::UINT64, true},
+        {"request_host", arrow::Type::STRING, true},
+        {"request_host_status", arrow::Type::STRING, false},
+        {"request_host_length", arrow::Type::UINT64, true},
+        {"user_agent", arrow::Type::STRING, true},
+        {"user_agent_status", arrow::Type::STRING, false},
+        {"user_agent_length", arrow::Type::UINT64, true},
+        {"referer", arrow::Type::STRING, true},
+        {"referer_status", arrow::Type::STRING, false},
+        {"referer_length", arrow::Type::UINT64, true},
+        {"request_content_type", arrow::Type::STRING, true},
+        {"request_content_type_status", arrow::Type::STRING, false},
+        {"request_content_type_length", arrow::Type::UINT64, true},
+        {"request_content_encoding", arrow::Type::STRING, true},
+        {"request_content_encoding_status", arrow::Type::STRING, false},
+        {"request_content_encoding_length", arrow::Type::UINT64, true},
+        {"response_content_type", arrow::Type::STRING, true},
+        {"response_content_type_status", arrow::Type::STRING, false},
+        {"response_content_type_length", arrow::Type::UINT64, true},
+        {"response_content_encoding", arrow::Type::STRING, true},
+        {"response_content_encoding_status", arrow::Type::STRING, false},
+        {"response_content_encoding_length", arrow::Type::UINT64, true},
+        {"server", arrow::Type::STRING, true},
+        {"server_status", arrow::Type::STRING, false},
+        {"server_length", arrow::Type::UINT64, true},
+        {"request_header_bytes", arrow::Type::UINT64, true},
+        {"request_body_bytes", arrow::Type::UINT64, true},
+        {"request_message_bytes", arrow::Type::UINT64, true},
+        {"request_complete", arrow::Type::BOOL, true},
+        {"request_times_known", arrow::Type::BOOL, true},
+        {"request_start_at_ns", arrow::Type::INT64, true},
+        {"request_last_at_ns", arrow::Type::INT64, true},
+        {"request_end_at_ns", arrow::Type::INT64, true},
+        {"request_duration_ns", arrow::Type::INT64, true},
+        {"response_header_bytes", arrow::Type::UINT64, true},
+        {"response_body_bytes", arrow::Type::UINT64, true},
+        {"response_message_bytes", arrow::Type::UINT64, true},
+        {"response_complete", arrow::Type::BOOL, true},
+        {"response_times_known", arrow::Type::BOOL, true},
+        {"response_start_at_ns", arrow::Type::INT64, true},
+        {"response_last_at_ns", arrow::Type::INT64, true},
+        {"response_end_at_ns", arrow::Type::INT64, true},
+        {"response_duration_ns", arrow::Type::INT64, true},
+        {"transaction_duration_ns", arrow::Type::INT64, true},
+        {"response_wait_ns", arrow::Type::INT64, true},
+    };
     assert(entity.schema->num_fields() == static_cast<int>(fields.size()));
     std::vector<std::shared_ptr<arrow::Array>> columns;
     for (size_t index = 0; index < fields.size(); ++index) {

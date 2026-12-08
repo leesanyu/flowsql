@@ -3,7 +3,8 @@
 Flow Labeling 是 Scheduler 进程内的通用会话流标签能力。它用固定 IID
 `IID_FLOW_LABELING_PROVIDER` 暴露 `libflowsql_flow_labeling.so`，当前由显式启用 `labeling` 的
 `npm.basic` 任务消费。一个任务在打开时解析一个不可变 `FlowLabelingSet` 快照并创建私有 matcher；后续同一
-双向会话复用一个稳定的 `primary_label_id`。未命中值是 0，标签 ID 0 不得出现在配置中。
+双向会话复用一个稳定的 `primary_label_id`；HTTP/1 可另外按每个请求产生 `request_label_id`。确定未命中值是 0，
+标签 ID 0 不得出现在配置中。
 
 本文区分四个容易混淆的量：插件是否被构建、Scheduler 是否装载插件、进程级 DPDK EAL 内存，以及每个任务的
 matcher 预算。任何 benchmark 数字都必须连同机器、DPDK 版本、规则布局和命令保存，不能当作规则数公式。
@@ -104,10 +105,10 @@ kind: FlowLabelingSet
 
 配置是严格 UTF-8 YAML：未知字段、重复 mapping key、alias、自定义 tag，以及重复的 label ID、name 或
 priority 都会在 matcher 发布前失败。标签 ID 0 保留给未命中；不同标签的 priority 必须唯一，值越大优先级
-越高。所有规则只能是 `bidirectional`，每条非对称逻辑规则会展开成端点互换的两个物理规则，相同物理规则会
+越高。flow 作用域规则使用 `bidirectional`，每条非对称逻辑规则会展开成端点互换的两个物理规则，相同物理规则会
 去重。规则内多个 match 是 AND；需要 OR 时写多条逻辑规则；全局规则必须显式写 `match_all: true`。
 
-当前实现只使用 NPM 唯一 Layer decode 产生的早期类型化事实：
+flow 作用域只使用 NPM 唯一 Layer decode 产生的早期类型化事实：
 
 - observation domain；
 - 源/目的 MAC；
@@ -118,9 +119,10 @@ priority 都会在 matcher 发布前失败。标签 ID 0 保留给未命中；�
 模板列出了各字段支持的 `RANGE`、`MASK/prefix_bits` 和 `BITMASK` 形式。未出现的字段是 wildcard；带有效位的
 MAC、IP、VLAN、协议和端口会自动增加 presence 条件，因此“事实缺失”不会误匹配数值 0。
 
-当前实现不消费原始 payload、DNS qname、HTTP Host、TLS SNI、NPI protocol 结果、TCP flags、TCP 重组内容或其他
-解析后应用字段。Protocol 是 NPI 识别维度，Label 是网络自定义归属维度；二者在同一会话结果中并列存在，互不
-改写。插件本身不解包、不建立会话、不访问 HTTP/SQLite，也不在逐包路径 Resolve 配置。
+flow 规则不消费原始 payload、DNS qname、TLS SNI、NPI protocol 结果或 TCP flags。HTTP 请求字段由 NPM
+共享流的 HTTP/1 解析器通过借用片段接口提供，只参与 http_request 规则；它们不改变早期会话分类。
+Protocol 是 NPI 识别维度，Label 是用户定义归属维度，二者并列存在。插件本身不解包、不建立会话、
+不访问 HTTP/SQLite，也不在逐包路径 Resolve 配置。
 
 可在 Web 配置资源页面发布模板；也可通过统一 API 发布。以下示例假设当前 revision 为 0：
 
@@ -133,6 +135,88 @@ curl -sS http://127.0.0.1:8081/api/channels/config/publish \
 
 响应包含类似 `"exact_reference":"config.corp-labels@1"`。后续更新必须带实际
 `expected_current_revision`；发布产生新的不可变 revision，已打开任务继续使用原快照，不会自动漂移到 current。
+
+### HTTP 请求规则
+
+同一个 `FlowLabelingSet` 可以定义两个作用域。`labels[].scope` 缺省为 `flow`，也可显式写 `flow` 或
+`http_request`；rule 的作用域由其 `label_id` 决定，标签 ID/name/priority 在整个集合内唯一。
+flow 规则继续使用网络事实与 `direction: bidirectional`。请求规则按每个完整请求头执行，不带 `direction`。
+
+下面是可独立发布的明文端口 80 示例；按实际网段、端口与应用替换规则：
+
+```yaml
+api_version: flowsql.io/flow-labeling
+kind: FlowLabelingSet
+spec:
+  engine:
+    type: dpdk-acl
+    categories: 1
+    algorithm: scalar
+    numa_socket_id: any
+    max_runtime_bytes: 4194304
+    limits:
+      max_labels: 16
+      max_logical_rules: 16
+      max_compiled_rules: 32
+      max_expanded_fields: 64
+      reject_duplicate_label_priorities: true
+  labels:
+    - {id: 1001, priority: 100, name: web, scope: flow}
+    - {id: 2001, priority: 200, name: orders, scope: http_request}
+    - {id: 2002, priority: 300, name: checkout, scope: http_request}
+  rules:
+    - id: web-flow
+      label_id: 1001
+      direction: bidirectional
+      matches:
+        - {field: transport_protocol, value: 6, mask: 255}
+        - {field: destination_port, min: 80, max: 80}
+    - id: orders-request
+      label_id: 2001
+      matches:
+        - {field: flow.primary_label_id, op: eq, value: 1001}
+        - {field: http.request.path, op: prefix, value: /orders}
+        - {field: http.request.host, op: domain_suffix, value: example.com}
+    - id: checkout-request
+      label_id: 2002
+      matches:
+        - {field: flow.primary_label_id, op: eq, value: 1001}
+        - {field: http.request.uri_query, op: contains, value: action=checkout}
+```
+
+| 请求字段 | 参与匹配的内容 |
+| --- | --- |
+| `http.request.method` | 原始方法，如 GET |
+| `http.request.uri` | 第一个字面问号前的 request-target，absolute-form 包含 scheme/authority |
+| `http.request.path` | 路径部分；absolute-form 从首个路径斜杠起，无路径时为 `/`；CONNECT/`*` 不提供路径 |
+| `http.request.uri_query` | 问号后的完整原始参数，不含问号；百分号/加号不解码 |
+| `http.request.host` | 有效 authority 中的小写主机；端口独立，不参与此字段匹配 |
+| `http.request.user_agent` | 完整 UA，首尾 OWS 去除 |
+| `http.request.referer` | 完整 Referer，首尾 OWS 去除 |
+| `http.request.content_type` | 请求 Content-Type，首尾 OWS 去除 |
+| `http.request.content_encoding` | 请求 Content-Encoding，首尾 OWS 去除 |
+| `flow.primary_label_id` | 已确定的连接 flow 主标签；每规则最多一个 `eq`，必须引用已定义 flow 标签 |
+
+字符串字段支持 `eq`、`prefix`、`contains`、`domain_suffix`、`exists`、`absent`；`domain_suffix` 只限 host，
+`example.com` 匹配自身或以 `.example.com` 结尾的域名，不匹配 `badexample.com`。host 模式统一小写，其他字段按原始
+字节区分大小写。`eq/prefix/contains/domain_suffix` 需要 `value`，最长 4096 字节（可打印 ASCII/制表符）；
+`exists/absent` 不接受 value。每条请求规则最多 32 个条件，条件 AND，多规则 OR，最高 priority 命中。
+全局请求规则也须显式 `match_all: true`；不能同时提供 matches。
+
+保存与匹配分别配置。`save_uri_query=false`、UA 保存前缀已满或 `extra_headers=false` 时，相关规则仍扫描完整字段；
+不会因规则引用字段而自动开启保存。各字段使用共享的不可变多模式自动机（Aho-Corasick），按借用片段同步扫描，
+游标只保留有限匹配状态；Append 不分配堆、不保留输入，不使用哈希相等代替原值匹配。
+扫描仍受 `max_header_bytes` 约束，不能越过整头上限。完整、有效的请求头才提交标签，未知字段不会被当作确定缺失。
+
+`npm.basic` 需要启用 `features='http1,labeling'`、绑定精确配置引用，并设置
+`http1.primary_label_ids:[1001]`、`http1.request_labeling:true`。引用不存在、provider 不可用、没有请求规则或
+primary_label_ids 使用请求标签时，任务打开失败。请求标签不能决定自己的 HTTP 解析准入，故依赖不会成环。
+配置与 SQL 保存/查询示例见 [HTTP/1 使用说明](npm.md#http1-请求特征与性能)。
+
+输出同时保留 `primary_label_id` 和 `request_label_id`，后者按请求重新计算，不改写连接标签。
+`request_label_status` 为 disabled、complete、incomplete 或 unavailable；只有 complete 且未命中才写 label 0。
+若不确定字段可能改变最高优先级结果，输出 incomplete 与 NULL 标签；较低优先级的不确定规则不会覆盖已确定胜出的结果。
+
 
 ## 4. 在 npm.basic 中启用
 
@@ -184,7 +268,8 @@ Resolve，也不查询 provider。显式启用但引用不是 `config.<name>@<re
 ```
 
 多个任务共享进程 EAL，但不会共享 matcher、ACL context、标签目录或任务账面额度。任务关闭时释放自己的
-matcher；进程停止时才清理 EAL。
+matcher；进程停止时才清理 EAL。请求自动机归 task matcher 所有，两方向请求游标归 HTTP 会话所有，
+游标释放先于 matcher 和插件卸载。
 
 ### 5.2 四个量不能互换
 
@@ -199,6 +284,7 @@ matcher；进程停止时才清理 EAL。
 
 ```text
 max_runtime_bytes + retained physical rules + label directory + matcher fixed overhead
+    + HTTP request automata
     <= labeling_memory_mib
 ```
 
@@ -210,7 +296,8 @@ max_tracked_bytes >= 2 * labeling_memory_mib * MiB
 
 模板默认 `max_runtime_bytes=33554432`（32 MiB）。若任务只给 8 MiB，无论规则规模多小，runtime 上限本身已经
 超过任务预算，会在构建前以 `kBudgetExceeded` 和 `/spec/engine/max_runtime_bytes` 失败；必须先降低 runtime
-上限，并为物理规则、标签目录和固定开销留出余量。反过来，提高任务额度也不保证 EAL 有足够空间，尤其多个
+上限，并为物理规则、标签目录、固定开销和请求自动机留出余量。HTTP 游标在会话创建前按扫描计划
+计入任务模块预算，关闭/取消归还；规则编译同时检查构建估算预算。反过来，提高任务额度也不保证 EAL 有足够空间，尤其多个
 任务并发编译时仍可能遇到 DPDK 分配失败，需要结合负载调整进程级 EAL 并监控实际内存。
 
 不能使用下面的等式估算进程容量：

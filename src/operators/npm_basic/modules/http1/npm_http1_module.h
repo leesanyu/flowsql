@@ -18,6 +18,8 @@ class NpmHttp1ProtocolModule final : public INpmProtocolModule, public INpmTcpSt
     NpmHttp1ProtocolModule(NpmHttp1Config config, std::shared_ptr<INpmTaskBudget> budget);
     ~NpmHttp1ProtocolModule() override;
 
+    int BindLabeling(IFlowLabelMatcher* matcher) { return transactions_.BindLabeling(matcher); }
+
     int OnInput(const NpmInputEvent& input, INpmResultEmitter& emitter) override;
     int OnSessionSnapshot(const NpmSessionView& session, int64_t observed_at_ns, INpmResultEmitter& emitter) override;
     int OnSessionEnd(const NpmSessionView& session, NpmSessionEndReason reason, int64_t observed_at_ns,

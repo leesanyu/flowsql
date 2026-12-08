@@ -101,6 +101,19 @@ std::string Build() {
            kNpmHttp1DefaultMaxPendingPerSession, a);
     Number(modules["http1"]["properties"], "max_header_bytes", kNpmHttp1MinHeaderBytes, kNpmHttp1MaxHeaderBytes,
            kNpmHttp1DefaultMaxHeaderBytes, a);
+    const NpmHttp1Config http_defaults;
+    auto& http = modules["http1"]["properties"];
+    Number(http, "max_uri_bytes", 1, 65536, http_defaults.max_uri_bytes, a);
+    Number(http, "max_uri_query_bytes", 1, 65536, http_defaults.max_uri_query_bytes, a);
+    Number(http, "max_field_bytes", 1, 65536, http_defaults.max_field_bytes, a);
+    for (const auto& option : {std::pair{"save_uri_query", http_defaults.save_uri_query},
+                               std::pair{"request_labeling", http_defaults.request_labeling},
+                               std::pair{"extra_headers", http_defaults.extra_headers}}) {
+        Value schema(rapidjson::kObjectType);
+        Set(schema, "type", "boolean", a);
+        Set(schema, "default", Value(option.second), a);
+        Set(http, option.first, std::move(schema), a);
+    }
     Number(modules["tls"]["properties"], "handshake_timeout_ns", kNpmTlsMinHandshakeTimeoutNs,
            kNpmTlsMaxHandshakeTimeoutNs, kNpmTlsDefaultHandshakeTimeoutNs, a);
     Number(modules["tls"]["properties"], "max_hello_bytes", kNpmTlsMinHelloBytes, kNpmTlsMaxHelloBytes,

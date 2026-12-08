@@ -15,8 +15,14 @@ using Error = npm::NpmHttp1FramerError;
 
 namespace {
 
+npm::NpmHttp1Config Config(uint32_t limit) {
+    npm::NpmHttp1Config config;
+    config.max_header_bytes = limit;
+    return config;
+}
+
 std::vector<npm::NpmHttp1FramedMessage> Feed(std::string_view input, size_t chunk_size, bool response_to_head = false) {
-    npm::NpmHttp1Framer framer(65536);
+    npm::NpmHttp1Framer framer(Config(65536));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     for (size_t index = 0; index < input.size(); index += chunk_size) {
         std::string owner(input.substr(index, chunk_size));
@@ -26,7 +32,7 @@ std::vector<npm::NpmHttp1FramedMessage> Feed(std::string_view input, size_t chun
         owner.assign(owner.size(), 'x');
         assert(framer.RetainedBytes() <= 65536);
     }
-    assert(framer.OnEnd(&messages) == Error::kNone);
+    assert(framer.OnEnd(npm::NpmTcpStreamEndReason::kFin, &messages) == Error::kNone);
     std::vector<npm::NpmHttp1FramedMessage> combined;
     for (auto& message : messages) {
         if (message.headers_complete) {
@@ -47,11 +53,11 @@ void TestBoundaries() {
     for (size_t chunk : {size_t{1}, size_t{2}, size_t{7}, input.size()}) {
         const auto messages = Feed(input, chunk);
         assert(messages.size() == 2);
-        assert(messages[0].head.method == "POST" && messages[0].head.target == "/a%2525");
+        assert(messages[0].head.method == "POST" && messages[0].head.uri == "/a%25");
         assert(messages[0].head.host == "Example.COM");
         assert(messages[0].head.framing == npm::NpmHttp1Framing::kContentLength);
         assert(messages[0].body_complete);
-        assert(messages[1].head.method == "GET" && messages[1].head.target == "/next");
+        assert(messages[1].head.method == "GET" && messages[1].head.uri == "/next");
         assert(messages[1].head.version == npm::NpmHttp1Version::k10);
         assert(messages[1].head.framing == npm::NpmHttp1Framing::kNoBody);
     }
@@ -62,7 +68,7 @@ void TestBoundaries() {
         const auto messages = Feed(chunked, chunk);
         assert(messages.size() == 2);
         assert(messages[0].head.framing == npm::NpmHttp1Framing::kChunked);
-        assert(messages[1].head.method == "GET" && messages[1].head.target == "/next");
+        assert(messages[1].head.method == "GET" && messages[1].head.uri == "/next");
     }
     const auto no_body = Feed(
         "HTTP/1.1 204 No Content\r\nContent-Length: 9\r\n\r\nHTTP/1.1 205 Reset Content\r\n\r\nHTTP/1.1 304\r\n\r\n",
@@ -76,7 +82,7 @@ void TestBoundaries() {
     assert(close_response[0].head.framing == npm::NpmHttp1Framing::kCloseDelimited);
     for (const auto& response : {std::string("HTTP/1.1 101 Switching Protocols\r\n\r\n"),
                                  std::string("HTTP/1.1 200 Connection Established\r\n\r\n")}) {
-        npm::NpmHttp1Framer tunnel(1024);
+        npm::NpmHttp1Framer tunnel(Config(1024));
         std::vector<npm::NpmHttp1FramedMessage> messages;
         const bool connect = response.find("200") != std::string::npos;
         assert(tunnel.Consume(npm::NpmTcpStreamOrigin::kSyn, response + "not HTTP tunnel bytes", 1, &messages,
@@ -84,12 +90,12 @@ void TestBoundaries() {
         assert(messages.size() == 2 && messages[0].headers_complete && messages[1].body_complete);
         assert(messages[0].message_id == messages[1].message_id);
         assert(messages[0].head.framing == npm::NpmHttp1Framing::kNoBody);
-        assert(tunnel.OnEnd(&messages) == Error::kNone);
+        assert(tunnel.OnEnd(npm::NpmTcpStreamEndReason::kFin, &messages) == Error::kNone);
     }
 }
 
 void TestStreamEvents() {
-    npm::NpmHttp1Framer framer(1024);
+    npm::NpmHttp1Framer framer(Config(1024));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     std::string first = "GET / HTTP/1.1\r\nHo";
     npm::NpmTcpStreamEvent event;
@@ -108,12 +114,13 @@ void TestStreamEvents() {
     event.bytes = {};
     assert(framer.Consume(event, npm::NpmTcpStreamOrigin::kSyn, &messages) == Error::kGap);
     event.kind = npm::NpmTcpStreamEventKind::kEnd;
+    event.end_reason = npm::NpmTcpStreamEndReason::kFin;
     assert(framer.Consume(event, npm::NpmTcpStreamOrigin::kSyn, &messages) == Error::kNone);
     assert(framer.Disabled());
 }
 
 void TestTimesAndOwnership() {
-    npm::NpmHttp1Framer framer(1024);
+    npm::NpmHttp1Framer framer(Config(1024));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     std::string first = "GET / HTTP/1.1\r\nHost: ex";
     assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, first, 100, &messages) == Error::kNone);
@@ -128,7 +135,7 @@ void TestTimesAndOwnership() {
 }
 
 void TestHeaderBeforeBody() {
-    npm::NpmHttp1Framer framer(1024);
+    npm::NpmHttp1Framer framer(Config(1024));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, "POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nAB", 10,
                           &messages) == Error::kNone);
@@ -139,11 +146,11 @@ void TestHeaderBeforeBody() {
     assert(messages[1].body_complete && messages[1].message_id == messages[0].message_id);
     assert(messages[2].head.method == "GET" && messages[2].message_id != messages[0].message_id);
     assert(messages[3].body_complete && messages[3].message_id == messages[2].message_id);
-    npm::NpmHttp1Framer close(1024);
+    npm::NpmHttp1Framer close(Config(1024));
     messages.clear();
     assert(close.Consume(npm::NpmTcpStreamOrigin::kSyn, "HTTP/1.0 200\r\n\r\nbody", 30, &messages) == Error::kNone);
     assert(messages.size() == 1 && messages[0].headers_complete && !messages[0].body_complete);
-    assert(close.OnEnd(&messages) == Error::kNone);
+    assert(close.OnEnd(npm::NpmTcpStreamEndReason::kFin, &messages) == Error::kNone);
     assert(messages.size() == 2 && messages[1].body_complete && messages[1].message_id == messages[0].message_id);
 }
 
@@ -154,15 +161,15 @@ void TestIncompleteEndAndControlLimit() {
              "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nAB",
              "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: incomplete",
          }) {
-        npm::NpmHttp1Framer framer(1024);
+        npm::NpmHttp1Framer framer(Config(1024));
         std::vector<npm::NpmHttp1FramedMessage> messages;
         assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, input, 1, &messages) == Error::kNone);
-        assert(framer.OnEnd(&messages) == Error::kIncomplete && framer.Disabled());
+        assert(framer.OnEnd(npm::NpmTcpStreamEndReason::kFin, &messages) == Error::kIncomplete && framer.Disabled());
         for (const auto& message : messages) assert(!message.body_complete);
     }
     const std::string header = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
     const size_t budget = header.size() + std::string("0\r\n").size() + 2;
-    npm::NpmHttp1Framer framer(static_cast<uint32_t>(budget));
+    npm::NpmHttp1Framer framer(Config(static_cast<uint32_t>(budget)));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, header + "0\r\nX: a\r\n\r\n", 1, &messages) ==
            Error::kHeaderLimit);
@@ -172,7 +179,7 @@ void TestIncompleteEndAndControlLimit() {
 }
 
 void ExpectRejected(std::string_view input, Error expected, uint32_t limit = 65536) {
-    npm::NpmHttp1Framer framer(limit);
+    npm::NpmHttp1Framer framer(Config(limit));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, input, 100, &messages) == expected);
     assert(framer.Disabled());
@@ -207,20 +214,171 @@ void TestRejections() {
     ExpectRejected(
         std::string("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") + std::string(1000, '0') + "\r\n\r\n",
         Error::kHeaderLimit, 1024);
-    npm::NpmHttp1Framer midstream(1024);
+    npm::NpmHttp1Framer midstream(Config(1024));
     std::vector<npm::NpmHttp1FramedMessage> messages;
     assert(midstream.Consume(npm::NpmTcpStreamOrigin::kMidstream, "GET / HTTP/1.1\r\n\r\n", 1, &messages) ==
            Error::kMidstream);
     assert(midstream.Disabled() && messages.empty());
-    npm::NpmHttp1Framer gap(1024);
+    npm::NpmHttp1Framer gap(Config(1024));
     assert(gap.OnGap() == Error::kGap);
     assert(gap.Consume(npm::NpmTcpStreamOrigin::kSyn, "GET / HTTP/1.1\r\n\r\n", 1, &messages) != Error::kNone);
     assert(messages.empty());
 }
 
+class StreamingMatcher final : public flowsql::IFlowHttpRequestMatcher {
+ public:
+    void Reset() noexcept override {
+        tail.clear();
+        found = false;
+        query_length = 0;
+        path_length = 0;
+    }
+    void Append(flowsql::FlowHttpField field, std::string_view bytes) noexcept override {
+        if (field != flowsql::FlowHttpField::kUriQuery) return;
+        for (char c : bytes) {
+            tail += c;
+            if (tail.size() > 4) tail.erase(0, 1);
+            if (tail == "tail") found = true;
+        }
+    }
+    void End(flowsql::FlowHttpField field, uint64_t length) noexcept override {
+        if (field == flowsql::FlowHttpField::kUriQuery) query_length = length;
+        if (field == flowsql::FlowHttpField::kPath) path_length = length;
+    }
+    void Invalidate(flowsql::FlowHttpField) noexcept override { assert(false); }
+    flowsql::FlowHttpLabelResult Finish() const noexcept override { return {found ? 42u : 0u, true}; }
+    void Release() noexcept override {}
+    std::string tail;
+    bool found = false;
+    uint64_t query_length = 0;
+    uint64_t path_length = 0;
+};
+
+void TestStreamingMatch() {
+    auto config = Config(65536);
+    config.max_uri_bytes = 8;
+    for (bool save : {false, true}) {
+        config.save_uri_query = save;
+        config.max_uri_query_bytes = 4;
+        StreamingMatcher matcher;
+        npm::NpmHttp1Framer framer(config, &matcher);
+        std::vector<npm::NpmHttp1FramedMessage> messages;
+        const std::string input = "GET http://a.test/long/path?" + std::string(20000, 'x') + "tail HTTP/1.1\r\n\r\n";
+        for (size_t i = 0; i < input.size(); i += 3)
+            assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, std::string_view(input).substr(i, 3), 1, &messages) ==
+                   Error::kNone);
+        assert(messages.size() == 2 && messages[0].head.request_label_id == 42);
+        assert(!messages[0].head.uri && matcher.query_length == 20004 && matcher.path_length == 10);
+        assert(messages[0].head.labeling_complete);
+        if (!save) assert(!messages[0].head.uri_query);
+    }
+}
+
+void TestDrainAndMetrics() {
+    npm::NpmHttp1Framer framer(Config(65536));
+    std::vector<npm::NpmHttp1FramedMessage> messages;
+    std::string input;
+    const std::string request = "GET / HTTP/1.1\r\n\r\n";
+    for (int i = 0; i < 1000; ++i) input += request;
+    size_t completed = 0;
+    auto drain = [&] {
+        assert(messages.size() <= 2);
+        for (const auto& message : messages)
+            if (message.body_complete) {
+                assert(message.metrics.header_bytes == request.size());
+                assert(message.metrics.body_bytes == 0 && message.metrics.message_bytes == request.size());
+                assert(message.metrics.complete && message.metrics.end_at_ns == 3);
+                ++completed;
+            }
+        messages.clear();
+        return 0;
+    };
+    assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, input, 3, &messages, {}, drain) == Error::kNone);
+    assert(completed == 1000 && messages.empty());
+    assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", 5,
+                          &messages) == Error::kNone);
+    assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, "ab", std::nullopt, &messages) == Error::kNone);
+    assert(messages.size() == 2 && messages[1].metrics.complete);
+    assert(!messages[1].metrics.times_known && !messages[1].metrics.end_at_ns);
+    for (auto reason : {npm::NpmTcpStreamEndReason::kReset, npm::NpmTcpStreamEndReason::kSessionEnd}) {
+        npm::NpmHttp1Framer closed(Config(1024));
+        messages.clear();
+        assert(closed.Consume(npm::NpmTcpStreamOrigin::kSyn, "HTTP/1.0 200\r\n\r\nabc", 7, &messages) == Error::kNone);
+        assert(closed.OnEnd(reason, &messages) == Error::kIncomplete);
+        assert(messages.size() == 1 && closed.Metrics().body_bytes == 3 && !closed.Metrics().complete);
+    }
+}
+
+void TestMetadata() {
+    using Field = npm::NpmHttp1Field;
+    using Status = npm::NpmHttp1FieldStatus;
+    for (bool save : {false, true}) {
+        auto config = Config(65536);
+        config.save_uri_query = save;
+        config.max_uri_query_bytes = 7;
+        config.max_field_bytes = 16;
+        const std::string input = "GET /orders%3F?q=" + std::string(48000, 'x') +
+                                  "?tail HTTP/1.1\r\nHost: API.Example:8080\r\nUser-Agent: " + std::string(1024, 'a') +
+                                  "  \r\n\r\n";
+        for (size_t chunk : {size_t{1}, size_t{31}, input.size()}) {
+            npm::NpmHttp1Framer framer(config);
+            std::vector<npm::NpmHttp1FramedMessage> messages;
+            for (size_t pos = 0; pos < input.size(); pos += chunk) {
+                assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, std::string_view(input).substr(pos, chunk), 1,
+                                      &messages) == Error::kNone);
+                assert(framer.RetainedBytes() < 200);
+            }
+            assert(messages.size() == 2);
+            const auto& head = messages[0].head;
+            assert(head.uri == "/orders%3F");
+            assert(head.fields[static_cast<size_t>(Field::kUriQuery)].length == 48007);
+            assert(head.fields[static_cast<size_t>(Field::kUriQuery)].status ==
+                   (save ? Status::kTruncated : Status::kNotSaved));
+            if (save)
+                assert(head.uri_query == "q=xxxxx");
+            else
+                assert(!head.uri_query);
+            assert(head.user_agent == std::string(16, 'a'));
+            assert(head.fields[static_cast<size_t>(Field::kUserAgent)].length == 1024);
+            assert(head.fields[static_cast<size_t>(Field::kUserAgent)].status == Status::kTruncated);
+            assert(head.request_host == "api.example" && head.request_port == 8080);
+        }
+    }
+    auto config = Config(65536);
+    config.save_uri_query = true;
+    config.extra_headers = true;
+    for (const std::string target :
+         {"/plain", "/empty?", "http://API.Example:80/a?x=1", "HTTP://API.Example:80/a?x=1", "*"}) {
+        npm::NpmHttp1Framer framer(config);
+        std::vector<npm::NpmHttp1FramedMessage> messages;
+        const std::string input =
+            "GET " + target + " HTTP/1.1\r\nHost: fallback\r\nReferer: /ref\r\nContent-Type: text/plain\r\n\r\n";
+        for (char c : input)
+            assert(framer.Consume(npm::NpmTcpStreamOrigin::kSyn, {&c, 1}, 1, &messages) == Error::kNone);
+        assert(messages.size() == 2);
+        const auto& head = messages[0].head;
+        assert(head.uri == target.substr(0, target.find('?')));
+        assert(head.referer == "/ref" && head.content_type == "text/plain");
+        if (target == "/empty?") assert(head.uri_query == "");
+        if (target == "/plain") assert(!head.uri_query);
+        if (target.front() == 'h' || target.front() == 'H')
+            assert(head.request_host == "api.example" && head.request_port == 80);
+    }
+    config.max_uri_bytes = 4;
+    npm::NpmHttp1Framer limited(config);
+    std::vector<npm::NpmHttp1FramedMessage> messages;
+    assert(limited.Consume(npm::NpmTcpStreamOrigin::kSyn, "GET /longpath?ok HTTP/1.1\r\n\r\n", 1, &messages) ==
+           Error::kNone);
+    assert(!messages[0].head.uri && messages[0].head.uri_query == "ok");
+    assert(messages[0].head.fields[static_cast<size_t>(Field::kUri)].status == Status::kTooLong);
+}
+
 }  // namespace
 
 int main() {
+    TestDrainAndMetrics();
+    TestStreamingMatch();
+    TestMetadata();
     TestBoundaries();
     TestStreamEvents();
     TestTimesAndOwnership();

@@ -492,6 +492,10 @@ target_sources(test_npm_result_sqlite PRIVATE
     ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_protocol_contract.cpp
     ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/dns/npm_dns_contract.cpp
     ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_contract.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_framer.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_transactions.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_result_encoder.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/core/npm_task_budget.cpp
 )
 add_thirddepen(test_npm_result_sqlite arrow rapidjson sqlite)
 target_link_libraries(test_npm_result_sqlite flowsql_common flowsql_npm_basic flowsql_database)
@@ -708,3 +712,32 @@ if(TARGET flowsql_flow_labeling)
         FLOWSQL_FLOW_LABELING_PLUGIN_PATH="$<TARGET_FILE:flowsql_flow_labeling>")
     add_dependencies(benchmark_npm_throughput_managed flowsql_flow_labeling)
 endif()
+
+if(TARGET flowsql_flow_labeling)
+    add_executable(test_npm_http1_labeling
+        test_npm_http1_labeling.cpp
+        ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_framer.cpp
+        ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_transactions.cpp
+    )
+    target_include_directories(test_npm_http1_labeling PRIVATE ${CMAKE_SOURCE_DIR})
+    target_compile_options(test_npm_http1_labeling PRIVATE -UNDEBUG -Wall -Wextra -Werror
+        -Wno-pessimizing-move -Wno-unused-parameter -Wno-type-limits)
+    target_link_libraries(test_npm_http1_labeling PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(test_npm_http1_labeling flowsql_flow_labeling)
+    set_target_properties(test_npm_http1_labeling PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+    add_test(NAME test_npm_http1_labeling COMMAND $<TARGET_FILE:test_npm_http1_labeling> $<TARGET_FILE:flowsql_flow_labeling>)
+endif()
+
+# Optimize every timed production source equally; ordinary unit-test builds remain unchanged.
+add_executable(benchmark_npm_http1 benchmark_npm_http1.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_framer.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_transactions.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_result_encoder.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/http1/npm_http1_contract.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_family_result_contract.cpp
+    ${CMAKE_SOURCE_DIR}/plugins/flow_labeling/flow_http_matcher.cpp)
+target_include_directories(benchmark_npm_http1 PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_options(benchmark_npm_http1 PRIVATE -O3 -DNDEBUG -Wall -Wextra -Werror
+    -Wno-unused-parameter -Wno-pessimizing-move -Wno-mismatched-new-delete)
+add_thirddepen(benchmark_npm_http1 arrow rapidjson)
+set_target_properties(benchmark_npm_http1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)

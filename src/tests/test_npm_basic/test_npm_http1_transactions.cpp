@@ -49,19 +49,21 @@ struct Fixture {
         event.kind = npm::NpmTcpStreamEventKind::kData;
         event.bytes = {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
         event.captured_at_ns = capture_ns;
-        assert(tracker.OnStreamEvent(session_id, direction, origin, event, capture_ns.value_or(0), &rows) == 0);
+        assert(tracker.OnStreamEvent(session_id, 1001, direction, origin, event, capture_ns.value_or(0), &rows) == 0);
     }
     void End(uint64_t session_id, Direction direction, npm::NpmTcpStreamEndReason reason, int64_t time_ns) {
         npm::NpmTcpStreamEvent event;
         event.kind = npm::NpmTcpStreamEventKind::kEnd;
         event.end_reason = reason;
-        assert(tracker.OnStreamEvent(session_id, direction, npm::NpmTcpStreamOrigin::kSyn, event, time_ns, &rows) == 0);
+        assert(tracker.OnStreamEvent(session_id, 1001, direction, npm::NpmTcpStreamOrigin::kSyn, event, time_ns,
+                                     &rows) == 0);
     }
     void Gap(uint64_t session_id, Direction direction, bool capture_truncation, int64_t time_ns) {
         npm::NpmTcpStreamEvent event;
         event.kind = npm::NpmTcpStreamEventKind::kGap;
         event.includes_capture_truncation = capture_truncation;
-        assert(tracker.OnStreamEvent(session_id, direction, npm::NpmTcpStreamOrigin::kSyn, event, time_ns, &rows) == 0);
+        assert(tracker.OnStreamEvent(session_id, 1001, direction, npm::NpmTcpStreamOrigin::kSyn, event, time_ns,
+                                     &rows) == 0);
     }
     npm::NpmHttp1TransactionTracker tracker;
     std::vector<npm::NpmHttp1TransactionResult> rows;
@@ -78,7 +80,7 @@ void TestPipelineAndHeadContext() {
     assert(fixture.rows.size() == 2);
     assert(fixture.rows[0].outcome == Outcome::kMatched && fixture.rows[0].request->method == "HEAD");
     assert(fixture.rows[0].response->status_code == 200 && fixture.rows[0].latency_ns == 10);
-    assert(fixture.rows[1].outcome == Outcome::kMatched && fixture.rows[1].request->target == "/b");
+    assert(fixture.rows[1].outcome == Outcome::kMatched && fixture.rows[1].request->uri == "/b");
     assert(fixture.rows[1].response->status_code == 201 && fixture.rows[1].latency_ns == 10);
     assert(fixture.rows[0].entity_instance_id != fixture.rows[1].entity_instance_id);
     assert(fixture.rows[0].entity_instance_id != 0 && fixture.rows[1].entity_instance_id != 0);
@@ -126,7 +128,7 @@ void TestNoMatchBeforeSafeBody() {
     Fixture malformed;
     malformed.Data(1, Direction::kAToB, "GET / HTTP/1.1\r\n\r\n", 10);
     malformed.Data(1, Direction::kBToA, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nX\r\n", 20);
-    assert(malformed.rows.size() == 1 && malformed.rows[0].outcome == Outcome::kRequestOnly);
+    assert(malformed.rows.size() == 1 && malformed.rows[0].outcome == Outcome::kIncomplete);
     assert(malformed.rows[0].incomplete_reason == Reason::kMalformedResponse);
 }
 
@@ -246,7 +248,9 @@ void TestNoMatchAfterUnsafeRequestFraming() {
     fixture.Data(1, Direction::kBToA, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 20);
     assert(fixture.rows.empty());
     fixture.Data(1, Direction::kAToB, "XGET /not-safe HTTP/1.1\r\n\r\n", 11);
-    assert(fixture.rows.size() == 1 && fixture.rows[0].outcome == Outcome::kRequestOnly);
+    assert(fixture.rows.size() == 1 && fixture.rows[0].outcome == Outcome::kIncomplete);
+    assert(fixture.rows[0].response->status_code == 200 && fixture.rows[0].response->metrics.complete);
+    assert(!fixture.rows[0].request->metrics.complete && fixture.rows[0].request->metrics.body_bytes == 1);
     assert(fixture.rows[0].incomplete_reason == Reason::kFramingUnsupported);
     fixture.Data(1, Direction::kBToA, "HTTP/1.1 201\r\nContent-Length: 0\r\n\r\n", 30);
     assert(fixture.rows.size() == 1);
@@ -259,10 +263,10 @@ void TestAcrossBatchesAndOrphanClose() {
     fixture.Data(1, Direction::kBToA, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nA", 30);
     assert(fixture.rows.empty());
     fixture.Data(1, Direction::kBToA, "BC", 31);
-    assert(fixture.rows.size() == 1 && fixture.rows[0].request->target == "/one");
+    assert(fixture.rows.size() == 1 && fixture.rows[0].request->uri == "/one");
     assert(fixture.rows[0].latency_ns == 20);
     fixture.Data(1, Direction::kBToA, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n", 40);
-    assert(fixture.rows.size() == 2 && fixture.rows[1].request->target == "/two");
+    assert(fixture.rows.size() == 2 && fixture.rows[1].request->uri == "/two");
     assert(fixture.rows[1].latency_ns == 20);
     fixture.End(1, Direction::kBToA, npm::NpmTcpStreamEndReason::kFin, 50);
     assert(fixture.tracker.OnSessionEnd(1, npm::NpmSessionEndReason::kClosed, 51, &fixture.rows) == 0);
@@ -270,8 +274,9 @@ void TestAcrossBatchesAndOrphanClose() {
 
     Fixture orphan;
     orphan.Data(2, Direction::kBToA, "HTTP/1.0 503 Service Unavailable\r\n\r\nbody", 100);
-    assert(orphan.rows.size() == 1 && orphan.rows[0].outcome == Outcome::kResponseOnly);
+    assert(orphan.rows.empty());
     orphan.End(2, Direction::kBToA, npm::NpmTcpStreamEndReason::kFin, 110);
+    assert(orphan.rows.size() == 1 && orphan.rows[0].outcome == Outcome::kResponseOnly);
     assert(orphan.rows.size() == 1);
     assert(orphan.rows[0].incomplete_reason == Reason::kNoPendingRequest);
     assert(orphan.rows[0].observed_at_ns == 100 && orphan.rows[0].response->status_code == 503);
@@ -291,25 +296,26 @@ void TestBudgetAndPendingLimit() {
     event.kind = npm::NpmTcpStreamEventKind::kData;
     event.bytes = {reinterpret_cast<const uint8_t*>(request.data()), request.size()};
     event.captured_at_ns = 10;
-    assert(tracker.OnStreamEvent(1, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
+    assert(tracker.OnStreamEvent(1, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
     assert(budget->used > 0);
-    assert(tracker.OnStreamEvent(1, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 11, &rows) == ENOSPC);
+    assert(tracker.OnStreamEvent(1, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 11, &rows) == ENOSPC);
     tracker.Abort();
     assert(budget->used == 0 && rows.empty());
 
     budget->limit = 1;
     npm::NpmHttp1TransactionTracker rejected(config, budget);
-    assert(rejected.OnStreamEvent(2, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == ENOSPC);
+    assert(rejected.OnStreamEvent(2, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) ==
+           ENOSPC);
     assert(budget->used == 0);
     budget->limit = 2 * 1024 * 1024;
     npm::NpmHttp1TransactionTracker completed(config, budget);
-    assert(completed.OnStreamEvent(3, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
+    assert(completed.OnStreamEvent(3, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
     npm::NpmTcpStreamEvent response;
     const std::string response_bytes = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     response.kind = npm::NpmTcpStreamEventKind::kData;
     response.bytes = {reinterpret_cast<const uint8_t*>(response_bytes.data()), response_bytes.size()};
     response.captured_at_ns = 20;
-    assert(completed.OnStreamEvent(3, Direction::kBToA, npm::NpmTcpStreamOrigin::kSyn, response, 20, &rows) == 0);
+    assert(completed.OnStreamEvent(3, 1001, Direction::kBToA, npm::NpmTcpStreamOrigin::kSyn, response, 20, &rows) == 0);
     assert(rows.size() == 1 && budget->used > 0);
     completed.ReleaseResults(&rows);
     assert(rows.empty() && budget->used > 0);
@@ -317,19 +323,119 @@ void TestBudgetAndPendingLimit() {
     assert(budget->used == 0);
 
     npm::NpmHttp1TransactionTracker header_limit(config, budget);
-    assert(header_limit.OnStreamEvent(4, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
+    assert(header_limit.OnStreamEvent(4, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 10, &rows) == 0);
     const std::string oversized = "HTTP/1.1 200 OK\r\nX: " + std::string(1024, 'a') + "\r\n\r\n";
     response.bytes = {reinterpret_cast<const uint8_t*>(oversized.data()), oversized.size()};
-    assert(header_limit.OnStreamEvent(4, Direction::kBToA, npm::NpmTcpStreamOrigin::kSyn, response, 20, &rows) == 0);
+    assert(header_limit.OnStreamEvent(4, 1001, Direction::kBToA, npm::NpmTcpStreamOrigin::kSyn, response, 20, &rows) ==
+           0);
     assert(rows.size() == 1 && rows[0].incomplete_reason == Reason::kHeaderLimitExceeded);
     header_limit.ReleaseResults(&rows);
     assert(header_limit.OnSessionEnd(4, npm::NpmSessionEndReason::kEof, 30, &rows) == 0);
     assert(budget->used == 0);
 }
 
+class FailingMatcher final : public flowsql::IFlowLabelMatcher {
+ public:
+    class Cursor final : public flowsql::IFlowHttpRequestMatcher {
+     public:
+        explicit Cursor(int* released) : released_(released) {}
+        void Reset() noexcept override {}
+        void Append(flowsql::FlowHttpField, std::string_view) noexcept override {}
+        void End(flowsql::FlowHttpField, uint64_t) noexcept override {}
+        void Invalidate(flowsql::FlowHttpField) noexcept override {}
+        flowsql::FlowHttpLabelResult Finish() const noexcept override { return {}; }
+        void Release() noexcept override {
+            ++*released_;
+            delete this;
+        }
+
+     private:
+        int* released_;
+    };
+    int ClassifyBatch(const flowsql::FlowLabelFacts*, uint32_t, uint32_t*) const override { return ENOTSUP; }
+    bool FindLabel(uint32_t, flowsql::FlowPrimaryLabelView*) const override { return false; }
+    flowsql::FlowHttpRequestPlan HttpRequestPlan() const noexcept override { return {1, sizeof(Cursor), 1}; }
+    int CreateHttpRequestMatcher(uint32_t, flowsql::IFlowHttpRequestMatcher** output) const override {
+        if (++created == 2) return ENOMEM;
+        *output = new Cursor(&released);
+        return 0;
+    }
+    void Release() noexcept override {}
+    mutable int created = 0, released = 0;
+};
+void TestCursorFailureCleanup() {
+    FailingMatcher matcher;
+    auto budget = std::make_shared<Budget>();
+    auto config = Fixture::Config();
+    config.request_labeling = true;
+    npm::NpmHttp1TransactionTracker tracker(config, budget);
+    assert(tracker.BindLabeling(&matcher) == 0);
+    npm::NpmTcpStreamEvent event;
+    const std::string input = "GET / HTTP/1.1\r\n\r\n";
+    event.kind = npm::NpmTcpStreamEventKind::kData;
+    event.bytes = {reinterpret_cast<const uint8_t*>(input.data()), input.size()};
+    event.captured_at_ns = 1;
+    std::vector<npm::NpmHttp1TransactionResult> rows;
+    assert(tracker.OnStreamEvent(1, 1001, Direction::kAToB, npm::NpmTcpStreamOrigin::kSyn, event, 1, &rows) == ENOMEM);
+    assert(budget->used == 0 && matcher.created == 2 && matcher.released == 1 && tracker.ActiveSessions() == 0);
+    tracker.Abort();
+    assert(budget->used == 0 && matcher.released == 1);
+}
+
+void TestMessageMetrics() {
+    const std::string request = "POST /a?q=1 HTTP/1.1\r\nContent-Length: 4\r\n\r\n";
+    const std::string response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const std::string info = "HTTP/1.1 100 Continue\r\n\r\n";
+    const std::string chunks = "3\r\nABC\r\n2\r\nDE\r\n0\r\nX: y\r\n\r\n";
+    Fixture fixture;
+    fixture.Data(1, Direction::kAToB, request + "ab", 10);
+    fixture.Data(1, Direction::kBToA, info, 15);
+    fixture.Data(1, Direction::kAToB, "cd", 20);
+    fixture.Data(1, Direction::kBToA, response, 30);
+    fixture.Data(1, Direction::kBToA, chunks, 40);
+    assert(fixture.rows.size() == 1);
+    const auto& row = fixture.rows.front();
+    assert(row.informational_count == 1 && row.informational_bytes == info.size());
+    assert(row.request->metrics.header_bytes == request.size());
+    assert(row.request->metrics.body_bytes == 4 && row.request->metrics.message_bytes == request.size() + 4);
+    assert(row.request->metrics.start_at_ns == 10 && row.request->metrics.end_at_ns == 20);
+    assert(row.response->metrics.header_bytes == response.size());
+    assert(row.response->metrics.body_bytes == 5 &&
+           row.response->metrics.message_bytes == response.size() + chunks.size());
+    assert(row.response->metrics.start_at_ns == 30 && row.response->metrics.end_at_ns == 40);
+    assert(row.request->metrics.complete && row.response->metrics.complete && row.latency_ns == 20);
+    assert(row.observed_at_ns == 40);
+    for (auto reason : {npm::NpmTcpStreamEndReason::kFin, npm::NpmTcpStreamEndReason::kReset,
+                        npm::NpmTcpStreamEndReason::kSessionEnd}) {
+        Fixture closed;
+        closed.Data(1, Direction::kAToB, "GET / HTTP/1.0\r\n\r\n", 10);
+        closed.Data(1, Direction::kBToA, "HTTP/1.0 200 OK\r\n\r\nab", 20);
+        assert(closed.rows.empty());
+        closed.Data(1, Direction::kBToA, "cd", 30);
+        closed.End(1, Direction::kBToA, reason, 40);
+        assert(closed.rows.size() == 1 && closed.rows[0].response->metrics.body_bytes == 4);
+        assert(closed.rows[0].response->metrics.complete == (reason == npm::NpmTcpStreamEndReason::kFin));
+        assert(closed.rows[0].outcome ==
+               (reason == npm::NpmTcpStreamEndReason::kFin ? Outcome::kMatched : Outcome::kIncomplete));
+        if (reason == npm::NpmTcpStreamEndReason::kFin)
+            assert(closed.rows[0].response->metrics.end_at_ns == 30);
+        else
+            assert(!closed.rows[0].response->metrics.end_at_ns);
+    }
+    Fixture partial;
+    partial.Data(1, Direction::kAToB, "GET / HTTP/1.1\r\n\r\n", 1);
+    partial.Data(1, Direction::kBToA, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", 2);
+    partial.Gap(1, Direction::kBToA, false, 3);
+    assert(partial.rows.size() == 1 && partial.rows[0].outcome == Outcome::kIncomplete);
+    assert(partial.rows[0].response->metrics.body_bytes == 3 && !partial.rows[0].response->metrics.complete);
+    assert(partial.rows[0].incomplete_reason == Reason::kResponsePathGap);
+}
+
 }  // namespace
 
 int main() {
+    TestCursorFailureCleanup();
+    TestMessageMetrics();
     TestPipelineAndHeadContext();
     TestInformationalAndOrphan();
     TestTunnelsStopParsing();

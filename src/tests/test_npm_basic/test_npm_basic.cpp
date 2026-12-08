@@ -227,6 +227,9 @@ struct LabelingMatcherStats {
 
 class RecordingLabelMatcher final : public flowsql::IFlowLabelMatcher {
  public:
+    flowsql::FlowHttpRequestPlan HttpRequestPlan() const noexcept override { return {}; }
+    int CreateHttpRequestMatcher(uint32_t, flowsql::IFlowHttpRequestMatcher**) const override { return ENOTSUP; }
+
     explicit RecordingLabelMatcher(LabelingMatcherStats* stats) : stats_(stats) {}
 
     int ClassifyBatch(const flowsql::FlowLabelFacts* facts, uint32_t count,
@@ -11303,7 +11306,12 @@ void TestProtocolOpenRejectionsAndControlCompatibility() {
 
 class ProtocolLabelMatcher final : public flowsql::IFlowLabelMatcher {
  public:
-    explicit ProtocolLabelMatcher(LabelingMatcherStats* stats) : stats_(stats) {}
+    flowsql::FlowHttpRequestPlan HttpRequestPlan() const noexcept override { return {}; }
+    int CreateHttpRequestMatcher(uint32_t, flowsql::IFlowHttpRequestMatcher**) const override { return ENOTSUP; }
+
+    explicit ProtocolLabelMatcher(LabelingMatcherStats* stats,
+                                  flowsql::FlowLabelScope scope = flowsql::FlowLabelScope::kFlow)
+        : stats_(stats), scope_(scope) {}
     int ClassifyBatch(const flowsql::FlowLabelFacts* facts, uint32_t count, uint32_t* labels) const override {
         ++stats_->classify_calls;
         for (uint32_t i = 0; i < count; ++i) {
@@ -11312,7 +11320,12 @@ class ProtocolLabelMatcher final : public flowsql::IFlowLabelMatcher {
         }
         return 0;
     }
-    bool FindLabel(uint32_t id, flowsql::FlowPrimaryLabelView*) const override { return id == 1001; }
+    bool FindLabel(uint32_t id, flowsql::FlowPrimaryLabelView* output) const override {
+        if (id != 1001) return false;
+        output->label_id = id;
+        output->scope = scope_;
+        return true;
+    }
     void Release() noexcept override {
         ++stats_->release_calls;
         delete this;
@@ -11320,6 +11333,7 @@ class ProtocolLabelMatcher final : public flowsql::IFlowLabelMatcher {
 
  private:
     LabelingMatcherStats* stats_;
+    flowsql::FlowLabelScope scope_;
 };
 
 class StreamContractModule final : public npm::INpmProtocolModule, public npm::INpmTcpStreamConsumer {
@@ -11728,6 +11742,22 @@ void TestHttp1T0OpenContract() {
         schema->Equals(*npm::NpmHttp1TransactionEntityDescriptor(flowsql::packet::AddressFamily::kIPv4).schema, true));
     runtime->Cancel();
     runtime.reset();
+
+    config = parse(
+        R"({"features":"http1,labeling","observing":"http1_transaction_ipv4","parameters":"{\"schema_version\":1,\"http1\":{\"primary_label_ids\":[1001],\"request_labeling\":true}}"})");
+    schema = sentinel;
+    status = npm::NpmBasicTaskRuntime::Create(config, &querier, flowsql::packet::PacketSchema(), &schema, &runtime, {},
+                                              new ProtocolLabelMatcher(&matcher_stats));
+    assert(status.error == Error::kModulePlanError &&
+           status.module_status.error == ContractError::kUnavailableCapability);
+    assert(status.module_status.field == "http1/request_labeling" && schema == sentinel && !runtime);
+    config = parse(valid);
+    status = npm::NpmBasicTaskRuntime::Create(
+        config, &querier, flowsql::packet::PacketSchema(), &schema, &runtime, {},
+        new ProtocolLabelMatcher(&matcher_stats, flowsql::FlowLabelScope::kHttpRequest));
+    assert(status.error == Error::kModulePlanError &&
+           status.module_status.error == ContractError::kInvalidLabelSelection);
+    assert(schema == sentinel && !runtime);
 }
 
 class IcmpContractModule final : public npm::INpmProtocolModule {

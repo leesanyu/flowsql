@@ -1,11 +1,11 @@
-# Flow Labeling V1 strict configuration example.
+# Flow Labeling strict configuration example.
 #
 # Publish this UTF-8 YAML through Config Channel, then bind the immutable
 # config.<name>@<revision> reference from npm.basic. Unknown fields, duplicate
 # mapping keys, aliases, custom tags, and duplicate label ids/names/priorities
 # are rejected before a matcher is published.
 #
-# Rules are always bidirectional. Each logical rule is expanded into forward
+# Flow-scope rules are bidirectional. Each flow rule is expanded into forward
 # and endpoint-swapped physical rules, then identical physical rules are
 # deduplicated. The single DPDK ACL category returns the matching label with
 # the highest priority; label id 0 is reserved for no match.
@@ -51,6 +51,19 @@ spec:
       name: gateway-management
       display_name: Gateway Management
       description: Management traffic involving the gateway MAC.
+
+  # Optional per-request labels belong in labels above, for example:
+  #   - {id: 2001, priority: 4000, name: orders-request, scope: http_request}
+  # Existing labels default to scope: flow. Priorities remain unique across both scopes.
+  # Request rules belong in rules below and MUST NOT have direction, for example:
+  #   - id: orders-request
+  #     label_id: 2001
+  #     matches:
+  #       - {field: flow.primary_label_id, op: eq, value: 1001}
+  #       - {field: http.request.path, op: prefix, value: /orders}
+  #       - {field: http.request.host, op: domain_suffix, value: example.com}
+  # Enable http1.request_labeling and select flow labels for HTTP admission.
+  # Query/UA matching scans full fields even when their saved prefixes are bounded.
 
   # Match fields are AND. Use additional logical rules for OR. Every fact with
   # explicit validity (MAC, IP, VLAN, protocol, or port) automatically receives
