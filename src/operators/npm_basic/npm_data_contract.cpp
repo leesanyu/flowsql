@@ -118,6 +118,21 @@ std::string Build() {
            kNpmTlsMaxHandshakeTimeoutNs, kNpmTlsDefaultHandshakeTimeoutNs, a);
     Number(modules["tls"]["properties"], "max_hello_bytes", kNpmTlsMinHelloBytes, kNpmTlsMaxHelloBytes,
            kNpmTlsDefaultMaxHelloBytes, a);
+    const NpmTlsConfig tls_defaults;
+    auto& tls = modules["tls"]["properties"];
+    for (const auto& option : {std::pair{"fingerprints", tls_defaults.fingerprints},
+                               std::pair{"save_fingerprint_text", tls_defaults.save_fingerprint_text},
+                               std::pair{"extract_server_certificate", tls_defaults.extract_server_certificate}}) {
+        Value schema(rapidjson::kObjectType);
+        Set(schema, "type", "boolean", a);
+        Set(schema, "default", Value(option.second), a);
+        Set(tls, option.first, std::move(schema), a);
+    }
+    Number(tls, "max_fingerprint_text_bytes", 64, 65536, tls_defaults.max_fingerprint_text_bytes, a);
+    Number(tls, "max_certificate_message_bytes", 4096, 1048576, tls_defaults.max_certificate_message_bytes, a);
+    Number(tls, "max_leaf_certificate_bytes", 1024, 262144, tls_defaults.max_leaf_certificate_bytes, a);
+    Number(tls, "max_certificate_count", 1, 256, tls_defaults.max_certificate_count, a);
+    Number(tls, "max_certificate_field_bytes", 128, 65536, tls_defaults.max_certificate_field_bytes, a);
     Number(modules["icmp"]["properties"], "echo_timeout_ns", kNpmIcmpMinEchoTimeoutNs, kNpmIcmpMaxEchoTimeoutNs,
            kNpmIcmpDefaultEchoTimeoutNs, a);
     Number(modules["icmp"]["properties"], "max_pending_echo", 1, kNpmIcmpDefaultMaxPendingEcho,

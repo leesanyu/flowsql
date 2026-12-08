@@ -25,7 +25,13 @@ int NpmTlsProtocolModule::RememberSession(const NpmSessionView& session) {
     if (!budget_ || !session.key || !session.session_id) return EINVAL;
     if (sessions_.find(session.session_id) != sessions_.end()) return 0;
     const uint64_t identity_charge = sizeof(SessionState) + 6 * sizeof(void*) + session.key->OwnedKeyBytes();
-    const uint64_t bytes = identity_charge + kTrackerBaseCharge + 8ULL * config_.max_hello_bytes;
+    const uint64_t certificate_charge =
+        config_.extract_server_certificate
+            ? 64 * 1024 + 32ULL * config_.max_leaf_certificate_bytes + 8ULL * config_.max_certificate_field_bytes
+            : 0;
+    const uint64_t text_charge = config_.save_fingerprint_text ? 8ULL * config_.max_fingerprint_text_bytes : 0;
+    const uint64_t bytes =
+        identity_charge + kTrackerBaseCharge + 8ULL * config_.max_hello_bytes + certificate_charge + text_charge;
     if (budget_->Reserve(NpmBudgetCategory::kModuleState, bytes) != NpmBudgetError::kNone) return ENOSPC;
     try {
         SessionState state;

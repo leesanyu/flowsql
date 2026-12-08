@@ -73,6 +73,35 @@ void TestConfigAndPlan() {
     reject(R"({"primary_label_ids":[1],"max_hello_bytes":"4096"})", Error::kInvalidType, "/tls/max_hello_bytes");
     reject(R"({"primary_label_ids":[1],"max_hello_bytes":4096,"max_hello_bytes":8192})", Error::kDuplicateField,
            "/tls/max_hello_bytes");
+    for (const char* name : {"fingerprints", "save_fingerprint_text", "extract_server_certificate"}) {
+        for (const char* value : {"null", "1", "\"true\""})
+            reject(std::string("{\"primary_label_ids\":[1],\"") + name + "\":" + value + "}", Error::kInvalidType,
+                   std::string("/tls/") + name);
+    }
+    reject(R"({"primary_label_ids":[1],"fingerprints":false,"save_fingerprint_text":true})", Error::kInvalidRange,
+           "/tls/save_fingerprint_text");
+    reject(R"({"primary_label_ids":[1],"max_certificate_message_bytes":4096})", Error::kInvalidRange,
+           "/tls/max_leaf_certificate_bytes");
+    for (const auto& item :
+         std::vector<std::tuple<std::string, uint32_t, uint32_t>>{{"max_fingerprint_text_bytes", 64, 65536},
+                                                                  {"max_certificate_message_bytes", 4096, 1048576},
+                                                                  {"max_leaf_certificate_bytes", 1024, 262144},
+                                                                  {"max_certificate_count", 1, 256},
+                                                                  {"max_certificate_field_bytes", 128, 65536}}) {
+        const auto& [name, low, high] = item;
+        for (const auto value : {low - 1, high + 1})
+            reject("{\"primary_label_ids\":[1],\"" + name + "\":" + std::to_string(value) + "}", Error::kInvalidRange,
+                   "/tls/" + name);
+        reject("{\"primary_label_ids\":[1],\"" + name + "\":null}", Error::kInvalidType, "/tls/" + name);
+    }
+    npm::NpmTlsConfig metadata;
+    assert(npm::ParseNpmTlsConfig(R"({"primary_label_ids":[1],"fingerprints":false,"extract_server_certificate":false,
+        "max_certificate_message_bytes":4096,"max_leaf_certificate_bytes":1024,"max_certificate_count":256,
+        "max_fingerprint_text_bytes":64,"max_certificate_field_bytes":128})",
+                                  &metadata)
+               .error == Error::kNone);
+    assert(!metadata.fingerprints && !metadata.extract_server_certificate && metadata.max_certificate_count == 256);
+    assert(config.fingerprints && config.extract_server_certificate && !config.save_fingerprint_text);
     assert(npm::ParseNpmTlsConfig("{}", nullptr).error == Error::kInvalidType);
 
     std::string labels_json = R"({"primary_label_ids":[)";
@@ -169,8 +198,36 @@ void TestSchemaAndRows() {
         {"cipher_suite", arrow::Type::UINT16, true},
         {"selected_alpn", arrow::Type::STRING, true},
         {"alert_level", arrow::Type::UINT8, true},
-        {"alert_description", arrow::Type::UINT8, true}};
-    assert(entity.schema->num_fields() == 25 && fields.size() == 25);
+        {"alert_description", arrow::Type::UINT8, true},
+        {"primary_label_id", arrow::Type::UINT32, false},
+        {"client_hello_version", arrow::Type::UINT16, true},
+        {"server_hello_version", arrow::Type::UINT16, true},
+        {"ja3", arrow::Type::STRING, true},
+        {"ja3_status", arrow::Type::STRING, false},
+        {"ja3_text", arrow::Type::STRING, true},
+        {"ja3_text_status", arrow::Type::STRING, false},
+        {"ja3_text_length", arrow::Type::UINT32, true},
+        {"ja3s", arrow::Type::STRING, true},
+        {"ja3s_status", arrow::Type::STRING, false},
+        {"ja3s_text", arrow::Type::STRING, true},
+        {"ja3s_text_status", arrow::Type::STRING, false},
+        {"ja3s_text_length", arrow::Type::UINT32, true},
+        {"server_certificate_status", arrow::Type::STRING, false},
+        {"server_certificate_reason", arrow::Type::STRING, true},
+        {"server_certificate_message_bytes", arrow::Type::UINT32, true},
+        {"server_certificate_count", arrow::Type::UINT16, true},
+        {"server_certificate_at_ns", arrow::Type::INT64, true},
+        {"server_leaf_der_bytes", arrow::Type::UINT32, true},
+        {"server_leaf_sha256", arrow::Type::STRING, true},
+        {"server_leaf_subject", arrow::Type::STRING, true},
+        {"server_leaf_subject_status", arrow::Type::STRING, false},
+        {"server_leaf_issuer", arrow::Type::STRING, true},
+        {"server_leaf_issuer_status", arrow::Type::STRING, false},
+        {"server_leaf_not_before_unix_s", arrow::Type::INT64, true},
+        {"server_leaf_not_after_unix_s", arrow::Type::INT64, true},
+        {"server_leaf_validity_status", arrow::Type::STRING, false},
+    };
+    assert(entity.schema->num_fields() == 52 && fields.size() == 52);
     std::vector<std::shared_ptr<arrow::Array>> columns;
     for (size_t index = 0; index < fields.size(); ++index) {
         const auto& [name, type, nullable] = fields[index];

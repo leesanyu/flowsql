@@ -30,11 +30,68 @@ struct NpmTlsConfig {
     std::vector<uint32_t> primary_label_ids;
     int64_t handshake_timeout_ns = kNpmTlsDefaultHandshakeTimeoutNs;
     uint32_t max_hello_bytes = kNpmTlsDefaultMaxHelloBytes;
+    bool fingerprints = true;
+    bool save_fingerprint_text = false;
+    uint32_t max_fingerprint_text_bytes = 4096;
+    bool extract_server_certificate = true;
+    uint32_t max_certificate_message_bytes = 262144;
+    uint32_t max_leaf_certificate_bytes = 65536;
+    uint16_t max_certificate_count = 16;
+    uint32_t max_certificate_field_bytes = 4096;
+};
+
+enum class NpmTlsMetadataStatus : uint8_t {
+    kDisabled,
+    kNotObserved,
+    kIncomplete,
+    kMalformed,
+    kLimitExceeded,
+    kComplete,
+    kNotSaved,
+    kUnavailable,
+    kTooLong,
+    kEncrypted,
+    kUnsupportedType,
+    kInvalid,
+};
+
+inline const char* NpmTlsMetadataStatusName(NpmTlsMetadataStatus status) noexcept {
+    constexpr const char* names[] = {"disabled",       "not_observed", "incomplete",       "malformed",
+                                     "limit_exceeded", "complete",     "not_saved",        "unavailable",
+                                     "too_long",       "encrypted",    "unsupported_type", "invalid"};
+    return names[static_cast<uint8_t>(status)];
+}
+
+struct NpmTlsFingerprint {
+    NpmTlsMetadataStatus status = NpmTlsMetadataStatus::kNotObserved;
+    std::optional<std::string> digest;
+    std::optional<std::string> text;
+    NpmTlsMetadataStatus text_status = NpmTlsMetadataStatus::kNotSaved;
+    std::optional<uint32_t> text_length;
+};
+
+struct NpmTlsCertificateFacts {
+    NpmTlsMetadataStatus status = NpmTlsMetadataStatus::kNotObserved;
+    std::optional<std::string> reason;
+    std::optional<uint32_t> message_bytes;
+    std::optional<uint16_t> count;
+    std::optional<int64_t> complete_at_ns;
+    std::optional<uint32_t> leaf_der_bytes;
+    std::optional<std::string> leaf_sha256;
+    std::optional<std::string> subject;
+    NpmTlsMetadataStatus subject_status = NpmTlsMetadataStatus::kUnavailable;
+    std::optional<std::string> issuer;
+    NpmTlsMetadataStatus issuer_status = NpmTlsMetadataStatus::kUnavailable;
+    std::optional<int64_t> not_before_unix_s;
+    std::optional<int64_t> not_after_unix_s;
+    NpmTlsMetadataStatus validity_status = NpmTlsMetadataStatus::kUnavailable;
 };
 
 /** Complete, owned initial Hello facts; opaque ALPN IDs remain byte strings until output encoding. */
 struct NpmTlsHelloFacts {
     uint16_t legacy_version = 0;
+    NpmTlsFingerprint fingerprint;
+    uint8_t server_certificate_type = 0;
     std::vector<uint16_t> offered_versions;
     std::optional<uint16_t> selected_version;
     std::optional<uint16_t> cipher_suite;

@@ -31,7 +31,7 @@ class Budget final : public npm::INpmTaskBudget {
     }
     npm::NpmBudgetUsage Usage() const override { return {0, used, 0, 0}; }
     uint64_t used = 0;
-    uint64_t limit = 1024 * 1024;
+    uint64_t limit = 8 * 1024 * 1024;
 };
 
 class Emitter final : public npm::INpmResultEmitter {
@@ -218,7 +218,7 @@ void TestModule() {
     rejected.Abort();
     assert(budget->used == 0);
 
-    budget->limit = 1024 * 1024;
+    budget->limit = 8 * 1024 * 1024;
     npm::NpmTlsProtocolModule failing(config, budget);
     emitter.error = EIO;
     assert(Send(&failing, session, npm::NpmPacketDirection::kAToB, Record(false), 500, &emitter) == 0);

@@ -25,13 +25,12 @@
 
 ## 待办 Feature
 
-2026-12-08 按愿景差距复核补充下列能力。HTTP/1 性能与请求特征已完成并归档，下一步优先推进 TLS 可见握手指纹与证书分析；
+2026-12-08 按愿景差距复核补充下列能力。HTTP/1 性能与请求特征、TLS 可见握手指纹与证书分析均已完成并归档；
 其余待办按实际场景逐项冻结规格，仍处于规划登记状态，未冻结新公共接口或 SQL 语法。
 SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架，不恢复早期接口或建立兼容语法分支。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | NPM TLS 指纹与可见证书分析 (`npm-tls-security-metadata`) | P1 | 让调查 TLS 连接及安全配置的用户，在已有 Hello 观测基础上取得可复核的 JA3/JA3S、可见证书主题/颁发者/有效期和版本/套件事实，用于连接特征对比、证书到期与弱配置核查；同步结果查询与数据说明，明确各 TLS 版本的可见性和不完整原因，不将 TLS 1.3 加密证书视为可直接读取，不把被动观测等同证书信任验证或完整握手成功。 | 待创建 |
 | [ ] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关分析以及 PCA、ANOVA、卡方和回归等探索方法，减少重复编写 Python 算子；交付可发现、可配置、可编排的算子及明确的输入要求、结果口径与统计适用条件，复用已有运行和契约体系，具体算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | 待创建 |
 | [ ] | SQL 跨通道聚合与时间窗口 (`sql-aggregation-windows`) | P2 | 让处理 DataFrame、数据库结果和结构化流的分析用户，以一致的分组、聚合和时间窗口表达获得可比较的指标，减少依赖源库方言及专用算子配置；交付声明支持范围内的计算能力和清晰的时间、NULL、窗口完成及结果口径，保留可用的源端执行能力，不将 SQL 简写或任意原始包来源视为已有聚合支持。 | 待创建 |
 | [ ] | 分析结果与后续算子衔接 (`analysis-result-composition`) | P2 | 让从 NPM 事实继续进行基线或统计分析的用户，在支持的链路中减少手工落库、另起任务和字段整理；交付可显式选择结果实体并衔接后续算子的 SQL 编排能力，使 Schema、累计/增量口径、时间进度和结束条件可核对，优先核实 NPM 与 Baseliner 的衔接，不承诺任意算子直接串联。 | 待创建 |
@@ -148,6 +147,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | [x] | NPM DNS 事务分析 (`npm-dns-analysis`) | P1 | 为排查 DNS 响应异常的用户提供可见 UDP/TCP DNS 消息的请求/响应关联、观测时延、响应状态及明确的不完整原因；在同一 `npm.basic` 任务内保留 UDP datagram 边界、复用共享 TCP 字节流，以独立事务身份和超时维护有界状态，输出可独立观察并由统一结果存储消费的类型化结果；依赖 `npm-protocol-analysis` 与 `npm-shared-tcp-stream`，TCP 路径经共享流使用标签准入，持久化与查询由 `npm-result-query` 提供；不重复基础分析，不包含 DoT/DoH 解密与解析。 | [归档](archive/feat-npm-dns-analysis.md) |
 | [x] | NPM HTTP/1 事务分析 (`npm-http1-analysis`) | P1 | 为排查明文 HTTP/1 服务响应异常的用户提供请求/响应关联、响应状态、观测时延及明确的不完整原因；在同一 `npm.basic` 任务内基于共享 TCP 字节流交付明确支持边界的消息定界、长连接事务身份与超时维护，输出可独立观察并由统一结果存储消费的类型化结果；依赖 `npm-protocol-analysis` 与 `npm-shared-tcp-stream`，经共享流使用标签准入，持久化与查询由 `npm-result-query` 提供；不解密 HTTPS、不包含 HTTP/2 或 HTTP/3，不存储无限正文或重复基础分析。 | [规格](archive/feat-npm-http1-analysis.md) |
 | [x] | NPM TLS 握手分析 (`npm-tls-handshake-analysis`) | P1 | 为排查 TCP 上 TLS 连接建立异常的用户提供与 TLS 版本可见范围一致的握手元数据、有观测依据的失败事实及明确的不完整原因，避免将未观察到后续消息直接判为握手失败；在同一 `npm.basic` 任务内基于共享 TCP 字节流维护有界握手状态，输出可独立观察并由统一结果存储消费的类型化结果；依赖 `npm-protocol-analysis` 与 `npm-shared-tcp-stream`，经共享流使用标签准入，持久化与查询由 `npm-result-query` 提供；不解密握手或应用数据，不包含 QUIC 或重复基础分析。 | [归档](archive/feat-npm-tls-handshake-analysis.md) |
+| [x] | NPM TLS 指纹与可见证书分析 (`npm-tls-security-metadata`) | P1 | 让调查 TLS 连接及安全配置的用户，在已有 Hello 观测基础上取得可复核的 JA3/JA3S、可见证书主题/颁发者/有效期和版本/套件事实，用于连接特征对比、证书到期与弱配置核查；同步结果查询与数据说明，明确各 TLS 版本的可见性和不完整原因，不将 TLS 1.3 加密证书视为可直接读取，不把被动观测等同证书信任验证或完整握手成功。 | [归档](archive/feat-npm-tls-security-metadata.md) |
 | [x] | NPM ICMP 控制消息分析 (`npm-icmp-analysis`) | P1 | 为排查网络连通性异常的用户提供 ICMP/ICMPv6 回显关联、观测时延、错误消息及明确的不完整原因；在同一 `npm.basic` 任务内以独立控制消息身份和有界关联状态处理，允许被引用的 TCP/UDP 会话关联缺失，输出可独立观察并由统一结果存储消费的类型化结果；依赖 `npm-protocol-analysis` 的独立 packet/control-event 路径，持久化与查询由 `npm-result-query` 提供；不依赖共享 TCP 流或会话标签准入，不把 ICMP 强行归入端口会话。 | [归档](archive/feat-npm-icmp-analysis.md) |
 | [x] | NPM 基础分析生产实时接线 (`npm-basic-realtime-integration`) | P0 | 让生产实时 SQL 用户在无包、繁忙和背压时仍能取得 `npm.basic` 的周期结果与正确终结状态；依赖基础分析、时间驱动和采集契约，交付同一任务独占 reader 的采集事实与版本化时间通知接线，验证 EOF、取消和任务隔离；不实现采集后端、结果持久化或分析算法。 | [归档](archive/feat-npm-basic-realtime-integration.md) |
 | [x] | NPM TCP/UDP 会话周期统计 (`npm-basic-periodic-stats`) | P1 | 让分析 PCAP 与实时网卡流量的用户不必等长会话结束才查看统计；交付两类来源共用的可配置周期记录，包含每周期双向包数/字节增量与会话累计总量，以稳定会话身份串联时序，按采集时间划分周期并在正常结束时收尾，结果可经统一存储查询；不按周期重建会话或改变协议事务语义。 | [归档](archive/feat-npm-basic-periodic-stats.md) |

@@ -741,3 +741,39 @@ target_compile_options(benchmark_npm_http1 PRIVATE -O3 -DNDEBUG -Wall -Wextra -W
     -Wno-unused-parameter -Wno-pessimizing-move -Wno-mismatched-new-delete)
 add_thirddepen(benchmark_npm_http1 arrow rapidjson)
 set_target_properties(benchmark_npm_http1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+
+# TLS Hello fingerprinting uses the existing crypto dependency in every owning target.
+foreach(tls_crypto_target IN ITEMS test_npm_tls_hello test_npm_tls_framer test_npm_tls_handshake
+                                   test_npm_tls_result_encoder test_npm_tls_module)
+    target_link_libraries(${tls_crypto_target} OpenSSL::Crypto)
+endforeach()
+
+add_executable(test_npm_tls_certificate test_npm_tls_certificate.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_certificate.cpp)
+target_include_directories(test_npm_tls_certificate PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_options(test_npm_tls_certificate PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-pessimizing-move)
+target_link_libraries(test_npm_tls_certificate OpenSSL::Crypto)
+set_target_properties(test_npm_tls_certificate PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_npm_tls_certificate COMMAND $<TARGET_FILE:test_npm_tls_certificate>)
+
+foreach(tls_certificate_target IN ITEMS test_npm_tls_framer test_npm_tls_handshake test_npm_tls_result_encoder
+                                       test_npm_tls_module test_npm_basic)
+    target_sources(${tls_certificate_target} PRIVATE ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_certificate.cpp)
+endforeach()
+
+add_executable(benchmark_npm_tls benchmark_npm_tls.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_module.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_result_encoder.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_handshake.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_framer.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_hello.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_certificate.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/modules/tls/npm_tls_contract.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_protocol_contract.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_analysis_contract.cpp
+    ${CMAKE_SOURCE_DIR}/operators/npm_basic/npm_family_result_contract.cpp)
+target_include_directories(benchmark_npm_tls PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_options(benchmark_npm_tls PRIVATE -O3 -DNDEBUG -Wall -Wextra -Werror -Wno-pessimizing-move -Wno-unused-parameter)
+add_thirddepen(benchmark_npm_tls arrow rapidjson)
+target_link_libraries(benchmark_npm_tls OpenSSL::Crypto)
+set_target_properties(benchmark_npm_tls PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)

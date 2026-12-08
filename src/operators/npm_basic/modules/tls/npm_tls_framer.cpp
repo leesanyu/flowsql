@@ -29,14 +29,27 @@ NpmTlsFramedKind RecordKind(uint8_t type) {
 
 }  // namespace
 
-NpmTlsFramer::NpmTlsFramer(uint32_t max_hello_bytes) : max_hello_bytes_(max_hello_bytes) {}
+NpmTlsFramer::NpmTlsFramer(NpmTlsConfig config) : config_(std::move(config)) {
+    fingerprint_status_.fill(config_.fingerprints ? NpmTlsMetadataStatus::kNotObserved
+                                                  : NpmTlsMetadataStatus::kDisabled);
+    if (!config_.extract_server_certificate) certificate_facts_.status = NpmTlsMetadataStatus::kDisabled;
+}
 
 size_t NpmTlsFramer::RetainedBytes() const noexcept {
-    return directions_[0].framing.hello_bytes.size() + directions_[1].framing.hello_bytes.size();
+    return directions_[0].framing.hello_bytes.size() + directions_[1].framing.hello_bytes.size() +
+           (certificate_ ? certificate_->RetainedBytes() : 0);
 }
 
 NpmTlsFramerError NpmTlsFramer::Fail(NpmTlsFramerError error) noexcept {
     closed_ = true;
+    for (auto& status : fingerprint_status_) {
+        if (status == NpmTlsMetadataStatus::kIncomplete) {
+            if (error == Error::kMalformedHello)
+                status = NpmTlsMetadataStatus::kMalformed;
+            else if (error == Error::kHelloLimit)
+                status = NpmTlsMetadataStatus::kLimitExceeded;
+        }
+    }
     for (auto& direction : directions_) {
         direction.framing.hello_bytes.clear();
         direction.disabled = true;
@@ -60,14 +73,32 @@ NpmTlsFramerError NpmTlsFramer::FinishMessage(Direction* direction, NpmPacketDir
     event.complete_at_ns = direction->message_times_known ? direction->message_max_at_ns : std::nullopt;
     if (direction->message_type == 1 || direction->message_type == 2) {
         NpmTlsHelloFacts facts;
-        const auto error =
-            ParseNpmTlsHello(direction->message_type, direction->framing.hello_bytes, event.complete_at_ns, &facts);
+        const auto error = ParseNpmTlsHello(direction->message_type, direction->framing.hello_bytes,
+                                            event.complete_at_ns, config_, &facts);
         if (error == NpmTlsHelloError::kLimit) return Fail(Error::kHelloLimit);
-        if (error == NpmTlsHelloError::kAllocationFailed) return Fail(Error::kAllocationFailed);
+        if (error == NpmTlsHelloError::kAllocationFailed || error == NpmTlsHelloError::kCryptoUnavailable)
+            return Fail(Error::kAllocationFailed);
         if (error != NpmTlsHelloError::kNone) return Fail(Error::kMalformedHello);
         event.kind = direction->message_type == 1 ? NpmTlsFramedKind::kClientHello : NpmTlsFramedKind::kServerHello;
+        auto& status = fingerprint_status_[static_cast<uint8_t>(packet_direction)];
+        if (status != NpmTlsMetadataStatus::kComplete) status = facts.fingerprint.status;
+        if (packet_direction != client_direction_ && !facts.hello_retry_request && facts.legacy_version == 0x0303) {
+            tls12_certificate_window_ = !facts.selected_version || facts.selected_version == 0x0303;
+            if (config_.extract_server_certificate) {
+                if (facts.selected_version == 0x0304)
+                    certificate_facts_.status = NpmTlsMetadataStatus::kEncrypted;
+                else if (facts.server_certificate_type != 0) {
+                    certificate_facts_.status = NpmTlsMetadataStatus::kUnsupportedType;
+                    certificate_facts_.reason = "unsupported_certificate_type";
+                }
+            }
+        }
         event.hello = std::move(facts);
     } else {
+        if (direction->message_type == 11 && packet_direction != client_direction_ && certificate_) {
+            const auto error = certificate_->Finish(event.complete_at_ns);
+            if (error != NpmTlsCertificateError::kNone) return Fail(Error::kAllocationFailed);
+        }
         event.kind = NpmTlsFramedKind::kOtherHandshake;
     }
     output->push_back(std::move(event));
@@ -84,6 +115,9 @@ NpmTlsFramerError NpmTlsFramer::FinishMessage(Direction* direction, NpmPacketDir
 NpmTlsFramerError NpmTlsFramer::FinishRecord(Direction* direction, NpmPacketDirection packet_direction,
                                              std::vector<NpmTlsFramedEvent>* output) {
     if (direction->record_type != 22) {
+        if (direction->record_type == 20 ||
+            (direction->record_type == 21 && direction->record_length == 2 && direction->control_bytes[0] == 2))
+            tls12_certificate_window_ = false;
         NpmTlsFramedEvent event;
         event.direction = packet_direction;
         event.kind = RecordKind(direction->record_type);
@@ -176,8 +210,22 @@ NpmTlsFramerError NpmTlsFramer::ConsumeData(Direction* direction, NpmPacketDirec
                         first_client_byte_at_ns_ = direction->message_first_at_ns;
                     }
                     direction->first_message_seen = true;
+                    if ((direction->message_type == 1 || direction->message_type == 2) && config_.fingerprints) {
+                        auto& status = fingerprint_status_[static_cast<uint8_t>(packet_direction)];
+                        if (status != NpmTlsMetadataStatus::kComplete) status = NpmTlsMetadataStatus::kIncomplete;
+                    }
+                    if (direction->message_type == 11 && packet_direction != client_direction_ &&
+                        tls12_certificate_window_ && config_.extract_server_certificate) {
+                        if (server_certificate_started_) return Fail(Error::kUnsupportedFraming);
+                        server_certificate_started_ = true;
+                        if (certificate_facts_.status != NpmTlsMetadataStatus::kUnsupportedType) {
+                            certificate_.emplace(config_);
+                            certificate_->Begin(framing.handshake_remaining);
+                        }
+                    }
                     if ((direction->message_type == 1 || direction->message_type == 2) &&
-                        framing.handshake_remaining > max_hello_bytes_ - std::min<uint32_t>(max_hello_bytes_, 4)) {
+                        framing.handshake_remaining >
+                            config_.max_hello_bytes - std::min<uint32_t>(config_.max_hello_bytes, 4)) {
                         return Fail(Error::kHelloLimit);
                     }
                     if (framing.handshake_remaining == 0) {
@@ -189,6 +237,10 @@ NpmTlsFramerError NpmTlsFramer::ConsumeData(Direction* direction, NpmPacketDirec
                 const size_t take = std::min<size_t>(framing.handshake_remaining, available);
                 if (direction->message_type == 1 || direction->message_type == 2) {
                     framing.hello_bytes.append(reinterpret_cast<const char*>(bytes + offset), take);
+                }
+                if (direction->message_type == 11 && packet_direction != client_direction_ && certificate_) {
+                    const auto error = certificate_->Append({reinterpret_cast<const char*>(bytes + offset), take});
+                    if (error != NpmTlsCertificateError::kNone) return Fail(Error::kAllocationFailed);
                 }
                 MarkTime(event.captured_at_ns, &direction->message_times_known, &direction->message_max_at_ns);
                 offset += take;

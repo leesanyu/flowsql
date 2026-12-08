@@ -82,8 +82,23 @@ class Emitter final : public npm::INpmResultEmitter {
                    0);
         }
         assert(!rows.GetColumnByName("ip_family"));
+        assert(rows.num_columns() == 52);
+        assert(std::static_pointer_cast<arrow::UInt32Array>(rows.GetColumnByName("primary_label_id"))->Value(0) ==
+               1001);
+        assert(std::static_pointer_cast<arrow::StringArray>(rows.GetColumnByName("ja3"))->GetString(0) ==
+               std::string(32, 'a'));
+        assert(std::static_pointer_cast<arrow::StringArray>(rows.GetColumnByName("ja3_text_status"))->GetString(0) ==
+               "too_long");
+        assert(rows.GetColumnByName("ja3_text")->IsNull(0));
+        assert(std::static_pointer_cast<arrow::StringArray>(rows.GetColumnByName("server_certificate_status"))
+                   ->GetString(0) == "complete");
+        assert(std::static_pointer_cast<arrow::Int64Array>(rows.GetColumnByName("server_leaf_not_after_unix_s"))
+                   ->Value(0) == 253402214400LL);
+        owned = rows.Slice(0);
+
         return error;
     }
+    std::shared_ptr<arrow::RecordBatch> owned;
     int calls = 0;
     int error = 0;
     uint16_t expected_version = 0x0304;
@@ -126,6 +141,14 @@ void TestEncoder() {
     row.incomplete_reason = npm::NpmTlsIncompleteReason::kEncryptedAfterServerHello;
     row.observed_at_ns = 20;
     row.server_hello_latency_ns = 10;
+    row.primary_label_id = 1001;
+    row.ja3.digest = std::string(32, 'a');
+    row.ja3.status = npm::NpmTlsMetadataStatus::kComplete;
+    row.ja3.text_status = npm::NpmTlsMetadataStatus::kTooLong;
+    row.ja3.text_length = 5000;
+    row.server_certificate.status = npm::NpmTlsMetadataStatus::kComplete;
+    row.server_certificate.subject = "CN=example.com";
+    row.server_certificate.not_after_unix_s = 253402214400LL;
     assert(npm::EmitNpmTlsHandshake(session, budget, emitter) == 0);
     assert(budget->used == 0 && emitter.calls == 1);
     emitter.error = EIO;
@@ -147,6 +170,9 @@ void TestEncoder() {
     emitter.expected_selected_alpn = "\"h\\u0000\\u00ff\\\"\"";
     assert(npm::EmitNpmTlsHandshake(session, budget, emitter) == 0);
     assert(budget->used == 0 && emitter.calls == 3);
+    row.server_certificate.subject = "overwritten";
+    assert(std::static_pointer_cast<arrow::StringArray>(emitter.owned->GetColumnByName("server_leaf_subject"))
+               ->GetString(0) == "CN=example.com");
     row.handshake.entity_instance_id = 0;
     assert(npm::EmitNpmTlsHandshake(session, budget, emitter) == EINVAL);
 }

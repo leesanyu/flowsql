@@ -3,6 +3,8 @@
 
 #include <operators/npm_basic/modules/tls/npm_tls_handshake.h>
 
+#include "npm_tls_test_fixture.h"
+
 #include <cassert>
 #include <cstdint>
 #include <limits>
@@ -82,6 +84,7 @@ struct Harness {
     std::optional<npm::NpmTlsHandshakeResult> result;
 
     explicit Harness(int64_t timeout = 100) : tracker(7, Config(timeout)) { session.session_id = 7; }
+    explicit Harness(npm::NpmTlsConfig config) : tracker(7, std::move(config)) { session.session_id = 7; }
     static npm::NpmTlsConfig Config(int64_t timeout) {
         npm::NpmTlsConfig config;
         config.primary_label_ids = {1001};
@@ -368,9 +371,96 @@ void TestPartialAndOrdering() {
     assert(tls12_alert.result->server_hello_latency_ns == 10);
 }
 
+void TestCertificateLifecycle() {
+    namespace f = flowsql::npm::test;
+    using S = npm::NpmTlsMetadataStatus;
+    using D = npm::NpmPacketDirection;
+    const auto chain = f::Message(11, f::Certificate(f::Leaf(), 16));
+    for (bool fingerprints : {false, true})
+        for (bool certificates : {false, true}) {
+            auto config = Harness::Config(100);
+            config.fingerprints = fingerprints;
+            config.extract_server_certificate = certificates;
+            config.save_fingerprint_text = fingerprints;
+            Harness h(config);
+            h.session.primary_label_id = 1001;
+            h.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+            // A single contiguous input contains Hello, Certificate, and CCS records.
+            h.Send(D::kBToA, f::Record(22, f::Server() + chain) + f::Record(20, std::string(1, 1)), 20, 20);
+            assert(h.result && h.result->primary_label_id == 1001);
+            assert(h.result->ja3.status == (fingerprints ? S::kComplete : S::kDisabled));
+            assert(h.result->ja3s.status == (fingerprints ? S::kComplete : S::kDisabled));
+            assert(h.result->server_certificate.status == (certificates ? S::kComplete : S::kDisabled));
+            if (certificates) assert(h.result->server_certificate.leaf_sha256 == f::kLeafSha256);
+        }
+    for (size_t fragment : {size_t{1}, size_t{17}, size_t{256}}) {
+        Harness h;
+        h.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+        auto data = f::Record(22, f::Server() + chain);
+        for (size_t i = 0; i < data.size(); i += fragment) h.Send(D::kBToA, data.substr(i, fragment), 20, 20);
+        h.Send(D::kBToA, f::Record(20, std::string(1, 1)), 30, 30);
+        assert(h.result->server_certificate.status == S::kComplete &&
+               h.result->server_certificate.complete_at_ns == 20);
+    }
+    Harness encrypted;
+    encrypted.Send(D::kAToB, f::Record(22, f::Client(true)), 10, 10);
+    encrypted.Send(D::kBToA, f::Record(22, f::Server(true)), 20, 20);
+    assert(encrypted.result->server_certificate.status == S::kEncrypted);
+    Harness unsupported;
+    unsupported.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    unsupported.Send(D::kBToA, f::Record(22, f::Server(false, 2) + chain) + f::Record(20, std::string(1, 1)), 20, 20);
+    assert(unsupported.result->server_certificate.status == S::kUnsupportedType &&
+           !unsupported.result->server_certificate.leaf_sha256);
+    for (int end : {0, 1, 2}) {
+        Harness h;
+        h.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+        h.Send(D::kBToA, f::Record(22, f::Server()) + f::Record(22, chain).substr(0, 22), 20, 20);
+        if (end == 0)
+            h.Gap(D::kBToA, true, 30);
+        else if (end == 1)
+            h.Watermark(110);
+        else
+            h.SessionEnd(npm::NpmSessionEndReason::kEof, 30);
+        assert(h.result && h.result->server_certificate.status == S::kIncomplete &&
+               !h.result->server_certificate.leaf_sha256);
+        assert(h.result->ja3.status == S::kComplete && h.result->ja3s.status == S::kComplete);
+    }
+    Harness bad;
+    bad.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    bad.Send(
+        D::kBToA,
+        f::Record(22, f::Server() + f::Message(11, f::Certificate("bad"))) + f::Record(21, std::string("\x02\x28", 2)),
+        20, 20);
+    assert(bad.result->outcome == npm::NpmTlsOutcome::kFatalAlertObserved &&
+           bad.result->server_certificate.status == S::kMalformed);
+    Harness missing;
+    missing.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    missing.Send(D::kBToA, f::Record(22, f::Server()) + f::Record(20, std::string(1, 1)), 20, 20);
+    assert(missing.result->server_certificate.status == S::kNotObserved);
+    Harness duplicate;
+    duplicate.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    duplicate.Send(D::kBToA, f::Record(22, f::Server() + chain + chain), 20, 20);
+    assert(duplicate.result && duplicate.result->incomplete_reason == npm::NpmTlsIncompleteReason::kUnsupportedFraming);
+    assert(duplicate.result->server_certificate.status == S::kComplete);
+    Harness after_alert;
+    after_alert.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    after_alert.Send(D::kBToA,
+                     f::Record(22, f::Server()) + f::Record(21, std::string("\x02\x28", 2)) + f::Record(22, chain), 20,
+                     20);
+    assert(after_alert.result->outcome == npm::NpmTlsOutcome::kFatalAlertObserved &&
+           after_alert.result->server_certificate.status == S::kNotObserved);
+    Harness client_certificate;
+    client_certificate.Send(D::kAToB, f::Record(22, f::Client()), 10, 10);
+    client_certificate.Send(D::kBToA, f::Record(22, f::Server()), 20, 20);
+    client_certificate.Send(D::kAToB, f::Record(22, chain), 25, 25);
+    client_certificate.Send(D::kBToA, f::Record(20, std::string(1, 1)), 30, 30);
+    assert(client_certificate.result->server_certificate.status == S::kNotObserved);
+}
+
 }  // namespace
 
 int main() {
+    TestCertificateLifecycle();
     TestTls13AndTls12();
     TestRetryAndBadOrder();
     TestFatalAndVisibility();

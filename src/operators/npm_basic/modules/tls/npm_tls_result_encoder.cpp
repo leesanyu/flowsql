@@ -70,7 +70,11 @@ int EmitNpmTlsHandshake(const NpmTlsFamilyResult<Address>& family_result, const 
     const auto& handshake = result.handshake;
     const auto& client = handshake.first_client_hello;
     const auto& server = handshake.final_server_hello;
-    BuildCharge charge(budget, 16 * 1024 + (client ? 2 * client->offered_alpn.size() * 255 : 0) +
+    const auto& cert = result.server_certificate;
+    const uint64_t metadata_bytes = (result.ja3.text ? result.ja3.text->size() : 0) +
+                                    (result.ja3s.text ? result.ja3s.text->size() : 0) +
+                                    (cert.subject ? cert.subject->size() : 0) + (cert.issuer ? cert.issuer->size() : 0);
+    BuildCharge charge(budget, 32 * 1024 + 4 * metadata_bytes + (client ? 2 * client->offered_alpn.size() * 255 : 0) +
                                    (server && server->selected_alpn ? 6 * server->selected_alpn->size() : 0));
     if (!charge.Reserve()) return ENOSPC;
     try {
@@ -111,6 +115,36 @@ int EmitNpmTlsHandshake(const NpmTlsFamilyResult<Address>& family_result, const 
         arrow::StringBuilder outcome(pool), incomplete_reason(pool), sni(pool), alpn(pool), selected_protocol(pool);
         arrow::UInt16Builder a_port(pool), b_port(pool), version(pool), cipher_suite(pool);
         arrow::UInt8Builder retry_count(pool), direction(pool), alert_level(pool), alert_description(pool);
+        arrow::UInt32Builder primary_label_id(pool);
+        arrow::UInt16Builder client_hello_version(pool);
+        arrow::UInt16Builder server_hello_version(pool);
+        arrow::StringBuilder ja3(pool);
+        arrow::StringBuilder ja3_status(pool);
+        arrow::StringBuilder ja3_text(pool);
+        arrow::StringBuilder ja3_text_status(pool);
+        arrow::UInt32Builder ja3_text_length(pool);
+        arrow::StringBuilder ja3s(pool);
+        arrow::StringBuilder ja3s_status(pool);
+        arrow::StringBuilder ja3s_text(pool);
+        arrow::StringBuilder ja3s_text_status(pool);
+        arrow::UInt32Builder ja3s_text_length(pool);
+        arrow::StringBuilder server_certificate_status(pool);
+        arrow::StringBuilder server_certificate_reason(pool);
+        arrow::UInt32Builder server_certificate_message_bytes(pool);
+        arrow::UInt16Builder server_certificate_count(pool);
+        arrow::Int64Builder server_certificate_at_ns(pool);
+        arrow::UInt32Builder server_leaf_der_bytes(pool);
+        arrow::StringBuilder server_leaf_sha256(pool);
+        arrow::StringBuilder server_leaf_subject(pool);
+        arrow::StringBuilder server_leaf_subject_status(pool);
+        arrow::StringBuilder server_leaf_issuer(pool);
+        arrow::StringBuilder server_leaf_issuer_status(pool);
+        arrow::Int64Builder server_leaf_not_before_unix_s(pool);
+        arrow::Int64Builder server_leaf_not_after_unix_s(pool);
+        arrow::StringBuilder server_leaf_validity_status(pool);
+        const auto status = [](NpmTlsMetadataStatus value) {
+            return std::string_view(NpmTlsMetadataStatusName(value));
+        };
         if (!Append(entity_id, handshake.entity_instance_id) || !Append(revision, uint64_t{1}) ||
             !Append(observed_at, result.observed_at_ns) || !Append(is_final, true) ||
             !Append(session_id, result.handshake.session_id) || !Append(domain_id, session.observation_domain_id) ||
@@ -122,9 +156,30 @@ int EmitNpmTlsHandshake(const NpmTlsFamilyResult<Address>& family_result, const 
             !Append(sni, client ? client->sni : std::nullopt) || !Append(alpn, alpn_json) ||
             !Append(offered13, offered_tls13) || !Append(version, selected_version) || !Append(cipher_suite, cipher) ||
             !Append(selected_protocol, selected_alpn) || !Append(alert_level, result.alert_level) ||
-            !Append(alert_description, result.alert_description))
+            !Append(alert_description, result.alert_description) ||
+            !Append(primary_label_id, result.primary_label_id) ||
+            !Append(client_hello_version, client ? std::optional<uint16_t>(client->legacy_version) : std::nullopt) ||
+            !Append(server_hello_version, server ? std::optional<uint16_t>(server->legacy_version) : std::nullopt) ||
+            !Append(ja3, result.ja3.digest) || !Append(ja3_status, status(result.ja3.status)) ||
+            !Append(ja3_text, result.ja3.text) || !Append(ja3_text_status, status(result.ja3.text_status)) ||
+            !Append(ja3_text_length, result.ja3.text_length) || !Append(ja3s, result.ja3s.digest) ||
+            !Append(ja3s_status, status(result.ja3s.status)) || !Append(ja3s_text, result.ja3s.text) ||
+            !Append(ja3s_text_status, status(result.ja3s.text_status)) ||
+            !Append(ja3s_text_length, result.ja3s.text_length) ||
+            !Append(server_certificate_status, status(cert.status)) ||
+            !Append(server_certificate_reason, cert.reason) ||
+            !Append(server_certificate_message_bytes, cert.message_bytes) ||
+            !Append(server_certificate_count, cert.count) || !Append(server_certificate_at_ns, cert.complete_at_ns) ||
+            !Append(server_leaf_der_bytes, cert.leaf_der_bytes) || !Append(server_leaf_sha256, cert.leaf_sha256) ||
+            !Append(server_leaf_subject, cert.subject) ||
+            !Append(server_leaf_subject_status, status(cert.subject_status)) ||
+            !Append(server_leaf_issuer, cert.issuer) ||
+            !Append(server_leaf_issuer_status, status(cert.issuer_status)) ||
+            !Append(server_leaf_not_before_unix_s, cert.not_before_unix_s) ||
+            !Append(server_leaf_not_after_unix_s, cert.not_after_unix_s) ||
+            !Append(server_leaf_validity_status, status(cert.validity_status)))
             return ENOMEM;
-        const std::array<arrow::ArrayBuilder*, 25> builders = {&entity_id,
+        const std::array<arrow::ArrayBuilder*, 52> builders = {&entity_id,
                                                                &revision,
                                                                &observed_at,
                                                                &is_final,
@@ -148,7 +203,34 @@ int EmitNpmTlsHandshake(const NpmTlsFamilyResult<Address>& family_result, const 
                                                                &cipher_suite,
                                                                &selected_protocol,
                                                                &alert_level,
-                                                               &alert_description};
+                                                               &alert_description,
+                                                               &primary_label_id,
+                                                               &client_hello_version,
+                                                               &server_hello_version,
+                                                               &ja3,
+                                                               &ja3_status,
+                                                               &ja3_text,
+                                                               &ja3_text_status,
+                                                               &ja3_text_length,
+                                                               &ja3s,
+                                                               &ja3s_status,
+                                                               &ja3s_text,
+                                                               &ja3s_text_status,
+                                                               &ja3s_text_length,
+                                                               &server_certificate_status,
+                                                               &server_certificate_reason,
+                                                               &server_certificate_message_bytes,
+                                                               &server_certificate_count,
+                                                               &server_certificate_at_ns,
+                                                               &server_leaf_der_bytes,
+                                                               &server_leaf_sha256,
+                                                               &server_leaf_subject,
+                                                               &server_leaf_subject_status,
+                                                               &server_leaf_issuer,
+                                                               &server_leaf_issuer_status,
+                                                               &server_leaf_not_before_unix_s,
+                                                               &server_leaf_not_after_unix_s,
+                                                               &server_leaf_validity_status};
         std::vector<std::shared_ptr<arrow::Array>> columns;
         columns.reserve(builders.size());
         for (auto* builder : builders) {

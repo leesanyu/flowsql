@@ -4,6 +4,7 @@
 #ifndef FLOWSQL_NPM_TLS_FRAMER_H_
 #define FLOWSQL_NPM_TLS_FRAMER_H_
 
+#include "npm_tls_certificate.h"
 #include "npm_tls_hello.h"
 
 #include <array>
@@ -50,7 +51,7 @@ struct NpmTlsFramedEvent {
 /** One base session. Borrows Data spans only during Consume; retained body is bounded to one Hello per direction. */
 class NpmTlsFramer final {
  public:
-    explicit NpmTlsFramer(uint32_t max_hello_bytes);
+    explicit NpmTlsFramer(NpmTlsConfig config);
 
     NpmTlsFramerError Consume(const NpmTcpStreamContext& context, const NpmTcpStreamEvent& event,
                               std::vector<NpmTlsFramedEvent>* output);
@@ -59,6 +60,12 @@ class NpmTlsFramer final {
     NpmPacketDirection ClientDirection() const noexcept { return client_direction_; }
     std::optional<int64_t> FirstClientByteAtNs() const noexcept { return first_client_byte_at_ns_; }
     size_t RetainedBytes() const noexcept;
+    NpmTlsMetadataStatus FingerprintStatus(NpmPacketDirection direction) const noexcept {
+        return fingerprint_status_[static_cast<uint8_t>(direction)];
+    }
+    NpmTlsCertificateFacts CertificateFacts() const {
+        return certificate_ ? certificate_->Facts() : certificate_facts_;
+    }
 
  private:
     struct Direction {
@@ -87,7 +94,12 @@ class NpmTlsFramer final {
     NpmTlsFramerError ConsumeData(Direction* direction, NpmPacketDirection packet_direction,
                                   const NpmTcpStreamEvent& event, std::vector<NpmTlsFramedEvent>* output);
 
-    uint32_t max_hello_bytes_;
+    NpmTlsConfig config_;
+    std::array<NpmTlsMetadataStatus, 2> fingerprint_status_{};
+    std::optional<NpmTlsCertificateParser> certificate_;
+    NpmTlsCertificateFacts certificate_facts_;
+    bool tls12_certificate_window_ = false;
+    bool server_certificate_started_ = false;
     std::array<Direction, 2> directions_{};
     bool candidate_ = false;
     bool closed_ = false;

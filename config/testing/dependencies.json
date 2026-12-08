@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "tests": {
+    "test_npm_tls_certificate": {
+      "services": [],
+      "role": "npm",
+      "location": "native",
+      "resources": []
+    },
     "test_npm_http1_labeling": {
       "services": [],
       "role": "npm",
@@ -1205,6 +1211,14 @@
       ]
     },
     "test_scheduler_http1": {
+      "services": [],
+      "role": "npm",
+      "location": "native",
+      "resources": [
+        "scheduler_port_18803"
+      ]
+    },
+    "test_scheduler_tls": {
       "services": [],
       "role": "npm",
       "location": "native",

@@ -132,6 +132,29 @@ void CheckConfigAdapter() {
         assert(ValidateOperatorParameters(Json().Parse(flowsql_operator_data_contract(0)),
                                           resolved["effective_parameters"], &error) == 0);
     }
+    Set(request["parameters"], "features", "tls,labeling", request.GetAllocator());
+    Set(request["parameters"], "observing", "tls_handshake_ipv6", request.GetAllocator());
+    for (bool fingerprints : {false, true})
+        for (bool certificate : {false, true}) {
+            Json tuning;
+            tuning.Parse(
+                R"({"schema_version":1,"core":{"labeling":"config.labels@7"},"tls":{"primary_label_ids":[1001]}})");
+            Set(tuning["tls"], "fingerprints", Value(fingerprints), tuning.GetAllocator());
+            Set(tuning["tls"], "extract_server_certificate", Value(certificate), tuning.GetAllocator());
+            Set(request["parameters"], "parameters", Encode(tuning), request.GetAllocator());
+            assert(configured.ResolveInvocation(Encode(request).c_str(), &response, &error) == 0);
+            resolved.Parse(response.c_str());
+            const auto& tls = resolved["normalized_config"]["tls"];
+            assert(tls["fingerprints"].GetBool() == fingerprints &&
+                   tls["extract_server_certificate"].GetBool() == certificate);
+            assert(!tls["save_fingerprint_text"].GetBool() && tls["max_certificate_count"].GetUint() == 16);
+            assert(tls["max_fingerprint_text_bytes"].GetUint() == 4096 &&
+                   tls["max_certificate_field_bytes"].GetUint() == 4096);
+            assert(tls["max_certificate_message_bytes"].GetUint() == 262144 &&
+                   tls["max_leaf_certificate_bytes"].GetUint() == 65536);
+            assert(ValidateOperatorParameters(Json().Parse(flowsql_operator_data_contract(0)),
+                                              resolved["effective_parameters"], &error) == 0);
+        }
     services.available = false;
     assert(configured.ResolveInvocation(Encode(request).c_str(), &response, &error) != 0 && response.empty());
     assert(error.code == "UNAVAILABLE");
@@ -288,6 +311,16 @@ void CheckProtocolDictionary(const Value& dictionary, const npm::NpmEntityDescri
         assert(Get(Field(dictionary, "selected_alpn")["definition"], "value").find("JSON") != std::string::npos);
         assert(Get(Field(dictionary, "server_hello_latency_ns")["definition"], "value").find("不是完整握手") !=
                std::string::npos);
+        assert(entity.schema->num_fields() == 52);
+        assert(Codes(Field(dictionary, "ja3_status")).count("disabled"));
+        assert(Codes(Field(dictionary, "ja3s_text_status")).count("too_long"));
+        assert(Codes(Field(dictionary, "server_certificate_status")).count("encrypted"));
+        assert(Codes(Field(dictionary, "server_certificate_reason")).count("invalid_leaf"));
+        assert(Codes(Field(dictionary, "server_leaf_validity_status")).count("invalid"));
+        assert(Field(dictionary, "server_leaf_der_bytes")["unit"]["value"]["code"] == "byte");
+        assert(Field(dictionary, "server_leaf_not_after_unix_s")["unit"]["value"]["code"] == "s");
+        assert(Field(dictionary, "server_certificate_at_ns")["unit"]["value"]["code"] == "ns");
+        assert(Field(dictionary, "server_leaf_not_after_unix_s")["time_semantics"]["value"]["kind"] == "instant");
     } else {
         assert(!entity.schema->GetFieldByName("session_id"));
         assert(Codes(Field(dictionary, "quote_status")) ==
@@ -394,7 +427,9 @@ int main(int argc, char* argv[]) {
             assert(field["definition"]["state"] == "declared");
             const auto& time = field["time_semantics"];
             if (Get(time, "state") != "declared") continue;
-            assert(Get(time["value"]["unit"]["value"], "code") == "ns");
+            const auto id = Get(field, "field_id");
+            const bool certificate_date = id == "server_leaf_not_before_unix_s" || id == "server_leaf_not_after_unix_s";
+            assert(Get(time["value"]["unit"]["value"], "code") == (certificate_date ? "s" : "ns"));
             if (Get(time["value"], "kind") == "instant") {
                 assert(Get(time["value"]["epoch"], "value") == "1970-01-01T00:00:00Z");
                 assert(Get(time["value"]["timezone"], "value") == "UTC");

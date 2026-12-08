@@ -46,6 +46,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 
+#include <openssl/evp.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -11979,6 +11980,13 @@ void TestTlsT0OpenContract() {
     auto schema = sentinel;
     std::unique_ptr<npm::NpmBasicTaskRuntime> runtime;
     auto config = parse(valid);
+    assert(EVP_set_default_properties(nullptr, "provider=flowsql_missing_provider") == 1);
+    auto unavailable =
+        npm::NpmBasicTaskRuntime::Create(production_rejected, &querier, flowsql::packet::PacketSchema(), &schema,
+                                         &runtime, {}, new ProtocolLabelMatcher(&matcher_stats), production);
+    assert(EVP_set_default_properties(nullptr, "") == 1);
+    assert(unavailable.error == Error::kModulePlanError &&
+           unavailable.module_status.field == "tls/crypto_unavailable" && schema == sentinel && !runtime);
     auto status = open(config, false, &schema, &runtime);
     assert(status.error == Error::kLabelingMatcherMissing && schema == sentinel && !runtime);
     config = parse(
@@ -13881,7 +13889,8 @@ class TlsStreamProbe final : public npm::INpmProtocolModule, public npm::INpmTcp
     int OnTcpStreamReadable(const npm::NpmTcpStreamContext& context, npm::INpmTcpStreamCursor& cursor,
                             npm::INpmResultEmitter&) override {
         assert(context.session);
-        auto [entry, inserted] = framers_.try_emplace(context.session->session_id, 4096);
+        auto [entry, inserted] =
+            framers_.try_emplace(context.session->session_id, npm::NpmTlsConfig{{}, 5000000000, 4096});
         (void)inserted;
         npm::NpmTcpStreamEvent event;
         while (cursor.Peek(&event)) {

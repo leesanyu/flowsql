@@ -75,6 +75,14 @@ Value Module(const std::string& id, const std::string& json, Alloc& a) {
         assert(status.error == NpmTlsConfigError::kNone);
         PARAM(handshake_timeout_ns);
         PARAM(max_hello_bytes);
+        PARAM(fingerprints);
+        PARAM(save_fingerprint_text);
+        PARAM(max_fingerprint_text_bytes);
+        PARAM(extract_server_certificate);
+        PARAM(max_certificate_message_bytes);
+        PARAM(max_leaf_certificate_bytes);
+        PARAM(max_certificate_count);
+        PARAM(max_certificate_field_bytes);
     } else if (id == "icmp") {
         NpmIcmpConfig c;
         const auto status = ParseNpmIcmpConfig(json, &c);

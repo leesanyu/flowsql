@@ -44,6 +44,7 @@ add_library(${PROJECT_NAME} SHARED
     modules/http1/npm_http1_module.cpp
     modules/tls/npm_tls_contract.cpp
     modules/tls/npm_tls_hello.cpp
+    modules/tls/npm_tls_certificate.cpp
     modules/tls/npm_tls_framer.cpp
     modules/tls/npm_tls_handshake.cpp
     modules/tls/npm_tls_result_encoder.cpp

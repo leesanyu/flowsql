@@ -41,7 +41,11 @@ NpmTlsConfigStatus ParseNpmTlsConfig(std::string_view json, NpmTlsConfig* output
                     return Fail(NpmTlsConfigError::kDuplicateField, path);
                 }
             }
-            if (name != "primary_label_ids" && name != "handshake_timeout_ns" && name != "max_hello_bytes") {
+            if (name != "primary_label_ids" && name != "handshake_timeout_ns" && name != "max_hello_bytes" &&
+                name != "fingerprints" && name != "save_fingerprint_text" && name != "max_fingerprint_text_bytes" &&
+                name != "extract_server_certificate" && name != "max_certificate_message_bytes" &&
+                name != "max_leaf_certificate_bytes" && name != "max_certificate_count" &&
+                name != "max_certificate_field_bytes") {
                 return Fail(NpmTlsConfigError::kUnknownField, path);
             }
         }
@@ -80,6 +84,40 @@ NpmTlsConfigStatus ParseNpmTlsConfig(std::string_view json, NpmTlsConfig* output
             }
             next.max_hello_bytes = static_cast<uint32_t>(maximum->GetUint64());
         }
+        for (const auto& item : {std::pair{"fingerprints", &next.fingerprints},
+                                 std::pair{"save_fingerprint_text", &next.save_fingerprint_text},
+                                 std::pair{"extract_server_certificate", &next.extract_server_certificate}}) {
+            if (const auto* value = Find(document, item.first)) {
+                if (!value->IsBool()) return Fail(NpmTlsConfigError::kInvalidType, std::string("/tls/") + item.first);
+                *item.second = value->GetBool();
+            }
+        }
+        struct Limit {
+            const char* name;
+            uint32_t* output;
+            uint32_t minimum;
+            uint32_t maximum;
+        };
+        uint32_t certificate_count = next.max_certificate_count;
+        for (const auto& limit :
+             {Limit{"max_fingerprint_text_bytes", &next.max_fingerprint_text_bytes, 64, 65536},
+              Limit{"max_certificate_message_bytes", &next.max_certificate_message_bytes, 4096, 1048576},
+              Limit{"max_leaf_certificate_bytes", &next.max_leaf_certificate_bytes, 1024, 262144},
+              Limit{"max_certificate_count", &certificate_count, 1, 256},
+              Limit{"max_certificate_field_bytes", &next.max_certificate_field_bytes, 128, 65536}}) {
+            if (const auto* value = Find(document, limit.name)) {
+                const std::string path = std::string("/tls/") + limit.name;
+                if (!value->IsUint64()) return Fail(NpmTlsConfigError::kInvalidType, path);
+                if (value->GetUint64() < limit.minimum || value->GetUint64() > limit.maximum)
+                    return Fail(NpmTlsConfigError::kInvalidRange, path);
+                *limit.output = static_cast<uint32_t>(value->GetUint64());
+            }
+        }
+        next.max_certificate_count = static_cast<uint16_t>(certificate_count);
+        if (next.save_fingerprint_text && !next.fingerprints)
+            return Fail(NpmTlsConfigError::kInvalidRange, "/tls/save_fingerprint_text");
+        if (next.max_leaf_certificate_bytes > next.max_certificate_message_bytes - 6)
+            return Fail(NpmTlsConfigError::kInvalidRange, "/tls/max_leaf_certificate_bytes");
         *output = std::move(next);
         return {};
     } catch (const std::bad_alloc&) {

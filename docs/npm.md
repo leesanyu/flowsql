@@ -318,7 +318,15 @@ INTO dataframe.tls_handshakes
 | --- | --- | --- |
 | `primary_label_ids` | 必填，1～256 个互异、非零且存在于标签配置中的 ID | 选择需要分析的流量 |
 | `handshake_timeout_ns` | 5000000000，范围 1000000～300000000000 ns | 从候选 ClientHello 首字节的采集时间起计算观察期限 |
-| `max_hello_bytes` | 65536，范围 4096～1048576 bytes | 限制单个 Hello 消息大小 |
+| `max_hello_bytes` | 65536，4096～1048576 bytes | 单个 Hello 上限，包含四字节握手头 |
+| `fingerprints` | true | 提取 JA3/JA3S；需要当前 OpenSSL provider 提供 MD5 |
+| `save_fingerprint_text` | false | 保存完整规范文本；要求 `fingerprints=true` |
+| `max_fingerprint_text_bytes` | 4096，64～65536 bytes | 每份规范文本保存上限，超限整个值为 NULL，摘要不受影响 |
+| `extract_server_certificate` | true | 提取可见 TLS 1.2 服务端叶证书；需要 SHA-256 |
+| `max_certificate_message_bytes` | 262144，4096～1048576 bytes | Certificate 消息体上限，含三字节列表长度，不含握手头 |
+| `max_leaf_certificate_bytes` | 65536，1024～262144 bytes | 首项 DER 上限；不得超过消息体上限减 6 |
+| `max_certificate_count` | 16，1～256 | 证书列表项目数上限 |
+| `max_certificate_field_bytes` | 4096，128～65536 bytes | subject/issuer 各自保存上限，超限整个值为 NULL |
 
 只从捕获到 SYN 的方向的字节流起点识别初始 ClientHello；不扫描中途流量、STARTTLS 或代理隧道
 寻找握手。没有建立 TLS 候选的会话不输出事件，每个候选最多一条终态事件；TLS 事件数不是全部 TCP 连接数。
@@ -340,6 +348,93 @@ INTO dataframe.tls_handshakes
 模块不解密后续握手或应用数据，不验证证书、Finished 或身份，不分析 QUIC/DTLS；TLS 1.3 的后续
 加密 record 不用于证明握手成功。超过 Hello 大小上限会得到协议不完整原因，任务预算不足、内存分配
 或数据库写入失败则是任务执行失败，两者应分别排查。
+
+### TLS 指纹与证书查询
+
+JA3 使用首次完整 ClientHello，JA3S 使用最终非 HRR ServerHello；重试不会覆盖首次客户端指纹。
+规范文本保留密码套件、扩展、组和点格式的原顺序，移除列表中的 GREASE，不排序；版本取
+`legacy_version`（TLS 1.3 通常仍为十进制 771），协商版本另查 `selected_version`。
+小写 MD5 摘要固定 32 个十六进制字符，用于特征比较；关闭原文保存、原文超限都不改变完整文本的摘要。
+`ja3_text_length` / `ja3s_text_length` 记录完整规范文本字节数，无法完整解析时为 NULL。
+指纹状态为 disabled/not_observed/incomplete/malformed/limit_exceeded/complete；原文状态为
+not_saved/unavailable/too_long/complete。名称状态为 unavailable/too_long/complete，其中 complete 可表示合法空名称。
+配置严格校验类型、范围、未知项、重复项和保存依赖；当前 provider 缺少已启用的算法时，Open 原子失败。
+
+TLS 1.2 在最终 ServerHello 后、首个 CCS 前提取首个服务端 Certificate，仅缓存并解码叶证书；
+其余项目按长度验证和计数，不保留整链。SHA-256 对原始收到的叶证书 DER 计算，固定 64 个小写十六进制字符。
+名称使用 OpenSSL RFC2253 格式。TLS 1.3 证书为 `encrypted`，非 X.509 类型为 `unsupported_type`，
+关闭提取为 `disabled`，未观察到消息为 `not_observed`；部分、超限和畸形分别为 `incomplete`、
+`limit_exceeded`、`malformed`。细分原因通过 `server_certificate_reason` 查看。
+证书尚未完整解析时不提交叶证书字段；已完整提取的事实在后续 gap、超时或 fatal alert 后保留。
+
+`server_leaf_not_before_unix_s` / `server_leaf_not_after_unix_s` 是 **UTC Unix 秒 Int64**，支持至 9999 年；
+采集时间 `server_certificate_at_ns` 使用纳秒。任一日期无效或倒置时，两日期均为 NULL，
+`server_leaf_validity_status=invalid`。这描述证书内容，不执行签名、证书链、吊销或信任校验。
+`complete` 和 `server_hello_observed` 均不能作为完整握手成功的结论。JA4、原始证书和应用数据不入库。
+
+将前面的分析 SQL 改为 `INTO sqlite.local`，使用返回的实际 `run_id` 查询；IPv6 将实体后缀换为 `_ipv6`。
+以下 `<run_id>` 及数据库通道 `local` 均替换为实际值；调查时刻示例固定为 2051-01-01 UTC：
+
+```sql
+SELECT ja3, ja3s, COUNT(*) AS sessions
+FROM sqlite.local.npm_tls_handshake_ipv4_final
+WHERE __npm_run_id = '<run_id>' AND ja3_status = 'complete' AND ja3s_status = 'complete'
+GROUP BY ja3, ja3s
+INTO dataframe.tls_fingerprints;
+
+SELECT session_id, client_sni, server_leaf_sha256, server_leaf_subject, server_leaf_not_after_unix_s
+FROM sqlite.local.npm_tls_handshake_ipv4_final
+WHERE __npm_run_id = '<run_id>' AND server_certificate_status = 'complete'
+  AND server_leaf_validity_status = 'complete' AND server_leaf_not_after_unix_s < 2556144000
+INTO dataframe.tls_expiring;
+```
+
+### TLS 提取性能与资源
+
+Hello 缓冲沿用消息上限，字段读取使用借用视图；摘要以 1 KiB scratch 分批送入 EVP，关闭原文时不拼接完整规范字符串。
+证书先检查消息、数量及叶长度上限，再申请叶缓冲；跳过其他项目，不申请整条链缓冲。服务端完整叶证书仅解码一次。
+任务在创建候选前按配置预留状态、输出复制与 OpenSSL 临时对象开销；关闭证书提取不预留证书容量。
+当前每候选基础预留约为 `64 KiB + 8 × max_hello_bytes`，开启证书时另加
+`64 KiB + 32 × max_leaf_certificate_bytes + 8 × max_certificate_field_bytes`，
+开启原文时另加 `8 × max_fingerprint_text_bytes`，还包括会话身份和编码期间的临时预算。
+提高上限会降低相同任务预算能同时容纳的候选数；预算不足使任务明确失败。
+
+2026-12-08 本机测量：WSL2/Linux x86-64，Intel i9-13900H，固定 CPU 0，GCC 13.3/C++17/O3，
+OpenSSL 3.0.13、Arrow 22.0.0。每负载/模式预热后执行 10～500 次，独立运行三轮取每握手耗时中位数；
+计时覆盖解析，或共享流消费→握手→Arrow→同步 emitter，包含分配计数开销，不含 PCAP、数据库和网络 I/O。
+两实现使用相同 fixture、优化级别和 CPU；修改前基线输出 25 列，当前固定 52 列。
+
+| 短 Hello、332-byte 叶、单项链 | 解析 µs/握手 | 完整链路 µs/握手 | C++ new/握手 | OpenSSL 分配/握手 | Arrow 分配/握手 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 修改前 25 列 | 0.23 | 14.37 | 203 | 0 | 55 |
+| 当前 52 列，双提取关闭 | 0.31 | 36.13 | 425 | 0 | 125 |
+| 仅指纹 | 1.18 | 38.84 | 431 | 6 | 125 |
+| 仅证书 | 92.38 | 132.83 | 432 | 859 | 125 |
+| 指纹和证书，原文关闭 | 93.21 | 135.68 | 438 | 865 | 125 |
+
+C++/OpenSSL/Arrow 列为完整链路分配次数，C++ 统计普通 new/new[]，不代表全部 libc 分配或 RSS。
+52 列即使保存 NULL 也有固定输出成本；短样本 Arrow 累计申请从 4992 bytes/握手升至双关闭时 9856 bytes、
+双开启时 10176 bytes。不能把新增固定列成本解释为纯指纹成本。
+
+| 双提取开启、原文关闭的完整链路负载 | µs/握手 | C++ + OpenSSL + Arrow 观测峰值合计 bytes | 任务预留峰值 bytes |
+| --- | ---: | ---: | ---: |
+| 短 Hello、332-byte 叶、16 项链、4096-byte 输入 | 136.83 | 41592 | 2818448 |
+| 8000 个扩展、332-byte 叶、16 项链、256-byte 输入 | 296.22 | 73672 | 2818448 |
+| 8000 个扩展、48360-byte 叶、单项链、4096-byte 输入 | 320.06 | 188664 | 2818448 |
+| 短 Hello、262126-byte 叶、单项链、4096-byte 输入 | 328.84 | 797752 | 9601424 |
+| 短 Hello、246370-byte 叶、8000 个名称项、256-byte 输入 | 7251.49 | 2274696 | 9761424 |
+| 短 Hello、332-byte 叶、256 项链、4096-byte 输入 | 143.47 | 41624 | 9601424 |
+
+后两类大叶/256 项链使用消息 1 MiB、叶 256 KiB、字段 64 KiB、数量 256 的配置；其余采用默认限制。
+峰值合计使用 C++ 和 OpenSSL 的 malloc usable 活跃峰值加 Arrow 输出时活跃量，分开计量后相加属于保守观测，
+不含分配器保留的 arena/RSS。边界样本均低于配置预留，Abort 后任务预算为零；这只校准已测输入，不是生产容量保证。
+1/16 项链的叶解码分配量一致，长链增加定界扫描而不增加保存量。解析入口覆盖 256/4096 字节分片，生产模块内部切块为 256 字节。
+还验证了原文关闭、4096-byte 超限丢弃和 65536-byte 完整保存三种模式，摘要保持一致；长样本的原文约 40 KiB，
+超限不保存前缀。按负载和上限选择配置，性能不能由证书字节数单独推算，大量名称项会显著增加 X.509 解码成本。
+
+复测使用 `cmake --build build --target benchmark_npm_tls` 后运行 `build/output/benchmark_npm_tls`，
+JSON 行给出耗时/吞吐、确定的 Hello/叶内容复制字节、保存文本、分配、保留量与预算；`retained_api_peak` 为回调后的抽样，
+会漏掉回调内短暂峰值，须结合分配峰值读取。基线和原始样本为本地验收缓存，使用功能不依赖该缓存。
 
 ## 保存所有实体并查询
 
@@ -389,7 +484,7 @@ NPM 字段字典是随算子契约提供的静态产品定义。SQLite、MySQL�
 在“通道管理 → 数据库通道 → 浏览”选定后即可查看默认说明，空表也适用，无需重新执行 NPM。
 系统按受管目录核验实体、结构版本和关系身份，并保留数据库实际类型及可空性；不只凭表名套用。
 使用已配置且支持 NPM 托管结果的数据库通道即可，无需先建立标准或手工填写字典、字段身份、绑定。
-Basic、Session、DNS、HTTP1、TLS、ICMP 的 IPv4/IPv6 共十二个实体包含 486 个分析字段；每个启用实体的
+Basic、Session、DNS、HTTP1、TLS、ICMP 的 IPv4/IPv6 共十二个实体包含 540 个分析字段；每个启用实体的
 history/latest/final 三个视图均可读取静态说明，真实执行时再分别形成精确字典与绑定。三个附加运行列和 `npm_result_runs` 运行目录也有必要解释。
 未启用实体不属于本次运行，说明已发布也不表示某实体一定观察到了分析行。
 
@@ -505,12 +600,12 @@ ClickHouse 使用 MergeTree 存储，通过 ArrowStream 列式批次同步写入
 | basic | basic_ipv4 / basic_ipv6 | 31 | 33 | 34 | 会话累计快照 + 周期增量 |
 | session | session_ipv4 / session_ipv6 | 49 | 51 | 52 | 会话累计性能快照 |
 | http1 | http1_transaction_ipv4 / http1_transaction_ipv6 | 86 | 88 | 89 | 一次 HTTP/1 事务终态 |
-| tls | tls_handshake_ipv4 / tls_handshake_ipv6 | 25 | 27 | 28 | 一个初始 TLS 候选握手终态 |
+| tls | tls_handshake_ipv4 / tls_handshake_ipv6 | 52 | 54 | 55 | 一个初始 TLS 候选握手终态 |
 | dns | dns_transaction_ipv4 / dns_transaction_ipv6 | 25 | 27 | 28 | 一次 UDP/TCP DNS 事务终态 |
 | icmp | icmp_event_ipv4 / icmp_event_ipv6 | 27 | 29 | 30 | 一次 Echo 关联或错误事件 |
 
-列数包含身份、时间、维度、状态和数值指标，不能把全部列都当成数值指标。六类 Schema 单族合计 243 个
-列定义，两族合计 486 个；它们分布在 12 个实体中，不是一张 486 列的宽表。
+列数包含身份、时间、维度、状态和数值指标，不能把全部列都当成数值指标。六类 Schema 单族合计 270 个
+列定义，两族合计 540 个；它们分布在 12 个实体中，不是一张 540 列的宽表。
 物理表比分析结果多 2 列，公开 history/latest/final 关系多 3 列，详见[存储附加字段](#存储附加字段与类型映射)。
 
 字典类型为 Arrow 类型：UInt8/16/32/64 为无符号整数，Int64 为有符号整数，Float64 为双精度，
@@ -767,7 +862,7 @@ malformed_response、response_stream_end、session_end；matched 时为 NULL。m
 
 ### tls 分析字段
 
-实体：`tls_handshake_ipv4` / `tls_handshake_ipv6`，每族 25 列。
+实体：`tls_handshake_ipv4` / `tls_handshake_ipv6`，每族 52 列。
 
 | 字段 | Arrow 类型 | 可为 NULL | 含义、单位与有效条件 |
 | --- | --- | --- | --- |
@@ -796,11 +891,38 @@ malformed_response、response_stream_end、session_end；matched 时为 NULL。m
 | `selected_alpn` | `Utf8` | 是 | 维度：TLS1.2 明文 ServerHello 中可见的选定 ALPN；当前编码是含引号的单个 JSON 字符串文本，如 "h2"；TLS1.3 为 NULL。 |
 | `alert_level` | `UInt8` | 是 | 维度：仅实际观察到明文 fatal alert 时为 2；其他结果为 NULL。 |
 | `alert_description` | `UInt8` | 是 | 维度：实际观察到的明文 fatal alert 描述码；其他结果为 NULL。 |
+| `primary_label_id` | `UInt32` | 否 | 基础会话首次候选 ClientHello 对应的固定流主标签；不是 TLS 请求级标签。 |
+| `client_hello_version` | `UInt16` | 是 | 首次完整 ClientHello 的 legacy_version，JA3 原始十进制版本；TLS 1.3 通常仍为 771。 |
+| `server_hello_version` | `UInt16` | 是 | 最终完整 ServerHello 的 legacy_version，JA3S 原始版本；不是协商版本 selected_version。 |
+| `ja3` | `Utf8` | 是 | 首次完整 ClientHello 的完整规范文本之小写 MD5（32 位十六进制）；过滤 GREASE，保留原顺序，不表示安全性或身份认证。 |
+| `ja3_status` | `Utf8` | 否 | 摘要提取状态；仅完整且合法的 Hello 产生摘要，部分或畸形输入无摘要。 |
+| `ja3_text` | `Utf8` | 是 | 完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。 |
+| `ja3_text_status` | `Utf8` | 否 | 规范文本保存状态；not_saved 为未启用，unavailable 为无完整合法摘要，too_long 为完整文本超限，complete 为已保存完整文本。 |
+| `ja3_text_length` | `UInt32` | 是 | 完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。 |
+| `ja3s` | `Utf8` | 是 | 最终非 HRR ServerHello 的完整规范文本之小写 MD5（32 位十六进制）；不表示握手完成或安全性。 |
+| `ja3s_status` | `Utf8` | 否 | 摘要提取状态；仅完整且合法的 Hello 产生摘要，部分或畸形输入无摘要。 |
+| `ja3s_text` | `Utf8` | 是 | 完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。 |
+| `ja3s_text_status` | `Utf8` | 否 | 规范文本保存状态；not_saved 为未启用，unavailable 为无完整合法摘要，too_long 为完整文本超限，complete 为已保存完整文本。 |
+| `ja3s_text_length` | `UInt32` | 是 | 完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。 |
+| `server_certificate_status` | `Utf8` | 否 | 仅解析最终 ServerHello 后、首个 CCS 前的首个 TLS 1.2 服务端可见 Certificate；TLS 1.3 为 encrypted；完整事实不表示信任或链验证。 |
+| `server_certificate_reason` | `Utf8` | 是 | 失败细分原因；message_limit/leaf_limit/count_limit/invalid_list/invalid_leaf/unsupported_certificate_type；其他状态为 NULL。 |
+| `server_certificate_message_bytes` | `UInt32` | 是 | 声明的 Certificate 消息体字节数（包含三字节列表长度，不含四字节握手头）；未读到消息头为 NULL。 |
+| `server_certificate_count` | `UInt16` | 是 | 完整列表中的证书数量，仅 complete 时存在；仅解码首个叶证书，其余项目只验证长度。 |
+| `server_certificate_at_ns` | `Int64` | 是 | 完整 Certificate 消息末尾的可靠采集时间，UTC Unix 纳秒；非 complete 或采集时间不可靠为 NULL。 |
+| `server_leaf_der_bytes` | `UInt32` | 是 | 列表首项声明的 DER 字节数，长度可观察时存在；不表示解析已成功。 |
+| `server_leaf_sha256` | `Utf8` | 是 | 完整 Certificate 中原始叶证书 DER 的小写 SHA-256（64 位十六进制）；非 complete 为 NULL；不是证书信任判断。 |
+| `server_leaf_subject` | `Utf8` | 是 | 完整 Certificate 叶证书 subject，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。 |
+| `server_leaf_subject_status` | `Utf8` | 否 | 叶证书名称状态；unavailable 为无完整证书，too_long 为名称超限且整个值为 NULL，complete 包括合法空名称。 |
+| `server_leaf_issuer` | `Utf8` | 是 | 完整 Certificate 叶证书 issuer，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。 |
+| `server_leaf_issuer_status` | `Utf8` | 否 | 叶证书名称状态；unavailable 为无完整证书，too_long 为名称超限且整个值为 NULL，complete 包括合法空名称。 |
+| `server_leaf_not_before_unix_s` | `Int64` | 是 | 叶证书 notBefore，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；不验证信任。 |
+| `server_leaf_not_after_unix_s` | `Int64` | 是 | 叶证书 notAfter，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；到期查询需显式提供调查时间。 |
+| `server_leaf_validity_status` | `Utf8` | 否 | 日期状态：unavailable 为无完整证书，invalid 为任一日期无效或倒置（两者均 NULL），complete 为两日期可用；不表示证书受信任。 |
 
 TLS 只分析 TCP 上可见的初始 TLS1.2/1.3 候选。server_hello_observed 证明看见最终 ServerHello，
 fatal_alert_observed 证明实际看见明文 fatal alert；两者都不代表完成证书/Finished 验证。
 client_alpn_protocols 和 selected_alpn 是 Utf8 中的 JSON 文本，后者当前包含 JSON 字符串引号。
-当前不入库证书、JA3/JA4、完整 offered_versions/密码套件列表或应用数据。
+摘要、状态与可见叶证书事实见上表；不入库原始证书、JA4、完整 offered_versions/密码套件列表或应用数据。
 
 `incomplete_reason` 取值为 encrypted_after_server_hello、encrypted_after_change_cipher_spec、
 deadline_after_server_hello、session_end_after_server_hello、client_hello_incomplete、
@@ -950,7 +1072,7 @@ SQL 响应中的 rows_written、entities 等汇总值也不是报文分析列；
 | HTTP1/TLS 不存 transport_protocol | 模块限定 TCP；Basic/Session/DNS 同时支持 TCP/UDP，需显式区分 |
 | NPI protocol_id/sub_id 和 protocol 名称 | 编号与名称有关联，名称取决于词典；不能仅看重复而忽略查询解释需要 |
 | outcome/status/reason 为 Utf8 | 是枚举含义的字符串；存储类型压缩应同时定义枚举值和查询展示契约 |
-| HTTP1 直接保存 flow/request 标签 | DNS/TLS 的 flow 标签需关联同 run、同族的 Basic/Session；未启用会话结果时无法补充 |
+| HTTP1 直接保存 flow/request 标签，TLS 保存 flow 主标签 | DNS 的 flow 标签需关联同 run、同族的 Basic/Session；TLS 无请求级标签 |
 | ICMP 的 quoted_ip_family 只接受同族引用 | 族值与实体有关联，但 NULL 仍表达引用信息不可得 |
 | observed_at 跨路径的时间来源不同 | 不能拿该列替代所有模块的采集时间；指标比较应选各自明确的消息/周期时间列 |
 

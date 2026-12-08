@@ -33,6 +33,10 @@ enum class NpmTlsIncompleteReason : uint8_t {
 
 struct NpmTlsHandshakeResult {
     NpmTlsHandshake handshake;
+    uint32_t primary_label_id = 0;
+    NpmTlsFingerprint ja3;
+    NpmTlsFingerprint ja3s;
+    NpmTlsCertificateFacts server_certificate;
     NpmTlsOutcome outcome = NpmTlsOutcome::kIncomplete;
     NpmTlsIncompleteReason incomplete_reason = NpmTlsIncompleteReason::kNone;
     int64_t observed_at_ns = 0;
@@ -67,6 +71,7 @@ class NpmTlsHandshakeTracker final {
     void Fail(NpmTlsIncompleteReason reason, int64_t observed_at_ns, std::optional<NpmTlsHandshakeResult>* result);
 
     uint64_t session_id_;
+    uint32_t primary_label_id_ = 0;
     NpmTlsConfig config_;
     NpmTlsFramer framer_;
     std::optional<NpmTlsHandshake> candidate_;

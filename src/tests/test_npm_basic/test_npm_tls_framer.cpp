@@ -92,7 +92,7 @@ npm::NpmTlsFramerError Feed(npm::NpmTlsFramer* framer, npm::NpmPacketDirection d
 
 void TestSplitHelloAndOwnedFacts() {
     using Error = npm::NpmTlsFramerError;
-    npm::NpmTlsFramer framer(4096);
+    npm::NpmTlsFramer framer(npm::NpmTlsConfig{{}, 5000000000, 4096});
     std::vector<npm::NpmTlsFramedEvent> output;
     uint64_t client_offset = 0;
     uint64_t server_offset = 0;
@@ -125,13 +125,13 @@ void TestNoCandidateAndErrors() {
     using Error = npm::NpmTlsFramerError;
     std::vector<npm::NpmTlsFramedEvent> output;
     uint64_t offset = 0;
-    npm::NpmTlsFramer non_tls(4096);
+    npm::NpmTlsFramer non_tls(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&non_tls, npm::NpmPacketDirection::kAToB, "GET /", &offset, 1, &output) == Error::kNotTls);
     assert(!non_tls.HasCandidate() && !non_tls.Closed() && output.empty());
     uint64_t reverse_offset = 0;
     assert(Feed(&non_tls, npm::NpmPacketDirection::kBToA, "GET /", &reverse_offset, 2, &output) == Error::kNotTls);
     assert(!non_tls.HasCandidate() && non_tls.Closed() && output.empty());
-    npm::NpmTlsFramer reverse_client(4096);
+    npm::NpmTlsFramer reverse_client(npm::NpmTlsConfig{{}, 5000000000, 4096});
     offset = 0;
     reverse_offset = 0;
     assert(Feed(&reverse_client, npm::NpmPacketDirection::kAToB, "GET /", &offset, 1, &output) == Error::kNotTls);
@@ -140,12 +140,12 @@ void TestNoCandidateAndErrors() {
     assert(reverse_client.HasCandidate() && !reverse_client.Closed() && output.size() == 1);
     output.clear();
     offset = 0;
-    npm::NpmTlsFramer midstream(4096);
+    npm::NpmTlsFramer midstream(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&midstream, npm::NpmPacketDirection::kAToB, Record(22, Message(1, ClientBody())), &offset, 1, &output,
                 npm::NpmTcpStreamOrigin::kMidstream) == Error::kMidstream);
     assert(!midstream.HasCandidate());
     offset = 0;
-    npm::NpmTlsFramer wrong_first(4096);
+    npm::NpmTlsFramer wrong_first(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&wrong_first, npm::NpmPacketDirection::kAToB,
                 Record(22, Message(2, ServerBody(true)) + Message(1, ClientBody())), &offset, 1,
                 &output) == Error::kNotTls);
@@ -153,27 +153,27 @@ void TestNoCandidateAndErrors() {
     assert(output.empty());
 
     offset = 0;
-    npm::NpmTlsFramer empty_hello(4096);
+    npm::NpmTlsFramer empty_hello(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&empty_hello, npm::NpmPacketDirection::kAToB, Record(22, Message(1, "")), &offset, 1, &output) ==
            Error::kMalformedHello);
     assert(empty_hello.HasCandidate() && empty_hello.Closed());
 
     offset = 0;
-    npm::NpmTlsFramer malformed(4096);
+    npm::NpmTlsFramer malformed(npm::NpmTlsConfig{{}, 5000000000, 4096});
     auto client = Record(22, Message(1, ClientBody()));
     client[5 + 4 + 2 + 32 + 1 + 2 + 2] = 0;
     assert(Feed(&malformed, npm::NpmPacketDirection::kAToB, client, &offset, 1, &output) == Error::kMalformedHello);
     assert(malformed.Closed() && malformed.RetainedBytes() == 0);
     offset = 0;
-    npm::NpmTlsFramer too_long(4096);
+    npm::NpmTlsFramer too_long(npm::NpmTlsConfig{{}, 5000000000, 4096});
     const std::string oversized_header("\x16\x03\x03\x48\x01", 5);
     assert(Feed(&too_long, npm::NpmPacketDirection::kAToB, oversized_header, &offset, 1, &output) == Error::kNotTls);
     offset = 0;
-    npm::NpmTlsFramer zero_record(4096);
+    npm::NpmTlsFramer zero_record(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&zero_record, npm::NpmPacketDirection::kAToB, Record(22, ""), &offset, 1, &output) == Error::kNotTls);
 
     offset = 0;
-    npm::NpmTlsFramer gap(4096);
+    npm::NpmTlsFramer gap(npm::NpmTlsConfig{{}, 5000000000, 4096});
     assert(Feed(&gap, npm::NpmPacketDirection::kAToB, Record(22, Message(1, ClientBody())), &offset, 1, &output) ==
            Error::kNone);
     npm::NpmTcpStreamContext context;
@@ -189,7 +189,7 @@ void TestNoCandidateAndErrors() {
 
 void TestControlAndIncomplete() {
     using Error = npm::NpmTlsFramerError;
-    npm::NpmTlsFramer framer(4096);
+    npm::NpmTlsFramer framer(npm::NpmTlsConfig{{}, 5000000000, 4096});
     std::vector<npm::NpmTlsFramedEvent> output;
     uint64_t offset = 0;
     assert(Feed(&framer, npm::NpmPacketDirection::kAToB, Record(22, Message(1, ClientBody())), &offset, 1, &output) ==
@@ -209,7 +209,7 @@ void TestControlAndIncomplete() {
         assert(framer.RetainedBytes() == 0);
     }
 
-    npm::NpmTlsFramer truncated(4096);
+    npm::NpmTlsFramer truncated(npm::NpmTlsConfig{{}, 5000000000, 4096});
     output.clear();
     offset = 0;
     const auto partial = Record(22, Message(1, ClientBody())).substr(0, 16);
@@ -229,7 +229,7 @@ void TestFramingBoundaries() {
     const auto client = Record(22, Message(1, ClientBody()));
     const auto server = Record(22, Message(2, ServerBody(false)));
     const auto run = [&](size_t chunk) {
-        npm::NpmTlsFramer framer(4096);
+        npm::NpmTlsFramer framer(npm::NpmTlsConfig{{}, 5000000000, 4096});
         std::vector<npm::NpmTlsFramedEvent> output;
         uint64_t client_offset = 0;
         uint64_t server_offset = 0;
@@ -254,7 +254,7 @@ void TestFramingBoundaries() {
     run(7);
     run(4096);
 
-    npm::NpmTlsFramer limit(4096);
+    npm::NpmTlsFramer limit(npm::NpmTlsConfig{{}, 5000000000, 4096});
     std::vector<npm::NpmTlsFramedEvent> output;
     uint64_t offset = 0;
     auto oversized = Message(1, std::string(4093, 'x'));
@@ -262,27 +262,27 @@ void TestFramingBoundaries() {
            Error::kHelloLimit);
     assert(limit.HasCandidate() && limit.Closed() && limit.RetainedBytes() == 0);
 
-    npm::NpmTlsFramer crossing(4096);
+    npm::NpmTlsFramer crossing(npm::NpmTlsConfig{{}, 5000000000, 4096});
     offset = 0;
     const auto first = Record(22, client.substr(5, 2));
     const auto second = Record(23, std::string(1, 'e'));
     assert(Feed(&crossing, npm::NpmPacketDirection::kAToB, first + second, &offset, 1, &output) == Error::kNotTls);
     assert(!crossing.HasCandidate());
 
-    npm::NpmTlsFramer malformed_record(4096);
+    npm::NpmTlsFramer malformed_record(npm::NpmTlsConfig{{}, 5000000000, 4096});
     offset = 0;
     assert(Feed(&malformed_record, npm::NpmPacketDirection::kAToB, client + std::string("\x16\x03\x03\x48\x01", 5),
                 &offset, 1, &output) == Error::kMalformedRecord);
     assert(malformed_record.HasCandidate() && malformed_record.Closed());
 
-    npm::NpmTlsFramer crossed_record(4096);
+    npm::NpmTlsFramer crossed_record(npm::NpmTlsConfig{{}, 5000000000, 4096});
     offset = 0;
     assert(Feed(&crossed_record, npm::NpmPacketDirection::kAToB,
                 client + Record(22, Message(11, std::string(16, 'x')).substr(0, 6)) + Record(23, std::string(2, 'e')),
                 &offset, 1, &output) == Error::kUnsupportedFraming);
     assert(crossed_record.HasCandidate() && crossed_record.Closed());
 
-    npm::NpmTlsFramer certificate(4096);
+    npm::NpmTlsFramer certificate(npm::NpmTlsConfig{{}, 5000000000, 4096});
     offset = 0;
     output.clear();
     assert(Feed(&certificate, npm::NpmPacketDirection::kAToB, client, &offset, 1, &output) == Error::kNone);

@@ -121,6 +121,7 @@ const NpmModuleCatalog& ProductionNpmModuleCatalog() {
                  const std::string prefix = "/tls/";
                  return Invalid(parsed.path == "/tls" ? "config" : parsed.path.substr(prefix.size()));
              }
+             if (!NpmTlsCryptoAvailable(config)) return Invalid("crypto_unavailable");
              out->plan = NpmTlsModulePlan(config);
              out->create = [config = std::move(config)](NpmProtocolContext&, std::shared_ptr<INpmTaskBudget> budget) {
                  NpmModuleInstance result;

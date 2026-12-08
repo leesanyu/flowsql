@@ -296,7 +296,7 @@ def check_protocols(call, root, result):
     with sqlite3.connect(root / 'input.db') as database:
         database.row_factory = sqlite3.Row
         for family in (4, 6):
-            for module, entity_name, count in [('http1', 'http1_transaction', 25), ('tls', 'tls_handshake', 28),
+            for module, entity_name, count in [('http1', 'http1_transaction', 89), ('tls', 'tls_handshake', 55),
                                                ('icmp', 'icmp_event', 30)]:
                 entry = entries[f'{entity_name}_ipv{family}']
                 event_sets = []

@@ -84,7 +84,7 @@ void TestTwelveEntityContracts() {
                  {npm::NpmFamilyEntityKind::kSession, "session", "session", 49},
                  {npm::NpmFamilyEntityKind::kDns, "dns", "dns_transaction", 25},
                  {npm::NpmFamilyEntityKind::kHttp1, "http1", "http1_transaction", 86},
-                 {npm::NpmFamilyEntityKind::kTls, "tls", "tls_handshake", 25},
+                 {npm::NpmFamilyEntityKind::kTls, "tls", "tls_handshake", 52},
                  {npm::NpmFamilyEntityKind::kIcmp, "icmp", "icmp_event", 27}};
     std::set<std::string> ids;
     for (const auto& kind : kinds) {

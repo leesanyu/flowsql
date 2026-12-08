@@ -49,7 +49,7 @@ Reason FramerReason(NpmTlsFramerError error, NpmPacketDirection direction, NpmPa
 }  // namespace
 
 NpmTlsHandshakeTracker::NpmTlsHandshakeTracker(uint64_t session_id, NpmTlsConfig config)
-    : session_id_(session_id), config_(std::move(config)), framer_(config_.max_hello_bytes) {}
+    : session_id_(session_id), config_(std::move(config)), framer_(config_) {}
 
 std::optional<int64_t> NpmTlsHandshakeTracker::NextEventDeadlineNs() const noexcept {
     return closed_ || !candidate_ ? std::nullopt : candidate_->deadline_ns;
@@ -64,6 +64,24 @@ void NpmTlsHandshakeTracker::Close(Outcome outcome, Reason reason, int64_t obser
     next.outcome = outcome;
     next.incomplete_reason = reason;
     next.observed_at_ns = observed_at_ns;
+    next.primary_label_id = primary_label_id_;
+    auto fingerprint = [&](const std::optional<NpmTlsHelloFacts>& hello, NpmPacketDirection direction) {
+        if (hello) return hello->fingerprint;
+        NpmTlsFingerprint facts;
+        facts.status = framer_.FingerprintStatus(direction);
+        facts.text_status =
+            config_.save_fingerprint_text ? NpmTlsMetadataStatus::kUnavailable : NpmTlsMetadataStatus::kNotSaved;
+        return facts;
+    };
+    next.ja3 = fingerprint(next.handshake.first_client_hello, next.handshake.client_direction);
+    next.ja3s = fingerprint(next.handshake.final_server_hello,
+                            next.handshake.client_direction == NpmPacketDirection::kAToB ? NpmPacketDirection::kBToA
+                                                                                         : NpmPacketDirection::kAToB);
+    if (next.handshake.final_server_hello) {
+        next.server_certificate = framer_.CertificateFacts();
+    } else if (!config_.extract_server_certificate) {
+        next.server_certificate.status = NpmTlsMetadataStatus::kDisabled;
+    }
     if (next.handshake.first_client_hello && next.handshake.final_server_hello) {
         const auto client_at = next.handshake.first_client_hello->complete_at_ns;
         const auto server_at = next.handshake.final_server_hello->complete_at_ns;
@@ -193,6 +211,7 @@ NpmTlsTrackerError NpmTlsHandshakeTracker::Consume(const NpmTcpStreamContext& co
         if (!candidate_ && framer_.HasCandidate()) {
             candidate_.emplace();
             candidate_->session_id = session_id_;
+            primary_label_id_ = context.session->primary_label_id;
             candidate_->client_direction = framer_.ClientDirection();
             candidate_->first_client_byte_at_ns = framer_.FirstClientByteAtNs();
             if (candidate_->first_client_byte_at_ns) {

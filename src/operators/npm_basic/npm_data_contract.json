@@ -17311,6 +17311,2038 @@
             ],
             "origin": "producer"
           }
+        },
+        "primary_label_id": {
+          "title": "primary_label_id",
+          "definition": {
+            "state": "declared",
+            "value": "基础会话首次候选 ClientHello 对应的固定流主标签；不是 TLS 请求级标签。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "client_hello_version": {
+          "title": "client_hello_version",
+          "definition": {
+            "state": "declared",
+            "value": "首次完整 ClientHello 的 legacy_version，JA3 原始十进制版本；TLS 1.3 通常仍为 771。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "首次完整 ClientHello 的 legacy_version，JA3 原始十进制版本；TLS 1.3 通常仍为 771。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_hello_version": {
+          "title": "server_hello_version",
+          "definition": {
+            "state": "declared",
+            "value": "最终完整 ServerHello 的 legacy_version，JA3S 原始版本；不是协商版本 selected_version。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "最终完整 ServerHello 的 legacy_version，JA3S 原始版本；不是协商版本 selected_version。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3": {
+          "title": "ja3",
+          "definition": {
+            "state": "declared",
+            "value": "首次完整 ClientHello 的完整规范文本之小写 MD5（32 位十六进制）；过滤 GREASE，保留原顺序，不表示安全性或身份认证。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "首次完整 ClientHello 的完整规范文本之小写 MD5（32 位十六进制）；过滤 GREASE，保留原顺序，不表示安全性或身份认证。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3_status": {
+          "title": "ja3_status",
+          "definition": {
+            "state": "declared",
+            "value": "摘要提取状态；仅完整且合法的 Hello 产生摘要，部分或畸形输入无摘要。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "disabled",
+                  "label": "disabled"
+                },
+                {
+                  "code": "not_observed",
+                  "label": "not_observed"
+                },
+                {
+                  "code": "incomplete",
+                  "label": "incomplete"
+                },
+                {
+                  "code": "malformed",
+                  "label": "malformed"
+                },
+                {
+                  "code": "limit_exceeded",
+                  "label": "limit_exceeded"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3_text": {
+          "title": "ja3_text",
+          "definition": {
+            "state": "declared",
+            "value": "完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3_text_status": {
+          "title": "ja3_text_status",
+          "definition": {
+            "state": "declared",
+            "value": "规范文本保存状态；not_saved 为未启用，unavailable 为无完整合法摘要，too_long 为完整文本超限，complete 为已保存完整文本。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "not_saved",
+                  "label": "not_saved"
+                },
+                {
+                  "code": "unavailable",
+                  "label": "unavailable"
+                },
+                {
+                  "code": "too_long",
+                  "label": "too_long"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3_text_length": {
+          "title": "ja3_text_length",
+          "definition": {
+            "state": "declared",
+            "value": "完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "byte",
+              "label": "字节"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3s": {
+          "title": "ja3s",
+          "definition": {
+            "state": "declared",
+            "value": "最终非 HRR ServerHello 的完整规范文本之小写 MD5（32 位十六进制）；不表示握手完成或安全性。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "最终非 HRR ServerHello 的完整规范文本之小写 MD5（32 位十六进制）；不表示握手完成或安全性。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3s_status": {
+          "title": "ja3s_status",
+          "definition": {
+            "state": "declared",
+            "value": "摘要提取状态；仅完整且合法的 Hello 产生摘要，部分或畸形输入无摘要。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "disabled",
+                  "label": "disabled"
+                },
+                {
+                  "code": "not_observed",
+                  "label": "not_observed"
+                },
+                {
+                  "code": "incomplete",
+                  "label": "incomplete"
+                },
+                {
+                  "code": "malformed",
+                  "label": "malformed"
+                },
+                {
+                  "code": "limit_exceeded",
+                  "label": "limit_exceeded"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3s_text": {
+          "title": "ja3s_text",
+          "definition": {
+            "state": "declared",
+            "value": "完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整规范文本，可独立配置保存；超过上限整个值为 NULL，摘要仍对完整文本计算。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3s_text_status": {
+          "title": "ja3s_text_status",
+          "definition": {
+            "state": "declared",
+            "value": "规范文本保存状态；not_saved 为未启用，unavailable 为无完整合法摘要，too_long 为完整文本超限，complete 为已保存完整文本。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "not_saved",
+                  "label": "not_saved"
+                },
+                {
+                  "code": "unavailable",
+                  "label": "unavailable"
+                },
+                {
+                  "code": "too_long",
+                  "label": "too_long"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "ja3s_text_length": {
+          "title": "ja3s_text_length",
+          "definition": {
+            "state": "declared",
+            "value": "完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "byte",
+              "label": "字节"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整规范文本字节数；成功计算摘要时提供，即使关闭文本保存或文本超限；不是已保存长度。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_certificate_status": {
+          "title": "server_certificate_status",
+          "definition": {
+            "state": "declared",
+            "value": "仅解析最终 ServerHello 后、首个 CCS 前的首个 TLS 1.2 服务端可见 Certificate；TLS 1.3 为 encrypted；完整事实不表示信任或链验证。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "disabled",
+                  "label": "disabled"
+                },
+                {
+                  "code": "encrypted",
+                  "label": "encrypted"
+                },
+                {
+                  "code": "not_observed",
+                  "label": "not_observed"
+                },
+                {
+                  "code": "incomplete",
+                  "label": "incomplete"
+                },
+                {
+                  "code": "limit_exceeded",
+                  "label": "limit_exceeded"
+                },
+                {
+                  "code": "malformed",
+                  "label": "malformed"
+                },
+                {
+                  "code": "unsupported_type",
+                  "label": "unsupported_type"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_certificate_reason": {
+          "title": "server_certificate_reason",
+          "definition": {
+            "state": "declared",
+            "value": "失败细分原因；message_limit/leaf_limit/count_limit/invalid_list/invalid_leaf/unsupported_certificate_type；其他状态为 NULL。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "失败细分原因；message_limit/leaf_limit/count_limit/invalid_list/invalid_leaf/unsupported_certificate_type；其他状态为 NULL。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "message_limit",
+                  "label": "message_limit"
+                },
+                {
+                  "code": "leaf_limit",
+                  "label": "leaf_limit"
+                },
+                {
+                  "code": "count_limit",
+                  "label": "count_limit"
+                },
+                {
+                  "code": "invalid_list",
+                  "label": "invalid_list"
+                },
+                {
+                  "code": "invalid_leaf",
+                  "label": "invalid_leaf"
+                },
+                {
+                  "code": "unsupported_certificate_type",
+                  "label": "unsupported_certificate_type"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_certificate_message_bytes": {
+          "title": "server_certificate_message_bytes",
+          "definition": {
+            "state": "declared",
+            "value": "声明的 Certificate 消息体字节数（包含三字节列表长度，不含四字节握手头）；未读到消息头为 NULL。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "byte",
+              "label": "字节"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "声明的 Certificate 消息体字节数（包含三字节列表长度，不含四字节握手头）；未读到消息头为 NULL。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_certificate_count": {
+          "title": "server_certificate_count",
+          "definition": {
+            "state": "declared",
+            "value": "完整列表中的证书数量，仅 complete 时存在；仅解码首个叶证书，其余项目只验证长度。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整列表中的证书数量，仅 complete 时存在；仅解码首个叶证书，其余项目只验证长度。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_certificate_at_ns": {
+          "title": "server_certificate_at_ns",
+          "definition": {
+            "state": "declared",
+            "value": "完整 Certificate 消息末尾的可靠采集时间，UTC Unix 纳秒；非 complete 或采集时间不可靠为 NULL。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "measure",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "ns",
+              "label": "纳秒"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "declared",
+            "value": {
+              "kind": "instant",
+              "unit": {
+                "state": "declared",
+                "value": {
+                  "code": "ns",
+                  "label": "纳秒"
+                },
+                "origin": "producer"
+              },
+              "epoch": {
+                "state": "declared",
+                "value": "1970-01-01T00:00:00Z",
+                "origin": "producer"
+              },
+              "timezone": {
+                "state": "declared",
+                "value": "UTC",
+                "origin": "producer"
+              },
+              "description": {
+                "state": "declared",
+                "value": "完整 Certificate 消息末尾的可靠采集时间，UTC Unix 纳秒；非 complete 或采集时间不可靠为 NULL。",
+                "origin": "producer"
+              }
+            },
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整 Certificate 消息末尾的可靠采集时间，UTC Unix 纳秒；非 complete 或采集时间不可靠为 NULL。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_der_bytes": {
+          "title": "server_leaf_der_bytes",
+          "definition": {
+            "state": "declared",
+            "value": "列表首项声明的 DER 字节数，长度可观察时存在；不表示解析已成功。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "byte",
+              "label": "字节"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "列表首项声明的 DER 字节数，长度可观察时存在；不表示解析已成功。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_sha256": {
+          "title": "server_leaf_sha256",
+          "definition": {
+            "state": "declared",
+            "value": "完整 Certificate 中原始叶证书 DER 的小写 SHA-256（64 位十六进制）；非 complete 为 NULL；不是证书信任判断。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整 Certificate 中原始叶证书 DER 的小写 SHA-256（64 位十六进制）；非 complete 为 NULL；不是证书信任判断。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_subject": {
+          "title": "server_leaf_subject",
+          "definition": {
+            "state": "declared",
+            "value": "完整 Certificate 叶证书 subject，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整 Certificate 叶证书 subject，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_subject_status": {
+          "title": "server_leaf_subject_status",
+          "definition": {
+            "state": "declared",
+            "value": "叶证书名称状态；unavailable 为无完整证书，too_long 为名称超限且整个值为 NULL，complete 包括合法空名称。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "unavailable",
+                  "label": "unavailable"
+                },
+                {
+                  "code": "too_long",
+                  "label": "too_long"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_issuer": {
+          "title": "server_leaf_issuer",
+          "definition": {
+            "state": "declared",
+            "value": "完整 Certificate 叶证书 issuer，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "完整 Certificate 叶证书 issuer，OpenSSL RFC2253 格式；超限整个值为 NULL，不保存前缀。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_issuer_status": {
+          "title": "server_leaf_issuer_status",
+          "definition": {
+            "state": "declared",
+            "value": "叶证书名称状态；unavailable 为无完整证书，too_long 为名称超限且整个值为 NULL，complete 包括合法空名称。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "unavailable",
+                  "label": "unavailable"
+                },
+                {
+                  "code": "too_long",
+                  "label": "too_long"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_not_before_unix_s": {
+          "title": "server_leaf_not_before_unix_s",
+          "definition": {
+            "state": "declared",
+            "value": "叶证书 notBefore，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；不验证信任。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "measure",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "s",
+              "label": "秒"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "declared",
+            "value": {
+              "kind": "instant",
+              "unit": {
+                "state": "declared",
+                "value": {
+                  "code": "s",
+                  "label": "秒"
+                },
+                "origin": "producer"
+              },
+              "epoch": {
+                "state": "declared",
+                "value": "1970-01-01T00:00:00Z",
+                "origin": "producer"
+              },
+              "timezone": {
+                "state": "declared",
+                "value": "UTC",
+                "origin": "producer"
+              },
+              "description": {
+                "state": "declared",
+                "value": "叶证书 notBefore，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；不验证信任。",
+                "origin": "producer"
+              }
+            },
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "叶证书 notBefore，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；不验证信任。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_not_after_unix_s": {
+          "title": "server_leaf_not_after_unix_s",
+          "definition": {
+            "state": "declared",
+            "value": "叶证书 notAfter，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；到期查询需显式提供调查时间。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "measure",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "declared",
+            "value": {
+              "code": "s",
+              "label": "秒"
+            },
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "declared",
+            "value": {
+              "kind": "instant",
+              "unit": {
+                "state": "declared",
+                "value": {
+                  "code": "s",
+                  "label": "秒"
+                },
+                "origin": "producer"
+              },
+              "epoch": {
+                "state": "declared",
+                "value": "1970-01-01T00:00:00Z",
+                "origin": "producer"
+              },
+              "timezone": {
+                "state": "declared",
+                "value": "UTC",
+                "origin": "producer"
+              },
+              "description": {
+                "state": "declared",
+                "value": "叶证书 notAfter，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；到期查询需显式提供调查时间。",
+                "origin": "producer"
+              }
+            },
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "叶证书 notAfter，UTC Unix 秒 Int64，支持 9999 年；日期无效或倒置时两日期均为 NULL；到期查询需显式提供调查时间。 NULL 表示证据不足或该状态不提供此值；不补零。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "unknown",
+            "value": null,
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
+        },
+        "server_leaf_validity_status": {
+          "title": "server_leaf_validity_status",
+          "definition": {
+            "state": "declared",
+            "value": "日期状态：unavailable 为无完整证书，invalid 为任一日期无效或倒置（两者均 NULL），complete 为两日期可用；不表示证书受信任。",
+            "origin": "producer"
+          },
+          "role": {
+            "state": "declared",
+            "value": "dimension",
+            "origin": "producer"
+          },
+          "measure_kind": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "unit": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "time_semantics": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "null_meaning": {
+            "state": "declared",
+            "value": "非空状态或会话标签。",
+            "origin": "producer"
+          },
+          "validity": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "standard_refs": {
+            "state": "not_applicable",
+            "value": null,
+            "origin": "producer"
+          },
+          "value_domain": {
+            "state": "declared",
+            "value": {
+              "kind": "enum",
+              "items": [
+                {
+                  "code": "unavailable",
+                  "label": "unavailable"
+                },
+                {
+                  "code": "invalid",
+                  "label": "invalid"
+                },
+                {
+                  "code": "complete",
+                  "label": "complete"
+                }
+              ]
+            },
+            "origin": "producer"
+          },
+          "aggregation": {
+            "state": "declared",
+            "value": [
+              {
+                "operation": "none",
+                "condition": {
+                  "mode": "descriptive",
+                  "description": "身份、状态和维度不作数值求和；按同一运行、IP族、实体与独立事件身份分组，三视图不能重复计数。",
+                  "field_ids": [
+                    "entity_instance_id"
+                  ]
+                }
+              }
+            ],
+            "origin": "producer"
+          }
         }
       }
     },
