@@ -20,6 +20,9 @@ FlowSQL 用现有 SQL 把已配置来源、已激活算子和兼容出口连接�
 | 已发布 DataFrame / 数据库快照 → explore.baseliner → 评估、预测与模型 | E04 独立提交；不承诺 NPM 与 Baseliner 直接 THEN 串联，详见 [Baseliner](baseliner.md)。 |
 | IStreamChannel → 流式算子 → DataFrame / 中间通道 | E05/E06 覆盖单 SQL、纯 Stream 与 mixed DAG，明确 EOF 与正常 Stop 的边界。 |
 | NetAdapter / Kafka → 分析与发布 | 具备来源、身份和权限后按 [NetAdapter](netadapter.md)、[Kafka](kafka.md) 执行；指引 C01～C05 是未在该指引验收中执行的条件模板。 |
+| 数据对象 / 算子 → 结构化说明 → 查询与调用 | 已交付字典注册、通道绑定、算子契约及 DESC / HTTP 阅读；字段与版本依据见[通道与算子说明](data-semantics.md)。 |
+| 数据库 / DataFrame → 数据探索 → 表格与图形 | 已支持基础聚合、直方图、日/月时间桶及交互绘图；普通探索方案的跨会话保存仍待交付，见[探索说明](exploration.md)。 |
+| 问题 / 探索选区 → 诊断 Agent → 证据与报告 | 已交付来源发现、跨源关联、持续调查、证据保存和 Markdown/PDF 报告；见[诊断工作台](diagnosis-workspace.md)。 |
 
 当前 SQL 结构示意如下；尖括号为占位符，不能原样执行，实际请求使用指引中的带 ID 示例：
 
@@ -37,9 +40,13 @@ SELECT <projection> FROM <source> [WHERE <source-filter>]
 
 FlowSQL 的长期价值不应绑定在某一个固定功能上，而应体现在一套可演进的流量分析运行时上。平台通过通道、数据实体、算子和插件服务把能力拆成相对独立的模块：通道负责产生和消费数据，数据实体定义平台内部可理解的数据形态，算子负责对数据执行分析、转换和检测，插件服务则向同进程内的其他模块提供可复用能力。随着业务演进，新的采集方式、新的协议分析能力、新的检测算法和新的输出目标都可以以插件或算子的形式加入，而不需要推翻 SQL 编排模型和运行框架。
 
-Baseline 是这种架构弹性的一个样板。它通过插件接口提供在线基线检测能力，当前已有 explore.baseliner 算子调用该能力，处理数据库和 DataFrame 快照；插件也可供同进程其他算子复用。类似地，平台还可以继续增加规则匹配、统计分析、模型推理、关系风险识别、协议画像等插件和算子。FlowSQL 的目标不是把所有能力一次性写死，而是让流量分析人员可以把新的分析想法沉淀为可注册、可编排、可复用的运行单元。
+Baseline 是这种架构弹性的一个样板。它通过插件接口提供 Value、Ratio、Relation 基线检测与风险融合能力，
+`explore.baseliner` 已支持数据库和 DataFrame 快照分析，以及符合发布契约的数据库持续读取；托管数据库出口可联合恢复模型、消费位置和结果。
+平台可以继续增加更丰富的统计算子、模型推理、规则检测和协议画像，让流量分析人员把新的分析想法沉淀为可注册、可编排、可复用的运行单元。
 
-对流量分析场景来说，网络流量通道和 NPM 分析算子是平台进化的基础。只有具备 `netadapter`、`pcapfile`、`kafka` 等流量输入通道，平台才能自己产生 packet、flow、session、protocol 等事实数据；只有具备 `npm.basic`、TCP 会话、UDP 会话、DNS、HTTP、TLS、ICMP 等 NPM 算子，平台才能把原始流量转化为可查询、可聚合、可建模的数据对象。否则，FlowSQL 只能消费外部系统已经加工好的结果，难以形成自己的数据闭环。
+网络流量通道和 NPM 分析算子已构成当前数据闭环的基础。`netadapter`、`pcapfile` 和 Kafka 原始包通道提供流量输入，
+同一个 `npm.basic` 算子中的 Basic、TCP/UDP Session、DNS、HTTP/1、TLS 初始握手及 ICMP 模块把原始流量转化为可查询的数据实体。
+全部启用实体可写入托管数据库，并通过 history/latest/final 关系查询；协议识别由 NPI 提供，自定义归属由 Flow Labeling 提供。
 
 因此，FlowSQL 的目标闭环如下（架构方向示意，包含规划中的规则、告警及外部集成，不表示各环节均已交付）：
 
@@ -57,11 +64,15 @@ SQL 流批编排
 数据库 / 告警 / 报表 / SIEM / 可视化
 ```
 
-在这个闭环中，成熟底层能力可以作为插件依赖被吸收进来：高性能包处理可以使用 DPDK，特征匹配可以使用 Hyperscan，外部网络安全工具产生的日志也可以作为输入通道进入平台。FlowSQL 负责的是把这些能力 SQL 化、插件化、任务化，让会写 SQL 的分析人员可以持续构建、验证并固化自己的流量分析逻辑。
+当前 NPI 已使用 Hyperscan 进行特征匹配，Flow Labeling 使用 DPDK ACL；外部结构化日志可通过 Kafka JSON source 接入。
+NetAdapter 已提供 AF_PACKET、PF_RING Classic、AF_XDP SKB/COPY，三后端在原生 WSL2 隔离网卡环境完成真实收包和 SQL 联验；
+验证负载与限制见[采集说明](netadapter.md#t5完成证据与已验证运行范围)。native AF_XDP 零拷贝及 DPDK 网卡采集仍在长远规划中。
+FlowSQL 将这些能力 SQL 化、插件化、任务化，让分析人员持续构建、验证并固化自己的流量分析逻辑。
 
 ### 当前 SQL 与规划扩展的边界
 
 当前使用 SELECT / FROM / USING / WITH / THEN / INTO；WITH 绑定紧邻算子，WHERE 绑定紧邻的生产阶段。
+已支持同步只读的 `DESC CHANNEL` 与 `DESC OPERATOR`，用于查看通道或算子的当前说明。
 类型化阶段过滤仅覆盖已支持的 block 路径与可绑定输出 Schema；数据库、DataFrame 和 IStreamChannel 遵循各自能力。
 SQL 分类和执行入口、参数转义、普通与托管出口的区别见 [统一指引](sql-workflow.md)。
 
@@ -69,12 +80,36 @@ SQL 分类和执行入口、参数转义、普通与托管出口的区别见 [�
 通用模型训练/推理及 SQL 任务控制均保留为后文设计素材。不能据此推断 Parser 支持这些语法，
 也不能将源库支持 GROUP BY 或聚合外推为所有通道的能力。
 
+后续将分别补齐跨通道聚合与时间窗口、分析结果与后续算子的衔接，以及直接来源引用的简写。
+例如 `FROM netadapter.eth0` 当前查找已登记通道；不存在时自动按网卡准备来源仍是待办能力。
+这些扩展沿用现有 SQL，具体契约在对应规格中冻结，不以恢复早期语法作为目标。
+
 ### 数据标准
 
-**规划：** 统一数据字典注册与消费机制尚在独立 Feature 中；以下是目标描述，当前字段与观测边界以专业说明为准。
-平台提供的基本的NPM能力，各种指标均有标准化的定义，以便于统一使用。 <br>
-平台提供数据字典注册机制，用户扩展算子***operator***提供的数据可以采用此机制进行标准化。<br>
-平台提供数据处理标准化机制，用户可以扩展自定义数据通道***channel***。<br>
+统一标准与数据字典的持久注册、精确修订、引用追溯、通道绑定和算子输入输出契约已经交付。
+CSV/DataFrame、结构化 Kafka 和四类数据库的具体数据对象可读取真实结构并补充语义；NPM 提供当前十二个分族实体的领域说明。
+Python、C++ 和内置算子可声明输入、参数与输出契约，调用方能进行显式预检，并在支持的转换范围内取得结果说明。
+用户在通道/算子详情、SQL 工作台、结果列和探索图表中就地阅读说明，HTTP 与 DESC 使用同一份内容及精确依据。
+未声明或无法推导的含义保持未知；结构和契约检查不等于业务数据质量验证，详见[通道与算子说明](data-semantics.md)。
+
+### 数据探索与交互诊断
+
+当前探索支持四类数据库与 DataFrame 快照的交互表图、基础聚合、分布及时间统计，服务可独立访问或嵌入 Web。
+普通探索中的来源、查询、参数和图表方案仍待支持跨会话保存与复用；已保存的诊断证据和报告有独立的持久化能力。
+
+受控数据 HTTP/MCP 服务已支持按授权发现来源、有界查询与结果关联，并保留多来源依据。
+外置通用 Agent 和独立部署的专用诊断 Agent 复用数据工具、Skills、证据与报告能力；专用 Agent 的正式方法包含
+DNS 异常诊断、跨来源关联和时段基线对比。用户可从独立工作台或探索选区发起调查，运行中补充、暂停和继续，
+回看过程与证据并按需导出 Markdown/PDF。实际部署和验证范围见[受控数据接入](agent-data-access.md)、
+[独立诊断 Agent](diagnosis-agent.md)及[诊断工作台](diagnosis-workspace.md)。
+
+### 后续能力方向
+
+下一步优先补齐 HTTP/1 性能与请求特征、TLS 指纹与可见证书分析。
+标准统计与探索算子库、SQL 聚合/时间窗口、算子衔接、来源简写和探索方案复用列为待办。
+通用模型训练/评估/推理、规则检测与告警只明确长期能力目标，算法范围与实施细节尚未冻结；
+长期采集任务恢复、原始报文调查、高速直接采集和历史补算继续保留规划状态。
+具体范围与状态统一维护在[产品需求池](../tasks/product_backlog.md)，以下早期示例不作为已经交付的承诺。
 
 ## 平台架构
 
@@ -485,12 +520,12 @@ INTO kafka.analysis_results;
 
 ##### Kafka 通道特性
 
-- 支持多个 broker 的高可用配置
-- 支持消费者组，实现负载均衡
-- 支持数据格式：JSON、Avro、Protobuf
-- 支持安全协议：PLAINTEXT、SSL、SASL_PLAINTEXT、SASL_SSL
-- 自动处理偏移量管理
-- 支持批量读写以提高性能
+当前已交付连接认证、结构化 JSON source、结果 JSON sink 及原始包 source/sink，具体契约见[Kafka 说明](kafka.md)。
+
+- 支持配置多个 broker、消费者组及批量读写，位点确认和重分配行为遵循对应适配器契约。
+- 支持 PLAINTEXT、SSL、SASL_PLAINTEXT、SASL_SSL，以及已声明的 TLS/mTLS 和 SASL 认证方式。
+- Avro、Protobuf 是早期格式设想，尚未实现；当前不支持任意格式自动互换。
+- 位点确认不与算子状态及最终输出构成端到端原子事务，不能据此宣称 Exactly-once 或有状态任务崩溃续跑。
 
 ### NPM
 
@@ -508,15 +543,22 @@ INTO kafka.analysis_results;
 |包含策略|**include**|> **include.protocol** ['HTTP','DNS'] 指定协议存储 <br> > **include.address** ['macaddress':'00-15-5D-B1-37-24', 'ipaddress':'10.0.0.1/16', 'port':'8088'] 指定地址(mac、ip和端口)存储|
 
 #### 协议识别
-内置基于特征的高性能协议识别引擎，支持用户扩展特征。
+
+当前由 NPI 提供基于配置特征的协议识别，包含 Hyperscan 匹配；NPM 复用识别结果。
+协议识别与协议事务解析分别提供协议类别和请求/响应等分析事实，支持范围以[NPM 说明](npm.md)为准。
 
 #### 应用识别
-内置高性能应用定义与识别引擎，支持用户自定义应用。
-|定义对象|示例|
-|-------|-----|
-|会话五元组|> [IP]:[TCP/UDP]:[PORT]->[IP]:[TCP/UDP]:PORT <br> |
-|协议+IP|> [DNS/HTTP]:[IP]|
-|Host+URL|> [Host:www.baidu.com]:[URL:/news]|
+
+当前由 Flow Labeling 根据用户规则确定会话流的唯一主归属，规则内条件为 AND，可组合网络属性。
+
+| 定义对象 | 当前状态 |
+| --- | --- |
+| IP/CIDR、TCP/UDP、端口组合 | 已支持，也可组合 MAC、VLAN 和观测域。 |
+| TCP/UDP 等传输协议＋IP | 已支持；`transport_protocol` 是传输协议号。 |
+| NPI 识别出的 HTTP/DNS 等应用层协议＋IP | 尚未支持，当前 Labeling 不消费 NPI 的协议识别结果。 |
+| HTTP Host＋URL、DNS 名称、TLS SNI | 尚未支持，当前匹配输入不包含这些解析后属性。 |
+
+应用层组合仍是愿景中的扩展方向，尚未纳入本次已确认实施范围；当前字段和配置以[Flow Labeling](flow-labeling.md)为准。
 
 #### 会话统计分析
 
@@ -691,7 +733,8 @@ GROUP BY dst_ip, icmp_code;
 
 #### HTTP分析
 
-HTTP 协议分析提供 Web 流量的深度洞察。
+当前 `http1` 已提供明文 HTTP/1 请求/响应关联、方法、Host、请求目标、状态码和观测时延。
+User-Agent、请求/响应大小及消息传输时间已列入下一步补强；下列早期字段与 SQL 仍是规划示意，当前结果见[NPM 说明](npm.md)。
 
 ##### HTTP 事务分析
 
@@ -793,7 +836,9 @@ WHERE time = '[2024/07/14 00:00:00 - 2024/07/14 23:59:59]'
 
 #### TLS分析
 
-TLS 握手分析用于加密流量的可见性和安全审计。
+当前 `tls` 提供可见 TLS 1.2/1.3 初始 Hello、SNI、版本/套件、ServerHello 观测时延和明文 fatal alert。
+JA3/JA3S 与可见证书主题、颁发者、有效期已列入下一步补强；不能把 TLS 1.3 的加密证书视为可直接读取。
+以下早期字段与查询不代表当前已经输出证书或完成信任验证，当前范围见[NPM 说明](npm.md)。
 
 ##### TLS 握手信息
 
@@ -951,20 +996,26 @@ select packet from ss.packets where time = '[2024/07/14 00:00:00 - 2024/07/14 01
 
 ### 描述性统计分析
 
-**规划：下列算子列表不表示当前部署已注册或激活。**
+当前查询和探索已提供基础聚合与直方图；下列独立算子名称仍是规划素材。
+标准统计与探索算子库已列入待办，不据此认定当前部署已注册或激活这些算子。
+
 #### statistic.basic 基本统计指标
 #### statistic.hist 数据分布统计
 
 ### 探索性分析
 
-**规划：下列能力仍需独立交付，当前基线快照分析见 [Baseliner](baseliner.md)。**
+PCA、ANOVA、卡方等标准探索方法已列入算子库待办，下面的名称仍是规划参考。
+当前 Python 算子扩展与交互绘图已交付；基线分析见[Baseliner](baseliner.md)，交互探索见[探索说明](exploration.md)。
+
 #### explore.pca 主成分分析
 #### explore.anova 方差分析
 #### explore.chisquare 卡方分析
 
 ### 基于模型的数据探索
 
-**规划：以下 model.*、LABEL、模型注册表及训练/推理/评估语句均非当前可执行能力；当前 explore.baseliner 不提供这些通用模型语句。**
+**长远规划：** 通用模型训练、评估、管理和重复推理目前只明确能力目标，具体算法清单与技术路线尚未冻结。
+以下 model.*、LABEL、模型注册表及训练/推理/评估语句是历史设计素材，均非当前可执行契约；
+当前 explore.baseliner 的模型与恢复能力不提供这些通用模型语句。
 
 模型算子提供基于机器学习和深度学习的数据探索能力，用于流量分类、异常检测、模式识别等高级分析场景。
 
@@ -1081,6 +1132,9 @@ WHERE name = 'encrypted_traffic_classifier';
 ### 任务生命周期管理
 
 **规划：以下 sys.tasks、STOP/PAUSE/RESUME TASK 和 paused 状态不是当前公共 SQL 契约。当前通过任务 HTTP API 查询与 Stop/Cancel，不承诺通用暂停续跑，见 [观察结果与结束任务](sql-workflow.md#观察结果与结束任务)。**
+
+专用诊断 Agent 已支持调查会话的暂停、继续和恢复；其生命周期与持续采集/分析任务不同。
+Baseliner 托管输出已有特定恢复契约，通用长期任务生命周期与恢复仍在长远规划中。
 
 持续运行的采集和分析任务需要生命周期管理能力。
 

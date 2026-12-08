@@ -12,7 +12,9 @@
   - [已完成能力](#已完成能力)
     - [框架、插件与服务](#框架插件与服务)
     - [任务、通道与 Web 管理](#任务通道与-web-管理)
+    - [数据标准、字典与说明](#数据标准字典与说明)
     - [数据探索与可视化](#数据探索与可视化)
+    - [智能化分析与诊断](#智能化分析与诊断)
     - [流量采集与报文处理](#流量采集与报文处理)
     - [NPM 分析与结果管理](#npm-分析与结果管理)
     - [基线分析与预测](#基线分析与预测)
@@ -23,38 +25,20 @@
 
 ## 待办 Feature
 
-通道/算子说明与可理解接口已形成当前基础；本次新增工作围绕问题驱动的诊断 Agent 推进，具体 Feature 价值与状态见下表。
-`data-semantics-dictionary` Epic 的 F1～F3 已交付，作为版本、来源和执行契约基础保留；新入口及未实施范围见 [Epic 调整](specs/epic-data-semantics-dictionary.md)。
-对象说明管理及 `npm-data-semantics` 全部实体已完成；`data-semantics-read-optimization` 的静态读取性能、通用 Web 展示与 JSON 下载也已完成并归档。
-`data-semantics-consumption`（F5，P1）已于 2026-11-24 完成工作台 DESC、结果与探索说明增强并归档。
-`llm-skill-diagnosis` 由[交互式异常诊断 Epic](specs/epic-llm-skill-diagnosis.md)组织责任与依赖；[完整分析报告](../docs/archive/2026-11-25-llm-skill-diagnosis-analysis.md)保留历史依据；F1～F5 已按原范围验收归档。2026-12-03 用户认可问题驱动页面原型并授权实施，新增 F6～F8 补齐来源发现/跨源关联、持续调查与正式工作台体验，F6～F8 已完成实现、真实服务验收与归档，当前范围以各特性完成证据为准。
-诊断目标包含独立/探索双入口、外置通用 Agent、独立部署的专用 Agent、表图文字交互及 Markdown/PDF 报告；继续复用现有说明与查询能力。
-长期采集/分析任务恢复、通用探索方案持久化与原始报文调查仍在长远规划；诊断会话状态和诊断证据/报告保存由本次拆分承担，不以这些长期规划为前置。
+2026-12-08 按愿景差距复核补充下列能力。下一步优先推进 HTTP/1 性能与请求特征、TLS 可见握手指纹与证书分析；
+其余待办按实际场景逐项冻结规格。当前仅完成规划登记，未启动实现，未冻结新公共接口或 SQL 语法。
+SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架，不恢复早期接口或建立兼容语法分支。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [x] | 当前实现统一与兼容冗余清理 (`current-implementation-cleanup`) | P1 | 面向产品尚未上线阶段的开发与维护者，消除旧接口、旧格式兼容分支及自有版本命名造成的重复维护，让实现、调用方、测试和文档统一使用当前契约；保留产品版本与构建发布身份，既有数据经备份和一次性整理后继续可查询、可恢复。 | [规格](archive/feat-current-implementation-cleanup.md) |
-| [x] | SQL 统一采集、分析与输出指引 (`sql-workflow-guidance`) | P1 | 让使用 SQL 构建采集、分析和输出流程的用户，能够依据与当前实现一致的能力说明发现可用通道与算子、选择执行入口并编写可运行语句；以现有 SELECT … USING … THEN … INTO … 语法更新愿景，补齐能力发现、示例与执行边界说明，避免旧语法和实际行为不一致造成误用。 | [归档](archive/feat-sql-workflow-guidance.md) |
-| [x] | 标准与字典管理 (`data-semantics-registry`) | P1 | 让数据维护者和程序调用方集中创建、查询、补充与复用数据标准和字典，获得持久化、精确版本、历史及引用关系可追溯的统一定义；交付统一管理页面和符合 JSON Schema / OpenAPI 的 HTTP 契约，使人工编辑与程序读取使用同一份内容。 | [规格](archive/feat-data-semantics-registry.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#data-semantics-registry) |
-| [x] | 通道数据字典生成与绑定 (`channel-data-dictionary`) | P1 | 让接入 Kafka 结构化数据、CSV/DataFrame 和已有数据库表的用户，从实际字段配置或结构自动获得默认字典，并能补充语义、引用标准及按数据集绑定版本；结构变化时保留人工说明并显式核验差异，减少重复填写和错误沿用。 | [规格](archive/feat-channel-data-dictionary.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#channel-data-dictionary) |
-| [x] | 算子输入输出契约 (`operator-data-contract`) | P1 | 让内置及扩展算子的作者和使用者明确输入要求、参数影响与输出含义，通过注册或上传携带契约、调用时绑定字段角色及已声明的转换规则产生结果字典；输出版本可追溯，无法推导的语义明确保留为未知，避免中间数据失去含义。 | [规格](archive/feat-operator-data-contract.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#operator-data-contract) |
-| [x] | 通道与算子说明管理 (`metadata-description-query`) | P1 | 让使用者在具体通道实例上直接查看和补充数据说明、在具体算子上查看契约和维护调用说明，未来模型通过同一结构化接口发现对象并正确调用；移除独立“标准与字典”主导航，系统处理内部字典与绑定，复用已有执行契约和版本依据，使日常使用无需建立标准或手填内部身份。 | [规格](archive/feat-metadata-description-query.md) |
-| [x] | 通道说明配置重构与精简 (`channel-description-refinement`) | P1 | 让维护数据库表、DataFrame 和结构化 Kafka 通道说明的用户，以紧凑字段表填写说明、必要单位、时间解释和可选关联，消除高级状态与来源表单的填写负担；系统维护内部映射并保留既有语义与精确版本，使未来程序和模型能读取明确的时间与关联信息，暂不包含复杂指标自动计算。 | [规格](archive/feat-channel-description-refinement.md) |
-| [x] | 通道说明默认初始化 (`channel-description-default-initialization`) | P1 | 让配置通道字段关联的用户直接选择已知结构目标，系统建立默认说明并提供精确目标字段；已有关联优先展示管理列表，字段设置和辅助说明分别对齐，减少页面切换及误操作。 | [规格](archive/feat-channel-description-default-initialization.md) |
-| [x] | 算子契约说明重构与精简 (`operator-description-refinement`) | P1 | 让 Python、内置及 C++ 算子的使用者和未来模型依据与真实实现核对后的契约，通过同一精简接口理解用途、输入、参数、输出、限制与示例，并在简洁页面直接维护说明；纠正有证据的声明错误，完整机器契约与本地文字分别保存，复杂规则按需读取、未知保持明确，Python 源码在前、契约入口在后，本次重构不要求向后兼容。 | [规格](archive/feat-operator-description-refinement.md) |
-| [x] | NPM 数据与算子说明 (`npm-data-semantics`) | P1 | 让查询 NPM 结果的用户及未来诊断程序，从具体结果对象取得经生产实现核对的字段、时间、方向、NULL/有效性、修订及必要关联说明，减少误判和重复累计；优先复用已交付模型和机制，提供十二个实体的默认领域内容及有限 PCAP/PCAPNG→SQLite/MySQL/PostgreSQL/ClickHouse 托管结果关联，说明机制通过通用结构接口支持后端扩展；初始构建阶段不承担与当前代码的兼容，不扩展公共语义系统、协议指标或实时/容器矩阵。 | [归档](archive/feat-npm-data-semantics.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#npm-data-semantics) |
-| [x] | 静态说明读取与展示优化 (`data-semantics-read-optimization`) | P1 | 让频繁阅读标准、字典和算子契约的用户、任务执行器及未来模型调用方，快速取得静态定义与同版本局部说明，消除小摘要因反复处理大契约造成的秒级等待并降低任务准备开销；通过通用分层页面完整展示字段、参数、条件和关联，提供对象内 JSON 下载，保留实时来源核验、人工补充与精确历史，使程序读取和日常阅读共用可靠内容。 | [归档](archive/feat-data-semantics-read-optimization.md)；[责任边界](specs/epic-data-semantics-dictionary.md#data-semantics-read-optimization) |
-| [x] | 工作台与探索中的说明增强 (`data-semantics-consumption`) | P1 | 让频繁编写 SQL、查询及绘图的用户在使用数据时就地查阅说明，减少页面切换；复用对象描述接口提供同步 DESC 快捷查询、结果/探索字段说明及可追溯的已支持来源关系，未知表达式保持未知；作为独立体验增强，不作为普通程序或模型调用的前置条件。 | [归档](archive/feat-data-semantics-consumption.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#data-semantics-consumption) |
-| [x] | 统一说明 JSON 阅读窗口 (`data-semantics-json-reading`) | P1 | 让工作台与探索用户在独立弹框中阅读、复制和下载完整说明，将状态、未知属性、字段及精确依据统一为有语法高亮的 JSON，消除页面纵向铺陈和阅读割裂。 | [归档](archive/feat-data-semantics-json-reading.md) |
-| [x] | 受控数据与 MCP 接入 (`agent-data-access`) | P1 | 让普通程序及内外 Agent 按各类通道的真实能力和获准范围取得有界、可取消、可核对且能可靠交给后续保存的结果，避免直连存储和重试重复执行；MCP 跨业务独立部署，优先由 Python 适配协议，业务与数据执行沿用 FlowSQL。 | [归档](archive/feat-agent-data-access.md) |
-| [x] | 诊断证据、图表与报告 (`diagnosis-artifacts`) | P1 | 让分析用户和程序把真实结果可靠保存为有访问边界的证据、交互表图与报告，在源库变化或服务重启后仍准确重读、选择范围并导出完整 Markdown/PDF；独立于 Agent 使用，重试和并发编辑不丢失已存内容。 | [规格](archive/feat-diagnosis-artifacts.md) |
-| [x] | 外置 Agent 诊断与 Skills (`diagnosis-skills`) | P1 | 让使用通用 Agent 的网络分析用户复用领域方法，通过标准工具连续调查并在产物页面或支持的内嵌图形中选择追问，得到可核查的事实、候选原因和可保存报告；真实 DNS 评测与宿主验收界定效果，共享技能和评测依据供专用 Agent 使用。 | [归档](archive/feat-diagnosis-skills.md) |
-| [x] | 诊断模型配置与正式交付 (`diagnosis-model-release`) | P1 | 让外置诊断的部署者和验收人员从正式管理的模型/网关配置及可复建分发包启动宿主和复验接入，消除开发机临时配置依赖，并在不分发秘密的前提下核对配置、Skills与工具的发布身份。 | [归档](archive/feat-diagnosis-model-release.md) |
-| [x] | 独立部署的专用诊断 Agent (`diagnosis-agent`) | P1 | 让部署者独立运行 FlowSQL 诊断 Agent，使程序客户端持续提问、补充和取消调查，得到按主体隔离、状态可观察、断连或重启后能核对继续且不重复写入的证据化结果；实测选择运行时，共用标准工具、Skills 和报告能力。 | [归档](archive/feat-diagnosis-agent.md) |
-| [x] | 交互诊断工作台与探索联动 (`diagnosis-workspace`) | P1 | 让用户从独立工作台或探索选区进入同一会话，核对表图与结论、选择追问并编辑保存及导出报告，也能将历史证据带回探索继续分析；保持来源、筛选和观测依据准确，独立与内嵌部署共用体验。 | [归档](archive/feat-diagnosis-workspace.md) |
-| [x] | 面向 Agent 的来源发现与关联证据 (`agent-source-correlation`) | P1 | 让面对多表问题的程序及内外 Agent 从已授权数据域发现来源、核对真实关联条件并取得有界关联证据，无需用户预先猜表名；保证权限、完整性、资源预算和多来源依据可复核，并可独立保存、重读与导出。 | [规格](archive/feat-agent-source-correlation.md) |
-| [x] | 可观察、可干预的持续调查 (`diagnosis-investigation`) | P1 | 让诊断用户仅描述问题、时间和对象即可开始自主调查，看到实际采用的 Skill、动作目的、工具状态及证据，并能在运行中补充、暂停和继续；保证关注点不替代授权范围、过程可恢复、操作不重复，报告按需生成。 | [归档](archive/feat-diagnosis-investigation.md) |
-| [x] | 问题驱动的诊断 Agent 工作台 (`diagnosis-agent-experience`) | P1 | 让 FlowSQL 用户获得已认可原型对应的正式明暗主题与连续调查体验，从问题进入、查看过程和 Skill、按需展开证据并中途纠偏；衔接真实身份与服务状态，保留独立/探索入口、历史恢复和报告编辑导出，消除选表前置及空白结果常驻栏。 | [规格](archive/feat-diagnosis-agent-experience.md) |
+| [ ] | NPM HTTP/1 性能与请求特征补强 (`npm-http1-observability`) | P1 | 让排查明文 Web 服务性能及可疑请求的用户，在已有事务关联、状态和头部时延之外，取得 User-Agent、请求/响应大小及消息传输时间等可核对事实，支持访问特征、流量开销和慢事务分析；同步结果查询与数据说明，明确头部/正文/线上字节口径、缺失与截断边界，不解密 HTTPS，不以特征命中代替攻击结论。 | 待创建 |
+| [ ] | NPM TLS 指纹与可见证书分析 (`npm-tls-security-metadata`) | P1 | 让调查 TLS 连接及安全配置的用户，在已有 Hello 观测基础上取得可复核的 JA3/JA3S、可见证书主题/颁发者/有效期和版本/套件事实，用于连接特征对比、证书到期与弱配置核查；同步结果查询与数据说明，明确各 TLS 版本的可见性和不完整原因，不将 TLS 1.3 加密证书视为可直接读取，不把被动观测等同证书信任验证或完整握手成功。 | 待创建 |
+| [ ] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关分析以及 PCA、ANOVA、卡方和回归等探索方法，减少重复编写 Python 算子；交付可发现、可配置、可编排的算子及明确的输入要求、结果口径与统计适用条件，复用已有运行和契约体系，具体算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | 待创建 |
+| [ ] | SQL 跨通道聚合与时间窗口 (`sql-aggregation-windows`) | P2 | 让处理 DataFrame、数据库结果和结构化流的分析用户，以一致的分组、聚合和时间窗口表达获得可比较的指标，减少依赖源库方言及专用算子配置；交付声明支持范围内的计算能力和清晰的时间、NULL、窗口完成及结果口径，保留可用的源端执行能力，不将 SQL 简写或任意原始包来源视为已有聚合支持。 | 待创建 |
+| [ ] | 分析结果与后续算子衔接 (`analysis-result-composition`) | P2 | 让从 NPM 事实继续进行基线或统计分析的用户，在支持的链路中减少手工落库、另起任务和字段整理；交付可显式选择结果实体并衔接后续算子的 SQL 编排能力，使 Schema、累计/增量口径、时间进度和结束条件可核对，优先核实 NPM 与 Baseliner 的衔接，不承诺任意算子直接串联。 | 待创建 |
+| [ ] | SQL 直接来源引用与通道简写 (`sql-source-shorthand`) | P2 | 让使用已部署采集能力的 SQL 用户，可直接引用执行节点可见的网卡，例如 `FROM netadapter.eth0`，减少先到管理页创建来源的步骤；交付沿用当前 SQL 的按需通道准备、可查看的实际来源/配置及明确失败反馈，既有具名通道优先，自动创建的配置来源和生命周期可解释，不把简写扩大为任意出口兼容或网卡能力保证。 | 待创建 |
+| [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P2 | 让已经完成查询与绘图的分析用户，能够在刷新、重启或再次分析时恢复并复用成果，减少重复配置；交付可保存、恢复和复用的分析方案，包含来源、查询、参数、图表及相关版本引用，并明确来源或结构变化对复用的影响；复用已有诊断证据/报告能力的可用基础，保持普通探索方案自身的轻量使用和独立访问、升级边界。 | 待创建 |
+
 
 ---
 
@@ -74,6 +58,7 @@
 | [x] | C++ 算子源码目录归位 (`operator-source-layout`) | P1 | 建立独立的 C++ 业务算子源码根目录，将 `npm_basic` 与通用能力插件分离，同时保持内置算子和运行时契约不变。 | [归档](archive/feat-operator-source-layout.md) |
 | [x] | 数据库平台 (`database-platform`) | P0 | 提供数据库插件、驱动、连接池、多数据库读写和 SQL 过滤闭环。 | [归档](archive/feat-database-platform.md) |
 | [x] | 测试环境可重复执行与预防约束 (`test-environment`) | P1 | 面向本地开发、WSL/Docker 及后续任务的数据库与 Kafka 回归，预防连接/认证配置分散、依赖准备遗漏、网络路径不确定和环境失败误计通过；交付统一运行时配置、数据库/Kafka 及必要身份服务的隔离夹具、执行前真实连接认证与依赖预检、一致的测试入口和新测试接入规则，使新终端及重复执行无需手工拼接配置，所需依赖不可用时有界失败并准确归因，完整验收可证明全部必需用例实际执行，并区分 Kafka 元数据验证与实际读写权限。 | [归档](archive/feat-test-environment.md) |
+| [x] | 当前实现统一与兼容冗余清理 (`current-implementation-cleanup`) | P1 | 面向产品尚未上线阶段的开发与维护者，消除旧接口、旧格式兼容分支及自有版本命名造成的重复维护，让实现、调用方、测试和文档统一使用当前契约；保留产品版本与构建发布身份，既有数据经备份和一次性整理后继续可查询、可恢复。 | [规格](archive/feat-current-implementation-cleanup.md) |
 
 ### 任务、通道与 Web 管理
 
@@ -87,6 +72,24 @@
 | [x] | FlowSQL 阶段化过滤管线 (`stage-filter-pipeline`) | P0 | 支持 source 与每级 operator 输出的类型化 WHERE，以 Arrow 统一执行并允许 channel/operator 做精确谓词下推。 | [归档](archive/feat-stage-filter-pipeline.md) |
 | [x] | 流式算子时间驱动 (`stream-time-drive`) | P0 | 让实时有状态算子在暂时无包、持续繁忙及输出背压期间仍能获得版本化时间通知并按期维护；正常 EOF 单次终结且错误/取消不伪装成 EOF，使 `npm.basic` 可按最早截止时间驱动同一任务内全部已启用模块而不受当前观察结果影响。 | [归档](archive/feat-stream-time-drive.md) |
 | [x] | 配置资源通道 (`config-channel`) | P1 | 让需要跨任务复用静态规则、映射或字典的用户和算子不再绑定各自的本地配置目录；交付 JSON/YAML/XML 文件上传、具名配置通道、永久保存、重启恢复和不可变递增版本，消费者可用 `config.<name>@<revision>` 精确取得带格式、业务 Schema 与内容摘要的只读快照；不把配置通道作为普通 SQL 数据面或密钥管理系统。 | [归档](archive/feat-config-channel.md) |
+| [x] | SQL 统一采集、分析与输出指引 (`sql-workflow-guidance`) | P1 | 让使用 SQL 构建采集、分析和输出流程的用户，能够依据与当前实现一致的能力说明发现可用通道与算子、选择执行入口并编写可运行语句；以现有 SELECT … USING … THEN … INTO … 语法更新愿景，补齐能力发现、示例与执行边界说明，避免旧语法和实际行为不一致造成误用。 | [归档](archive/feat-sql-workflow-guidance.md) |
+
+### 数据标准、字典与说明
+
+标准、字典、通道与算子契约及就地阅读能力已经交付；责任边界见[数据语义 Epic](specs/epic-data-semantics-dictionary.md)。NPM 领域内容列在“NPM 分析与结果管理”。
+
+| 状态 | Feature | 优先级 | 目标 | 归档规格 |
+| --- | --- | --- | --- | --- |
+| [x] | 标准与字典管理 (`data-semantics-registry`) | P1 | 让数据维护者和程序调用方集中创建、查询、补充与复用数据标准和字典，获得持久化、精确版本、历史及引用关系可追溯的统一定义；交付统一管理页面和符合 JSON Schema / OpenAPI 的 HTTP 契约，使人工编辑与程序读取使用同一份内容。 | [规格](archive/feat-data-semantics-registry.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#data-semantics-registry) |
+| [x] | 通道数据字典生成与绑定 (`channel-data-dictionary`) | P1 | 让接入 Kafka 结构化数据、CSV/DataFrame 和已有数据库表的用户，从实际字段配置或结构自动获得默认字典，并能补充语义、引用标准及按数据集绑定版本；结构变化时保留人工说明并显式核验差异，减少重复填写和错误沿用。 | [规格](archive/feat-channel-data-dictionary.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#channel-data-dictionary) |
+| [x] | 算子输入输出契约 (`operator-data-contract`) | P1 | 让内置及扩展算子的作者和使用者明确输入要求、参数影响与输出含义，通过注册或上传携带契约、调用时绑定字段角色及已声明的转换规则产生结果字典；输出版本可追溯，无法推导的语义明确保留为未知，避免中间数据失去含义。 | [规格](archive/feat-operator-data-contract.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#operator-data-contract) |
+| [x] | 通道与算子说明管理 (`metadata-description-query`) | P1 | 让使用者在具体通道实例上直接查看和补充数据说明、在具体算子上查看契约和维护调用说明，未来模型通过同一结构化接口发现对象并正确调用；移除独立“标准与字典”主导航，系统处理内部字典与绑定，复用已有执行契约和版本依据，使日常使用无需建立标准或手填内部身份。 | [规格](archive/feat-metadata-description-query.md) |
+| [x] | 通道说明配置重构与精简 (`channel-description-refinement`) | P1 | 让维护数据库表、DataFrame 和结构化 Kafka 通道说明的用户，以紧凑字段表填写说明、必要单位、时间解释和可选关联，消除高级状态与来源表单的填写负担；系统维护内部映射并保留既有语义与精确版本，使未来程序和模型能读取明确的时间与关联信息，暂不包含复杂指标自动计算。 | [规格](archive/feat-channel-description-refinement.md) |
+| [x] | 通道说明默认初始化 (`channel-description-default-initialization`) | P1 | 让配置通道字段关联的用户直接选择已知结构目标，系统建立默认说明并提供精确目标字段；已有关联优先展示管理列表，字段设置和辅助说明分别对齐，减少页面切换及误操作。 | [规格](archive/feat-channel-description-default-initialization.md) |
+| [x] | 算子契约说明重构与精简 (`operator-description-refinement`) | P1 | 让 Python、内置及 C++ 算子的使用者和未来模型依据与真实实现核对后的契约，通过同一精简接口理解用途、输入、参数、输出、限制与示例，并在简洁页面直接维护说明；纠正有证据的声明错误，完整机器契约与本地文字分别保存，复杂规则按需读取、未知保持明确，Python 源码在前、契约入口在后，本次重构不要求向后兼容。 | [规格](archive/feat-operator-description-refinement.md) |
+| [x] | 静态说明读取与展示优化 (`data-semantics-read-optimization`) | P1 | 让频繁阅读标准、字典和算子契约的用户、任务执行器及未来模型调用方，快速取得静态定义与同版本局部说明，消除小摘要因反复处理大契约造成的秒级等待并降低任务准备开销；通过通用分层页面完整展示字段、参数、条件和关联，提供对象内 JSON 下载，保留实时来源核验、人工补充与精确历史，使程序读取和日常阅读共用可靠内容。 | [归档](archive/feat-data-semantics-read-optimization.md)；[责任边界](specs/epic-data-semantics-dictionary.md#data-semantics-read-optimization) |
+| [x] | 工作台与探索中的说明增强 (`data-semantics-consumption`) | P1 | 让频繁编写 SQL、查询及绘图的用户在使用数据时就地查阅说明，减少页面切换；复用对象描述接口提供同步 DESC 快捷查询、结果/探索字段说明及可追溯的已支持来源关系，未知表达式保持未知；作为独立体验增强，不作为普通程序或模型调用的前置条件。 | [归档](archive/feat-data-semantics-consumption.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#data-semantics-consumption) |
+| [x] | 统一说明 JSON 阅读窗口 (`data-semantics-json-reading`) | P1 | 让工作台与探索用户在独立弹框中阅读、复制和下载完整说明，将状态、未知属性、字段及精确依据统一为有语法高亮的 JSON，消除页面纵向铺陈和阅读割裂。 | [归档](archive/feat-data-semantics-json-reading.md) |
 
 ### 数据探索与可视化
 
@@ -98,6 +101,22 @@
 | [x] | 图表选择与字段语义优化 (`visualization-chart-authoring`) | P1 | 让数据库探索用户在默认界面直接选择全部非地图图表，按图表需要选择字段，并仅用一个数值字段绘制由源库计算的直方图。 | [规格](archive/feat-visualization-chart-authoring.md) |
 | [x] | 时间统计探索 (`visualization-statistics`) | P1 | 让需要按时间比较趋势及统计不同值数量的数据库用户，在同一工作区使用日/月时间桶与去重计数；依赖已有探索与图表选择能力，四库分别执行原生 SQL，空值及时间语义明确；直方图与数值分箱由 visualization-chart-authoring 交付。 | [归档](archive/feat-visualization-statistics.md) |
 | [x] | DataFrame 探索可视化 (`visualization-dataframe`) | P1 | 让需要探索 FlowSQL 中间结果或算子结果的用户，在同一工作区对命名 DataFrame 的不可变快照观察趋势、分布与变量关系，主动刷新数据版本，且已取得的数据不会因生产任务结束而悬空；复用已有探索工作区与计算契约，首版通过同机 Arrow IPC 接入并独立计算。 | [归档](archive/feat-visualization-dataframe.md) |
+
+### 智能化分析与诊断
+
+让用户从问题出发，通过 Agent 发现数据、关联证据并持续调查，获得可核查的分析结论与报告。支撑这一目标的受控查询、Skills、外置与专用 Agent、跨源关联、证据报告和交互工作台已交付，见[交互式异常诊断 Epic](specs/epic-llm-skill-diagnosis.md)；[历史分析报告](../docs/archive/2026-11-25-llm-skill-diagnosis-analysis.md)保留设计依据。诊断会话及证据保存的范围独立于普通探索方案复用和长期采集任务恢复。
+
+| 状态 | Feature | 优先级 | 目标 | 归档规格 |
+| --- | --- | --- | --- | --- |
+| [x] | 受控数据与 MCP 接入 (`agent-data-access`) | P1 | 让普通程序及内外 Agent 按各类通道的真实能力和获准范围取得有界、可取消、可核对且能可靠交给后续保存的结果，避免直连存储和重试重复执行；MCP 跨业务独立部署，优先由 Python 适配协议，业务与数据执行沿用 FlowSQL。 | [归档](archive/feat-agent-data-access.md) |
+| [x] | 诊断证据、图表与报告 (`diagnosis-artifacts`) | P1 | 让分析用户和程序把真实结果可靠保存为有访问边界的证据、交互表图与报告，在源库变化或服务重启后仍准确重读、选择范围并导出完整 Markdown/PDF；独立于 Agent 使用，重试和并发编辑不丢失已存内容。 | [规格](archive/feat-diagnosis-artifacts.md) |
+| [x] | 外置 Agent 诊断与 Skills (`diagnosis-skills`) | P1 | 让使用通用 Agent 的网络分析用户复用领域方法，通过标准工具连续调查并在产物页面或支持的内嵌图形中选择追问，得到可核查的事实、候选原因和可保存报告；真实 DNS 评测与宿主验收界定效果，共享技能和评测依据供专用 Agent 使用。 | [归档](archive/feat-diagnosis-skills.md) |
+| [x] | 诊断模型配置与正式交付 (`diagnosis-model-release`) | P1 | 让外置诊断的部署者和验收人员从正式管理的模型/网关配置及可复建分发包启动宿主和复验接入，消除开发机临时配置依赖，并在不分发秘密的前提下核对配置、Skills与工具的发布身份。 | [归档](archive/feat-diagnosis-model-release.md) |
+| [x] | 独立部署的专用诊断 Agent (`diagnosis-agent`) | P1 | 让部署者独立运行 FlowSQL 诊断 Agent，使程序客户端持续提问、补充和取消调查，得到按主体隔离、状态可观察、断连或重启后能核对继续且不重复写入的证据化结果；实测选择运行时，共用标准工具、Skills 和报告能力。 | [归档](archive/feat-diagnosis-agent.md) |
+| [x] | 交互诊断工作台与探索联动 (`diagnosis-workspace`) | P1 | 让用户从独立工作台或探索选区进入同一会话，核对表图与结论、选择追问并编辑保存及导出报告，也能将历史证据带回探索继续分析；保持来源、筛选和观测依据准确，独立与内嵌部署共用体验。 | [归档](archive/feat-diagnosis-workspace.md) |
+| [x] | 面向 Agent 的来源发现与关联证据 (`agent-source-correlation`) | P1 | 让面对多表问题的程序及内外 Agent 从已授权数据域发现来源、核对真实关联条件并取得有界关联证据，无需用户预先猜表名；保证权限、完整性、资源预算和多来源依据可复核，并可独立保存、重读与导出。 | [规格](archive/feat-agent-source-correlation.md) |
+| [x] | 可观察、可干预的持续调查 (`diagnosis-investigation`) | P1 | 让诊断用户仅描述问题、时间和对象即可开始自主调查，看到实际采用的 Skill、动作目的、工具状态及证据，并能在运行中补充、暂停和继续；保证关注点不替代授权范围、过程可恢复、操作不重复，报告按需生成。 | [归档](archive/feat-diagnosis-investigation.md) |
+| [x] | 问题驱动的诊断 Agent 工作台 (`diagnosis-agent-experience`) | P1 | 让 FlowSQL 用户获得已认可原型对应的正式明暗主题与连续调查体验，从问题进入、查看过程和 Skill、按需展开证据并中途纠偏；衔接真实身份与服务状态，保留独立/探索入口、历史恢复和报告编辑导出，消除选表前置及空白结果常驻栏。 | [规格](archive/feat-diagnosis-agent-experience.md) |
 
 ### 流量采集与报文处理
 
@@ -137,6 +156,7 @@
 | [x] | NPM 按 IPv4/IPv6 分析与存储 (`npm-ip-family-pipeline`) | P1 | 为用 npm.basic 分析并保存混合 IPv4/IPv6 离线或实时流量的用户，消除 IPv4 为 IPv6 最大表示、端口嵌套及字符串中间结果承担的存储成本；交付分族地址、会话、分析实体和物理数据库表，使两族在同一任务内正确处理、分别查询，并以真实容量与成本证据验收。 | [规格](archive/feat-npm-ip-family-pipeline.md) |
 | [x] | NPM 分族链路吞吐与分配优化 (`npm-ip-family-throughput`) | P1 | 为用 npm.basic 分析混合 IPv4/IPv6 离线或实时流量的用户，降低分族后的逐包分配、重复会话访问、结束快照和单行结果编码成本；交付更高的处理吞吐，保留分族空间、原始处理顺序、三万会话容量、默认预算及全部启用实体的正确输出和持久化。 | [规格](archive/feat-npm-ip-family-throughput.md) |
 | [x] | NPM ClickHouse 列式批量写入优化 (`npm-clickhouse-columnar-write`) | P1 | 为用 ClickHouse 留存 NPM 分析结果的用户，消除列式结果被展开为逐字段 URL 参数造成的写入开销；交付预算受控、同步可见的 ArrowStream 批量写入与连接复用，以同配置结果行/秒和字节/秒证明收益，保留 MergeTree、Schema、全部实体和失败/排空语义。 | [规格](archive/feat-npm-clickhouse-columnar-write.md) |
+| [x] | NPM 数据与算子说明 (`npm-data-semantics`) | P1 | 让查询 NPM 结果的用户及未来诊断程序，从具体结果对象取得经生产实现核对的字段、时间、方向、NULL/有效性、修订及必要关联说明，减少误判和重复累计；优先复用已交付模型和机制，提供十二个实体的默认领域内容及有限 PCAP/PCAPNG→SQLite/MySQL/PostgreSQL/ClickHouse 托管结果关联，说明机制通过通用结构接口支持后端扩展；初始构建阶段不承担与当前代码的兼容，不扩展公共语义系统、协议指标或实时/容器矩阵。 | [归档](archive/feat-npm-data-semantics.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#npm-data-semantics) |
 
 ### 基线分析与预测
 
@@ -163,14 +183,16 @@
 
 ## 长远规划
 
-以下八项 Feature 暂不纳入近期主线，保留待办状态及已有规格，后续按实际需求重新评估。
-前三项为后续应用与可靠性能力，维持 P2；其余五项保持 P3。表格次序表示长远规划中的相对顺序，不代表近期实施安排。
+以下 Feature 暂不纳入近期主线，保留待办状态及已有规格，后续按实际需求重新评估。
+通用模型与规则告警目前只明确目标能力，暂不冻结算法清单、技术路线或实施细节。
+native AF_XDP 零拷贝、DPDK 采集及跨进程接入继续维持 P3；表格次序不代表近期实施安排。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
 | [ ] | 长期任务生命周期与恢复 (`durable-task-lifecycle`) | P2 | 让持续采集与分析的部署者能够管理长期任务，并在主动暂停或故障中断后明确判断可恢复范围与数据连续性；区分任务定义、一次运行和可恢复状态，按来源与算子的实际能力提供生命周期控制、恢复策略和可观察的执行状态，明确续跑、重放、重新运行及不可补回的数据边界。 | 待创建 |
-| [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P2 | 让已经完成查询与绘图的分析用户，能够在刷新、重启或再次分析时恢复并复用成果，减少重复配置；交付可保存、恢复和复用的分析方案，包含来源、查询、参数、图表及相关版本引用，并明确来源或结构变化对复用的影响；保持轻量探索和独立访问、升级边界。 | 待创建 |
 | [ ] | 原始报文保存与调查 (`packet-evidence-investigation`) | P2 | 让网络调查用户能够从分析结果定位相关原始报文，复核会话与协议事实并取得调查所需证据；首期围绕已有 PCAP 与分析结果建立来源关联、按条件检索、证据回溯及导出路径，明确原始数据未保留、缺失或过期时的可用边界；实时滚动留包与存储策略后续作为独立能力规划。 | 待创建 |
+| [ ] | 通用模型训练、评估与推理 (`model-lifecycle`) | P3 | 让需要流量分类、异常检测或模式识别的分析用户，将有价值的模型从训练和评估延续到保存、管理及重复推理，形成结果可追溯、可复用的分析能力；当前场景与契约尚需澄清，后续再确定算法范围和技术路线，不将已有 Baseline 模型能力等同通用模型平台。 | 待明确后创建 |
+| [ ] | 规则检测与告警闭环 (`rule-detection-alerting`) | P3 | 让持续关注网络性能与安全异常的用户，将已有协议事实、统计或基线结果转化为可复用的检测条件与可追溯告警，并交付给使用者或外部系统，减少反复人工查询；当前聚焦检测、告警与结果交付的能力目标，后续再明确规则体系、告警生命周期、通知方式及集成范围。 | 待明确后创建 |
 | [ ] | NPM 快速网卡采集通道 (`npm-af-xdp-native-zerocopy`) | P3 | 让具备 native XDP 与网卡零拷贝支持的 Linux 部署获得独立的快速直接采集入口，复用公共 packet、身份、生命周期与安全进度契约，并可验证驱动/队列能力、UMEM 回收和真实收包性能；通道名称待定（候选 netdirect），不以名称承诺固定速度。 | 待创建 |
 | [ ] | NPM DPDK 运行环境与设备管理 (`npm-dpdk-runtime`) | P3 | 提供 DPDK EAL、hugepage、PCI/VFIO、NUMA、核心绑定、设备发现、能力探测和启动诊断；不包含 NPM 分析和跨进程数据面。 | 待创建 |
 | [ ] | NPM 用户态高吞吐采集通道 (`npm-dpdk-capture`) | P3 | 让已配置 DPDK 运行环境的采集部署通过独立通道取得单进程持续收包能力，复用公共采集契约并可验证端口/队列范围、缓冲回收、时间戳及背压/丢包统计；通道名称待定（候选 netengine），不强制以 Linux 网卡名选择设备，不包含 Primary/Secondary。 | 待创建 |
