@@ -194,6 +194,8 @@ def main():
         private.chmod(0o600)
         script = "export_browser.mjs" if export_mode else "browser.mjs"
         subprocess.run([node, str(Path(__file__).with_name(script)), str(private), str(evidence)], check=True, timeout=180 if export_mode else 120)
+        if not export_mode:
+            subprocess.run([node, str(Path(__file__).with_name('apps_browser.mjs')), str(private), str(evidence)], check=True, timeout=90)
         for data_id, digest in saved_hashes.items():
             assert call("get_evidence", {"evidence_id": data_id})["content_sha256"] == digest
         if export_mode:

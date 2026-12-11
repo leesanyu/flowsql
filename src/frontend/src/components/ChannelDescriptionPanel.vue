@@ -1,18 +1,18 @@
 <template>
-  <section class="channel-description" data-testid="channel-description">
+  <section class="channel-description ui-native-form" data-testid="channel-description">
     <template v-if="readOnly">
       <div class="heading"><h3>通道说明 · 只读</h3><button v-if="!initialObservation" :disabled="busy" @click="refresh">重试读取</button></div>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <UiFeedback :message="error" title="通道说明操作未完成" />
       <ChannelDescriptionReading v-if="observation" :observation="observation" />
     </template>
     <template v-else>
     <div class="heading"><h3>数据说明</h3><div class="heading-actions"><button :disabled="busy || !observation?.description.document" @click="download">下载 JSON</button><button :disabled="busy || observation?.structure.state !== 'known'" @click="save">保存</button><button :disabled="busy" @click="refresh">刷新</button></div></div>
     <p class="subject">{{ locator.name }}<template v-if="locator.table"> / {{ locator.schema ? locator.schema + '.' : '' }}{{ locator.table }}</template></p>
-    <p v-if="error" role="alert">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
+    <UiFeedback :message="error" title="通道说明操作未完成" /><p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="busy && !observation" role="status">正在读取当前结构与说明…</p>
     <p v-if="loadingDataFrame" role="status">正在加载 DataFrame，完成后展示当前字典…</p>
     <p v-else-if="observation?.structure.state === 'pending'" role="status">结构尚未加载；点击“刷新”重试加载并读取说明。</p>
-    <p v-if="observation" class="reading-basis">{{ descriptionSource }}<template v-if="observation.basis.dictionary_ref"> · {{ observation.basis.dictionary_ref }}</template> · {{ descriptionState }}</p>
+    <p v-if="observation" class="reading-basis">{{ descriptionSource }} · {{ descriptionState }}</p>
     <p v-if="observation?.structure.state === 'unsupported'">{{ observation.structure.reason }}</p>
     <p v-if="observation?.description.state === 'needs_review'" role="status">来源或绑定需要核对；已有说明与草稿已保留。</p>
     <template v-if="observation?.structure.state === 'known'">
@@ -22,8 +22,7 @@
           <div><label for="row-meaning">一行表示什么（可选）</label><div class="description-editor"><textarea v-auto-grow id="row-meaning" aria-label="一行表示什么" :value="value('row_meaning')" @input="edit('row_meaning', $event.target.value)" /></div></div>
         </div>
         <div class="object-summary"><span>行语义</span><SemanticValue :value="observation.description.document?.entity?.row_semantics" /></div>
-        <details ref="objectDetails" class="object-semantics" data-testid="object-semantics" @toggle="readObjectDetails">
-          <summary>对象语义与关联<template v-if="relations.length">（{{ relations.length }}）</template></summary>
+        <UiDetails ref="objectDetails" class="object-semantics" data-testid="object-semantics" :title="'对象语义与关联' + (relations.length ? '（' + relations.length + '）' : '')" @open="readRelationTargets"><div data-testid="object-semantics-content">
           <dl><template v-for="k in ['identity_fields','revision_field','time_fields','limitations']" :key="k"><dt>{{ labels[k] }}</dt><dd :data-entity-semantic="k"><SemanticValue :value="observation.description.document?.entity?.[k]" :field-names="fieldNames" /></dd></template></dl>
           <h4>关联关系</h4>
           <SemanticValue v-if="!relations.length" :value="observation.description.document?.entity?.relations" />
@@ -33,7 +32,7 @@
             <p v-for="(id,name) in relation.field_map" :key="name">{{ name }} → {{ relationTargets[relation.dictionary_ref]?.document?.fields.find(f => f.field_id === id)?.name || id }}</p>
             <code>{{ relation.dictionary_ref }}</code>
           </article>
-        </details>
+        </div></UiDetails>
         <div v-show="!fieldsCollapsed" class="field-toolbar"><input v-model="filter" type="search" aria-label="搜索字段名" placeholder="搜索字段名…" /><span>{{ visibleFields.length }} / {{ observation.structure.fields?.length || 0 }} 字段</span></div>
         <div class="fields-scroll">
           <table class="fields"><thead><tr><th>字段 / 类型</th><th>单位</th><th>时间</th><th><div class="field-header-actions"><span>关联</span><button type="button" :title="fieldsCollapsed ? '展开字段表' : '收起字段表'" :aria-label="fieldsCollapsed ? '展开字段表' : '收起字段表'" :aria-expanded="!fieldsCollapsed" @click="fieldsCollapsed = !fieldsCollapsed"><el-icon aria-hidden="true"><ArrowDown v-if="fieldsCollapsed" /><ArrowUp v-else /></el-icon></button></div></th></tr></thead>
@@ -59,11 +58,11 @@
                   <p v-if="timeConfig(f.name).mode === 'unix_timestamp'" class="supplement">基准：Unix epoch<template v-if="timeConfig(f.name).timezone"> · 时区：{{ timeConfig(f.name).timezone }}</template></p>
                   <label v-if="timeConfig(f.name).mode === 'datetime'">时区（可选）<input :aria-label="f.name + ' 时区'" :value="timeConfig(f.name).timezone || ''" placeholder="未指定时区" @input="editTime(f.name, 'timezone', $event.target.value)" /></label>
                   <p v-if="timeFacts(f.name).conflict" role="status">来源时间事实与已有声明不同；原声明保留，请核对后修改。</p>
-                  <details v-if="timeConfig(f.name).unsupported" class="time-definition"><summary>查看时间定义</summary><p class="supplement">{{ timeSummary(effectiveTime(f.name)) }}</p></details>
+                  <UiDetails v-if="timeConfig(f.name).unsupported" title="查看时间定义"><p class="supplement">{{ timeSummary(effectiveTime(f.name)) }}</p></UiDetails>
                 </td>
                 <td class="field-relation"><a v-for="i in fieldRelationIndices(f.name)" :key="i" :href="'#object-relation-' + i" @click.prevent="openRelation(i)">查看关联 {{ i + 1 }}</a></td>
               </tr>
-              <tr class="field-description-row"><td colspan="4"><div class="description-editor"><textarea v-auto-grow :aria-label="f.name + ' 字段说明'" placeholder="字段说明" :value="fieldValue(f.name, 'definition')" @input="editField(f.name, 'definition', $event.target.value)" /><p v-if="timeDescription(effectiveTime(f.name), fieldValue(f.name, 'definition'))" class="supplement">时间含义：{{ timeDescription(effectiveTime(f.name), fieldValue(f.name, 'definition')) }}</p><p v-for="note in fieldNotes(f.name, ['value_domain', 'aggregation'])" :key="note" class="supplement">{{ note }}</p></div><p v-for="note in fieldNotes(f.name, ['null_meaning', 'validity'])" :key="note" class="supplement">{{ note }}</p><details class="field-semantics" :data-field-semantics="f.name"><summary>完整字段语义</summary><dl><template v-for="k in semanticKeys.field" :key="k"><dt>{{ labels[k] }}</dt><dd :data-field-semantic="k"><SemanticValue :value="originalField(f.name)?.[k]" :field-names="fieldNames" /></dd></template></dl></details></td></tr>
+              <tr class="field-description-row"><td colspan="4"><div class="description-editor"><textarea v-auto-grow :aria-label="f.name + ' 字段说明'" placeholder="字段说明" :value="fieldValue(f.name, 'definition')" @input="editField(f.name, 'definition', $event.target.value)" /><p v-if="timeDescription(effectiveTime(f.name), fieldValue(f.name, 'definition'))" class="supplement">时间含义：{{ timeDescription(effectiveTime(f.name), fieldValue(f.name, 'definition')) }}</p><p v-for="note in fieldNotes(f.name, ['value_domain', 'aggregation'])" :key="note" class="supplement">{{ note }}</p></div><p v-for="note in fieldNotes(f.name, ['null_meaning', 'validity'])" :key="note" class="supplement">{{ note }}</p><UiDetails title="完整字段语义" :data-field-semantics="f.name"><dl :data-field-semantics-content="f.name"><template v-for="k in semanticKeys.field" :key="k"><dt>{{ labels[k] }}</dt><dd :data-field-semantic="k"><SemanticValue :value="originalField(f.name)?.[k]" :field-names="fieldNames" /></dd></template></dl></UiDetails></td></tr>
             </template></tbody>
           </table>
           <p v-if="!fieldsCollapsed && !visibleFields.length && filter">没有匹配的字段；清空搜索可恢复全部字段。</p>
@@ -71,20 +70,22 @@
       </fieldset>
       <button v-if="changedBasis" :disabled="busy" @click="rebase">核对后使用当前版本继续编辑</button>
     </template>
-    <div v-if="relationField" class="relation-modal" role="dialog" aria-modal="true" aria-label="新增关联" tabindex="-1" @click.self="relationField = ''" @keydown.esc="relationField = ''">
+    <el-dialog :model-value="!!relationField" title="新增关联" width="720px" append-to-body destroy-on-close @close="relationField = ''">
       <div class="relation-modal-content">
         <div class="relation-modal-heading"><h4>新增关联</h4><button aria-label="关闭关联编辑" @click="relationField = ''">关闭关联</button></div>
-        <ChannelRelationEditor :model-value="relations" :source-fields="observation.structure.fields" :field-name="relationField" :targets="relationTargets" :draft-key="key()" start-new @update:model-value="changes.relations = $event" @target="rememberTarget" />
+        <ChannelRelationEditor v-if="relationField" :model-value="relations" :source-fields="observation.structure.fields" :field-name="relationField" :targets="relationTargets" :draft-key="key()" start-new @update:model-value="changes.relations = $event" @target="rememberTarget" />
       </div>
-    </div>
-    <details v-if="observation"><summary>技术详情（最近读取结果）</summary><p class="supplement">以下 JSON 为最近读取结果，不包含未保存草稿。</p><button @click="copy">复制 JSON</button><pre data-testid="description-json">{{ prettyJson(observation) }}</pre></details>
+    </el-dialog>
+    <UiDetails v-if="observation" title="技术详情（最近读取结果）" data-testid="description-technical"><div data-testid="description-technical-content"><p class="supplement">以下 JSON 为最近读取结果，不包含未保存草稿。</p><button @click="copy">复制 JSON</button><pre data-testid="description-json">{{ prettyJson(observation) }}</pre></div></UiDetails>
     </template>
   </section>
 </template>
 <script setup>
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
+import UiDetails from './UiDetails.vue'
+import UiFeedback from './UiFeedback.vue'
 import ChannelRelationEditor from './ChannelRelationEditor.vue'
 import SemanticValue from './SemanticValue.vue'
 import ChannelDescriptionReading from './ChannelDescriptionReading.vue'
@@ -128,11 +129,11 @@ const relations = computed(() => {
 })
 const fieldRelations = name => relations.value.filter(r => own(r.field_map, name))
 const fieldRelationIndices = name => relations.value.flatMap((r, i) => own(r.field_map, name) ? [i] : [])
-function openRelation(index) {
+async function openRelation(index) {
   objectDetails.value.open = true
+  await nextTick()
   document.getElementById('object-relation-' + index).scrollIntoView({ block: 'center', inline: 'nearest' })
 }
-function readObjectDetails(event) { if (event.target.open) readRelationTargets() }
 function rememberTarget(exact, document) { relationTargets.value[exact] = { document } }
 async function readRelationTargets() {
   const refs = [...new Set(relations.value.map(r => r.dictionary_ref))]
@@ -271,7 +272,7 @@ async function save() {
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const r = await call('channels/save-description', { locator: props.locator, basis: basis.value, editor_changes: changes.value, confirmations: confirmations.value })
-    if (r.status !== 'applied') { notice.value = `定义已保存：${r.dictionary_ref}；尚未应用：${r.error?.code} ${r.error?.message}。原稿已保留，可重试。`; persist(); return }
+    if (r.status !== 'applied') { notice.value = '定义已保存，尚未应用；原稿已保留，可重试。'; error.value = `${r.dictionary_ref} · ${r.error?.code} ${r.error?.message}`; persist(); return }
     notice.value = '说明已保存'; changes.value = {}; basis.value = r.basis; sessionStorage.removeItem(key())
     await refresh()
   } catch (e) {
@@ -302,10 +303,10 @@ onMounted(async () => {
 .heading-actions { flex-wrap: wrap; display: flex; align-items: center; gap: 8px; flex-shrink: 0; } .heading-actions button { margin: 0; }
 .subject, pre { overflow-wrap: anywhere; } .subject { margin: 4px 0 12px; }
 label { display: block; margin: 6px 0; } .object-notes { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
-input:not([type=checkbox]), textarea, select { box-sizing: border-box; max-width: 100%; width: 100%; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 4px; padding: 6px; }
+input:not([type=checkbox]), textarea, select { box-sizing: border-box; max-width: 100%; width: 100%; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px; }
 select option { color: var(--text-primary); background: var(--bg-card); }
 input::placeholder { color: var(--text-secondary); opacity: 1; } textarea { min-height: 52px; resize: vertical; overflow-y: hidden; } fieldset { border: 0; padding: 0; min-width: 0; }
-.description-editor { min-width: 0; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-card); }
+.description-editor { min-width: 0; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); }
 .description-editor:focus-within { outline: 1px solid var(--el-color-primary); }
 .description-editor textarea { display: block; border: 0; background: transparent; outline: none; }
 .description-editor .supplement { margin: 0; padding: 0 6px 6px; }
@@ -322,16 +323,15 @@ th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px
 .field-details-row .type, .field-details-row .supplement, .field-details-row label { margin: 0 0 6px; }
 .field-description-row td { padding-top: 0; } .field-description-row textarea { width: 100%; }
 .field-description-row textarea::placeholder { color: var(--text-secondary); opacity: 1; }
-.relation-modal { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(0 0 0 / 78%); }
-.relation-modal-content { width: min(720px, calc(100vw - 48px)); max-height: min(720px, calc(100vh - 48px)); overflow: auto; box-sizing: border-box; padding: 16px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 20px 60px rgb(0 0 0 / 45%); }
+.relation-modal-content { min-width: 0; }
 .relation-modal-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .relation-modal-heading h4 { margin: 0; font-size: 16px; }
 .type, .supplement { color: var(--text-secondary); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; } .supplement { margin: 6px 0; }
-pre { white-space: pre-wrap; max-height: 280px; overflow: auto; background: var(--bg-secondary); padding: 10px; }
-button { color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; padding: 7px 12px; margin: 6px 8px 6px 0; cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+pre { white-space: pre-wrap; max-height: 280px; overflow: auto; background: var(--subtle); padding: 10px; }
+button { color: var(--text-primary); background: var(--subtle); border: 1px solid var(--border-color); border-radius: 6px; padding: 7px 12px; margin: 6px 8px 6px 0; cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
 [role=alert] { color: var(--el-color-danger); } [role=status] { color: var(--el-color-primary); } details { margin: 12px 0; } summary { cursor: pointer; }
 .reading-basis { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .object-summary { display: flex; gap: 12px; align-items: baseline; margin: 12px 0; }
-.object-semantics { padding: 10px; background: var(--bg-secondary); border-radius: 6px; }
+.object-semantics { display: inline-flex; margin-block: 8px; }
 dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; } dt { color: var(--text-secondary); } dd { margin: 0; min-width: 0; }
 .object-relation { padding: 12px 0; border-top: 1px solid var(--border-color); overflow-wrap: anywhere; } .object-relation p { margin: 4px 0; }
 .field-title, .semantic-tag { display: block; color: var(--text-secondary); font-size: 12px; margin-top: 4px; }

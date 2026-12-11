@@ -1,47 +1,85 @@
-/* 浅色主题（默认） */
-:root {
-  --nav-bg: #ffffff;
-  --nav-border: #d0d7de;
-  --nav-text: #656d76;
-  --nav-active: #1f2328;
-  --nav-active-bar: #0969da;
+@import '../../webui/style.css';
 
-  --bg-page: #f6f8fa;
-  --bg-card: #ffffff;
-  --border-color: #d0d7de;
-  --text-primary: #1f2328;
-  --text-secondary: #656d76;
-  --accent: #0969da;
+/* Element Plus and console navigation use the shared visual parameters. */
+:root {
+  --el-component-size-small: var(--ui-control-height);
+  --el-color-primary: #0969da;
+  --el-border-radius-base: var(--ui-radius);
+  --el-font-family: var(--ui-font);
+  --el-color-primary-light-9: var(--accent-soft);
+  --nav-bg: var(--bg-card);
+  --nav-border: var(--border-color);
+  --nav-text: var(--text-secondary);
+  --nav-active: var(--text-primary);
+  --nav-active-bar: var(--accent);
 }
 
 /* 深色主题 */
-.dark {
-  --nav-bg: #161b22;
-  --nav-border: #30363d;
-  --nav-text: #8b949e;
-  --nav-active: #e6edf3;
-  --nav-active-bar: #58a6ff;
-
-  --bg-page: #0d1117;
-  --bg-card: #161b22;
-  --border-color: #30363d;
-  --text-primary: #e6edf3;
-  --text-secondary: #8b949e;
-  --accent: #58a6ff;
-
+html.dark {
+  --el-color-primary: #1f6feb;
   /* Element Plus 深色变量覆盖 */
-  --el-bg-color: #161b22;
-  --el-bg-color-page: #0d1117;
-  --el-bg-color-overlay: #1c2128;
-  --el-border-color: #30363d;
-  --el-border-color-light: #21262d;
-  --el-border-color-lighter: #21262d;
-  --el-text-color-primary: #e6edf3;
-  --el-text-color-regular: #8b949e;
+  --el-bg-color: var(--bg-card);
+  --el-bg-color-page: var(--bg-page);
+  --el-bg-color-overlay: var(--subtle);
+  --el-border-color: var(--border-color);
+  --el-border-color-light: var(--border-subtle);
+  --el-border-color-lighter: var(--border-subtle);
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-secondary);
   --el-text-color-secondary: #6e7681;
-  --el-fill-color-blank: #161b22;
-  --el-fill-color: #21262d;
-  --el-fill-color-light: #1c2128;
+  --el-fill-color-blank: var(--bg-card);
+  --el-fill-color: var(--border-subtle);
+  --el-fill-color-light: var(--subtle);
+}
+
+/* Light controls use the same readable semantic colors as the page. */
+html:not(.dark) {
+  --el-bg-color: var(--bg-card);
+  --el-bg-color-page: var(--bg-page);
+  --el-bg-color-overlay: var(--bg-card);
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-primary);
+  --el-text-color-secondary: var(--text-secondary);
+  --el-text-color-placeholder: var(--text-secondary);
+  --el-border-color: #8c959f;
+  --el-border-color-light: var(--border-color);
+  --el-border-color-lighter: var(--border-color);
+  --el-fill-color-blank: var(--bg-card);
+  --el-fill-color-light: var(--subtle);
+  --el-color-primary-light-3: #0550ae;
+  --el-color-primary-dark-2: #033d8b;
+  --el-color-success: var(--success);
+  --el-color-success-light-3: #116329;
+  --el-color-success-dark-2: #0a4b20;
+  --el-color-success-light-8: #aceebb;
+  --el-color-success-light-9: #dafbe1;
+  --el-color-warning: var(--warning);
+  --el-color-warning-light-3: #7d4e00;
+  --el-color-warning-dark-2: #633c01;
+  --el-color-warning-light-8: #eac54f;
+  --el-color-warning-light-9: #fff8c5;
+  --el-color-danger: var(--danger);
+  --el-color-danger-light-3: #a40e26;
+  --el-color-danger-dark-2: #82071e;
+  --el-color-danger-light-8: #ffcecb;
+  --el-color-danger-light-9: #ffebe9;
+  --el-color-info: var(--text-secondary);
+  --el-color-info-light-3: #424a53;
+  --el-color-info-dark-2: #32383f;
+  --el-color-info-light-8: var(--border-color);
+  --el-color-info-light-9: var(--subtle);
+}
+
+html:not(.dark) .el-table {
+  --el-table-text-color: var(--text-primary);
+  --el-table-header-text-color: var(--text-secondary);
+  --el-table-header-bg-color: var(--subtle);
+  --el-table-border-color: var(--border-color);
+  --el-table-row-hover-bg-color: var(--accent-soft);
+}
+
+html:not(.dark) .el-table th.el-table__cell:is(.is-fixed-column--left, .is-fixed-column--right) {
+  background: var(--el-table-header-bg-color);
 }
 
 * {
@@ -56,7 +94,7 @@
 
 html, body, #app {
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--ui-font);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -72,3 +110,53 @@ a {
   color: var(--accent);
   text-decoration: none;
 }
+
+.app-main { min-width: 0; }
+.app-main .page-title, .semantics-page h1 { font-size: 24px; font-weight: 600; line-height: 1.4; margin: 0 0 24px; }
+.app-main h2, .el-dialog h2, .el-drawer h2 { font-size: 16px; font-weight: 600; }
+.el-card { --el-card-border-color: transparent; --el-card-padding: 0px; box-shadow: none !important; background: transparent; }
+.el-card__header { padding: 0 0 16px; border-bottom: 0; }
+.el-card__body { padding: 0; }
+.el-dialog { display: flex; flex-direction: column; max-width: calc(100vw - 32px); max-height: 90dvh; margin-top: 5vh; border-radius: 6px; padding: 24px; }
+.el-dialog.is-fullscreen { max-width: none; max-height: 100dvh; height: 100dvh; margin: 0; }
+.el-dialog__header, .el-dialog__footer { flex-shrink: 0; }
+.el-dialog__body { min-width: 0; min-height: 0; overflow: auto; }
+.el-drawer { max-width: 100vw; }
+.el-table { --el-table-header-bg-color: var(--bg-page); --el-table-bg-color: transparent; --el-table-tr-bg-color: transparent; }
+.el-table .el-table__cell:is(.is-fixed-column--left, .is-fixed-column--right) { background: var(--bg-page); }
+.el-dialog .el-table .el-table__cell:is(.is-fixed-column--left, .is-fixed-column--right), .el-drawer .el-table .el-table__cell:is(.is-fixed-column--left, .is-fixed-column--right) { background: var(--bg-card); }
+.el-form-item { align-items: flex-start; }
+.el-button--small { --el-button-size: var(--ui-control-height); border-radius: var(--ui-radius); }
+.el-button--small, .el-input--small, .el-select--small { font-size: 14px; }
+.el-form-item__label { line-height: 32px; }
+.el-dialog__footer, .el-drawer__footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.el-dialog__footer .el-button + .el-button, .el-drawer__footer .el-button + .el-button { margin-left: 0; }
+.ui-detail-dialog .el-dialog__body { max-height: 65vh; overflow: auto; }
+.ui-detail-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ui-page-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.ui-page-toolbar .el-input { width: min(300px, 100%); }
+@media (max-width: 800px) {
+  .app-main { padding: 16px; }
+  .el-dialog { width: calc(100vw - 32px); margin-top: 5vh; padding: 16px; }
+  .el-drawer { width: min(720px, 100vw) !important; }
+  .el-form-item__content { min-width: 0; }
+}
+
+/* Existing semantic editors share the console form contract. */
+.ui-native-form :is(input, select, textarea, button):not([class*="el-"]) { box-sizing: border-box; max-width: 100%; min-width: 0; font: inherit; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--ui-radius); padding: 4px 8px; line-height: 22px; }
+.ui-native-form :is(input:not([type="checkbox"]):not([type="file"]), select, button):not([class*="el-"]) { min-height: var(--ui-control-height); }
+.ui-native-form input[type="checkbox"] { width: 16px; height: 16px; }
+.ui-native-form select[multiple] { min-height: 96px; }
+.ui-native-form textarea { resize: vertical; }
+.ui-native-form button:not([class*="el-"]) { cursor: pointer; }
+.ui-native-form :is(input, select, textarea, button):disabled { cursor: default; opacity: .6; }
+.ui-native-form h1 { font-size: 24px; font-weight: 600; } .ui-native-form h2 { font-size: 16px; }
+.ui-native-form :is(article, aside, section, fieldset) { min-width: 0; }
+.ui-native-form button.primary { color: white; background: var(--accent); border-color: var(--accent); }
+.ui-detail-body { overflow-wrap: anywhere; }
+.ui-detail-body pre { max-height: 50vh; overflow: auto; padding: 16px; background: var(--subtle); white-space: pre-wrap; }
+.ui-detail-body label { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 16px; margin: 12px 0; }
+.ui-detail-body label:has(input[type="checkbox"]) { display: flex; gap: 8px; }
+.ui-detail-body textarea { width: 100%; }
+.ui-detail-body button:not([class*="el-"]) { margin: 4px 8px 4px 0; }
+@media (max-width: 600px) { .ui-detail-body label { grid-template-columns: 1fr; gap: 8px; } }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
-import { openBrowser } from './browser_support.mjs'
+import { openBrowser, readError } from './browser_support.mjs'
 
 const [direct, host, label, evidence] = process.argv.slice(2)
 const checks = []
@@ -55,7 +55,7 @@ try {
       await select('聚合','sum')
       assert.equal(await evaluate('document.querySelector("select[aria-label=纵轴]").value'), 'f2')
       await click('绘图')
-      await wait(() => evaluate('document.querySelector("[role=alert]")?.textContent.includes("安全")'), 'unsafe integer error')
+      await readError(evaluate, wait, '安全')
       await select('聚合','distinctCount'); await select('纵轴','f1'); await run('day', [[null,1],['2024-02-29',1],['2024-03-01',1],['2025-01-01',0]])
       checks.push(mode + '_error_recovery')
       await select('聚合','none')

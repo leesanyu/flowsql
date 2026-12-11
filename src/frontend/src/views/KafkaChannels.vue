@@ -1,37 +1,39 @@
 <template>
   <div class="kafka-channels" v-loading="loading">
-    <el-alert title="Kafka 支持结构化与原始包接入/发布；原始包发布使用异步 SELECT * FROM netadapter.通道 INTO kafka.通道。连接验证只检查认证和元数据，读写权限由实际任务验证。" type="info" :closable="false" />
     <div class="toolbar">
       <el-button type="primary" @click="openChannel()">新建 Kafka 通道</el-button>
       <el-button @click="openConnection()">新建连接配置</el-button>
       <el-button @click="load">刷新列表</el-button>
-      <span v-if="error" role="alert">{{ error }}</span>
+      <UiDetails title="Kafka 使用说明">Kafka 支持结构化与原始包接入/发布；原始包发布使用异步 SELECT * FROM netadapter.通道 INTO kafka.通道。连接验证只检查认证和元数据，读写权限由实际任务验证。</UiDetails>
+      <UiFeedback v-if="!connectionVisible && !channelVisible" :message="error" title="Kafka 操作未完成" :retry="load" />
     </div>
     <el-tabs v-model="tab">
       <el-tab-pane label="通道" name="channels" />
       <el-tab-pane label="连接配置" name="connections" />
     </el-tabs>
     <el-table :data="filteredRows" row-key="name" class="kafka-list">
-      <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
+      <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip><template #default="{ row }">{{ row.name }} <el-tag v-if="row.in_use" size="small" type="warning">使用中</el-tag></template></el-table-column>
       <el-table-column v-if="tab === 'channels'" prop="role" label="角色" width="90" />
       <el-table-column v-if="tab === 'channels'" prop="topic" label="Topic" min-width="130" />
       <el-table-column v-if="tab === 'channels'" prop="connection_name" label="连接" min-width="130" />
-      <el-table-column prop="security_protocol" label="协议" min-width="140" />
-      <el-table-column prop="sasl_mechanism" label="SASL 机制" min-width="140" />
-      <el-table-column label="配置" min-width="130">
-        <template #default="{ row }">已保存 · r{{ row.revision }}<el-tag v-if="row.in_use" type="warning">使用中</el-tag></template>
-      </el-table-column>
-      <el-table-column label="连接验证" min-width="210"><template #default="{ row }">{{ verificationLabel(row) }}</template></el-table-column>
-      <el-table-column v-if="tab === 'channels'" label="数据能力" min-width="180">
+      <el-table-column v-if="tab === 'connections'" prop="security_protocol" label="协议" min-width="140" />
+      <el-table-column v-if="tab === 'connections'" prop="sasl_mechanism" label="SASL 机制" min-width="140" />
+      <el-table-column label="连接验证" min-width="180"><template #default="{ row }">
+        {{ !row.verification || row.verification.status === 'unverified' ? '尚未验证' : row.verification.status === 'running' ? '验证进行中' : row.verification.status === 'passed' ? '连接验证通过' : row.verification.code === 'CANCELLED' ? '验证已取消' : '验证失败' }}
+        <UiDetails v-if="row.verification && row.verification.status !== 'unverified'" title="验证记录"><p>{{ verificationLabel(row) }}</p><pre>{{ JSON.stringify(row.verification, null, 2) }}</pre><p>读写权限未验证。</p></UiDetails>
+      </template></el-table-column>
+      <el-table-column v-if="tab === 'channels'" label="数据能力" min-width="150">
         <template #default="{ row }"><div v-for="(state, direction) in row.adapter_status" :key="direction">{{ direction }}：{{ ({ not_installed: '适配器未安装', configuration_required: '待配置', ready: '已就绪' })[state] || state }}</div></template>
       </el-table-column>
-      <el-table-column label="操作" width="310" fixed="right">
+      <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
-          <el-button text @click="detail = row">详情</el-button>
           <el-button text :disabled="!!blockedReason(row, tab)" :title="blockedReason(row, tab)" @click="tab === 'channels' ? openChannel(row) : openConnection(row)">编辑</el-button>
           <el-button text :disabled="testing" @click="verifySaved(row)">验证</el-button>
-          <el-button v-if="tab === 'channels'" text @click="copyReference(row)">复制引用</el-button>
-          <el-button text type="danger" :disabled="!!blockedReason(row, tab, true)" :title="blockedReason(row, tab, true)" @click="remove(row)">删除</el-button>
+          <el-dropdown trigger="click"><el-button text aria-label="更多 Kafka 操作">更多</el-button><template #dropdown><el-dropdown-menu>
+            <el-dropdown-item @click="detail = row">详情</el-dropdown-item>
+            <el-dropdown-item v-if="tab === 'channels'" @click="copyReference(row)">复制引用</el-dropdown-item>
+            <el-dropdown-item :disabled="!!blockedReason(row, tab, true)" :title="blockedReason(row, tab, true)" @click="remove(row)">删除</el-dropdown-item>
+          </el-dropdown-menu></template></el-dropdown>
         </template>
       </el-table-column>
     </el-table>
@@ -45,7 +47,7 @@
           <el-form-item v-for="field in ['ca_ref', 'certificate_ref', 'private_key_ref']" :key="field" :label="labels[field]">
             <el-select v-model="connection.tls[field]" clearable filterable placeholder="可选；CA 留空使用系统信任"><el-option v-for="ref in fileAliases" :key="ref" :label="ref" :value="ref" /></el-select>
           </el-form-item>
-          <p class="hint">证书链和主机名始终校验；客户端证书与私钥成对选择。</p>
+          <UiDetails title="填写说明">证书链和主机名始终校验；客户端证书与私钥成对选择。</UiDetails>
         </template>
         <template v-if="usesSasl(connection.security_protocol)">
           <el-form-item label="SASL 机制"><el-select v-model="connection.sasl_mechanism"><el-option v-for="m in definitions.sasl_mechanisms || []" :key="m.name" :value="m.name" :label="m.available ? m.name : `${m.name}（${m.reason}）`" :disabled="!m.available" /></el-select></el-form-item>
@@ -68,8 +70,9 @@
           </el-form-item>
         </div>
       </el-form>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <UiFeedback :message="error" title="保存或验证未完成" />
       <template #footer>
+        <KafkaVerification v-model="timeoutSeconds" :testing="testing" :result="testResult" :subject="verificationSubject" @cancel="cancelTest" />
         <el-button @click="closeConnection">取消</el-button>
         <el-button :disabled="testing" @click="verifyDraft('connection')">验证草稿</el-button>
         <el-button type="primary" :loading="saving" @click="saveConnection">保存连接</el-button>
@@ -87,7 +90,7 @@
         <template v-if="channel.role !== 'sink' && channel.payload_kind === 'packet'">
           <el-form-item label="原始包接入"><el-select v-model="channel.packet_source_enabled"><el-option label="配置 flowsql_packet" :value="true" /><el-option label="暂不配置" :value="false" /></el-select></el-form-item>
           <template v-if="channel.packet_source_enabled">
-            <p class="hint">Topic 须预建为单分区并使用 delete 保留策略；一个观测域共用一个活动发布者。每次分析重启建立新的 run，位点续读不保留旧会话内存。</p>
+            <UiDetails title="填写说明">Topic 须预建为单分区并使用 delete 保留策略；一个观测域共用一个活动发布者。每次分析重启建立新的 run，位点续读不保留旧会话内存。</UiDetails>
             <el-form-item label="stream_id" required><el-input v-model.trim="channel.packet_source.stream_id" /></el-form-item>
             <el-form-item label="观测域 ID" required><el-input v-model.trim="channel.packet_source.observation_domain_id" placeholder="非零 uint64 十进制字符串" /></el-form-item>
             <div v-for="(input, index) in channel.packet_source.inputs" :key="index" class="secret">
@@ -112,15 +115,15 @@
             <el-form-item label="发布队列条数上限"><el-input-number v-model="channel.packet_sink.queue_max_messages" :min="1" :max="65536" :precision="0" /></el-form-item>
             <el-form-item label="发布队列字节上限"><el-input-number v-model="channel.packet_sink.queue_max_bytes" :min="1048576" :max="268435456" :precision="0" /></el-form-item>
             <el-form-item label="发布确认预算毫秒"><el-input-number v-model="channel.packet_sink.delivery_timeout_ms" :min="100" :max="120000" :precision="0" /></el-form-item>
-            <p class="hint">来源网卡在 netadapter 通道中配置。预建 delete 单分区 Topic，并保证同 Topic/stream_id 只有一个发布者；仅支持 SELECT *，不带 WHERE 或 USING。一个采集 poll 完整发送并等待确认，阻塞时暂停拉取，网卡仍可能丢包。</p>
-            <p class="hint">任务摘要提供观测域与输入映射，可用于接收端 packet source 配置。确认表示 broker 已确认消息，未知发送结果不会自动重放；采集丢包仅依据采集计数器。</p>
+            <UiDetails title="填写说明">来源网卡在 netadapter 通道中配置。预建 delete 单分区 Topic，并保证同 Topic/stream_id 只有一个发布者；仅支持 SELECT *，不带 WHERE 或 USING。一个采集 poll 完整发送并等待确认，阻塞时暂停拉取，网卡仍可能丢包。</UiDetails>
+            <UiDetails title="填写说明">任务摘要提供观测域与输入映射，可用于接收端 packet source 配置。确认表示 broker 已确认消息，未知发送结果不会自动重放；采集丢包仅依据采集计数器。</UiDetails>
           </template>
         </template>
         <template v-if="channel.role !== 'sink' && channel.payload_kind === 'structured'">
           <el-form-item label="结构化接入"><el-select v-model="channel.source_enabled"><el-option label="配置 JSON 字段" :value="true" /><el-option label="暂不配置" :value="false" /></el-select></el-form-item>
           <template v-if="channel.source_enabled">
             <el-form-item label="实体名称"><el-input v-model.trim="channel.source.entity" /></el-form-item>
-            <p class="hint">每条消息为一个 JSON 对象。路径使用 JSON Pointer；时间字段使用 int64，单位填写 unix_s / unix_ms / unix_us / unix_ns。非法消息终止任务并保留重放机会。</p>
+            <UiDetails title="填写说明">每条消息为一个 JSON 对象。路径使用 JSON Pointer；时间字段使用 int64，单位填写 unix_s / unix_ms / unix_us / unix_ns。非法消息终止任务并保留重放机会。</UiDetails>
             <div v-for="(field, index) in channel.source.fields" :key="index" class="secret">
               <el-form-item :label="`字段 ${index + 1}`"><el-input v-model.trim="field.name" placeholder="输出列名" /><el-button text type="danger" @click="channel.source.fields.splice(index, 1)">删除字段</el-button></el-form-item>
               <el-form-item label="JSON 路径"><el-input v-model="field.path" placeholder="/value 或 /nested/value" /></el-form-item>
@@ -143,18 +146,18 @@
             <el-form-item label="记录语义"><el-select v-model="channel.sink.record_kind"><el-option label="event 独立事件" value="event" /><el-option label="upsert 完整替换快照" value="upsert" /></el-select></el-form-item>
             <el-form-item label="业务 key 列"><el-input v-model="channel.sink.key_fields" placeholder="按顺序逗号分隔，最多 8 列" /></el-form-item>
             <el-form-item v-if="channel.sink.record_kind === 'upsert'" label="revision 列" required><el-input v-model.trim="channel.sink.revision_field" /></el-form-item>
-            <p class="hint">upsert 的 key 不含 revision；revision 必须由结果提供，接收方按 key/revision 处理重复或乱序。event 不填写 key 时，重执行会产生新的身份。每行一条 JSON，无结束消息。</p>
+            <UiDetails title="填写说明">upsert 的 key 不含 revision；revision 必须由结果提供，接收方按 key/revision 处理重复或乱序。event 不填写 key 时，重执行会产生新的身份。每行一条 JSON，无结束消息。</UiDetails>
             <el-form-item label="消息字节上限"><el-input-number v-model="channel.sink.max_message_bytes" :min="1024" :max="16777216" :precision="0" /></el-form-item>
             <el-form-item label="队列条数上限"><el-input-number v-model="channel.sink.queue_max_messages" :min="1" :max="65536" :precision="0" /></el-form-item>
             <el-form-item label="队列字节上限"><el-input-number v-model="channel.sink.queue_max_bytes" :min="1048576" :max="268435456" :precision="0" /></el-form-item>
             <el-form-item label="确认预算毫秒"><el-input-number v-model="channel.sink.delivery_timeout_ms" :min="100" :max="120000" :precision="0" /></el-form-item>
-            <p class="hint">发布完成表示 broker 已确认全部消息。失败或取消可能已有部分发布，摘要保留确认、未发送和未知数量；不自动重放。</p>
+            <UiDetails title="填写说明">发布完成表示 broker 已确认全部消息。失败或取消可能已有部分发布，摘要保留确认、未发送和未知数量；不自动重放。</UiDetails>
           </template>
         </template>
       </el-form>
-      <el-alert title="位点确认覆盖当前批次的处理和结果投递；有状态算子的最终落盘与 Kafka 位点不构成同一事务，重放可能产生重复结果。" type="info" :closable="false" />
-      <p v-if="error" role="alert">{{ error }}</p>
-      <template #footer><el-button @click="closeChannel">取消</el-button><el-button :disabled="testing" @click="verifyDraft('channel')">验证草稿</el-button><el-button type="primary" :loading="saving" @click="saveChannel">保存通道</el-button></template>
+      <UiDetails title="位点确认与重放说明">位点确认覆盖当前批次的处理和结果投递；有状态算子的最终落盘与 Kafka 位点不构成同一事务，重放可能产生重复结果。</UiDetails>
+      <UiFeedback :message="error" title="保存或验证未完成" />
+      <template #footer><KafkaVerification v-if="!connectionVisible" v-model="timeoutSeconds" :testing="testing" :result="testResult" :subject="verificationSubject" @cancel="cancelTest" /><el-button @click="closeChannel">取消</el-button><el-button :disabled="testing" @click="verifyDraft('channel')">验证草稿</el-button><el-button type="primary" :loading="saving" @click="saveChannel">保存通道</el-button></template>
     </el-dialog>
     <el-drawer :model-value="!!detail" title="Kafka 配置详情" size="85%" destroy-on-close @close="detail = null">
       <template v-if="detail">
@@ -165,26 +168,25 @@
         <details><summary>配置详情</summary><pre>{{ JSON.stringify(detail, null, 2) }}</pre></details>
       </template>
     </el-drawer>
-    <div class="verification" role="status">
-      <el-input-number v-model="timeoutSeconds" :min="1" :max="30" :precision="0" /><span>验证预算（秒）</span>
-      <span v-if="testing">连接验证进行中 · {{ testResult?.stage || 'network' }}</span>
-      <el-button v-if="testing" @click="cancelTest">取消验证</el-button>
-      <div v-if="testResult && !testing">{{ testResult.status === 'passed' ? '连接验证通过' : '验证失败' }} · {{ testResult.stage }} · {{ testResult.code }}<br />读权限未验证，写权限未验证。<span v-if="testResult.checked_brokers?.length">已检查 broker：{{ testResult.checked_brokers.join('、') }}</span></div>
-    </div>
+    <KafkaVerification v-if="!connectionVisible && !channelVisible" v-model="timeoutSeconds" :testing="testing" :result="testResult" :subject="verificationSubject" @cancel="cancelTest" />
   </div>
 </template>
 <script setup>
 import ChannelDescriptionPanel from '../components/ChannelDescriptionPanel.vue'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
+import KafkaVerification from '../components/KafkaVerification.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { connectionDraft, channelDraft, buildConnection, buildChannel, usesTls, usesSasl, secretFields, blockedReason, kafkaError, verificationLabel } from '../utils/kafkaChannel.js'
 const props = defineProps({ searchText: { type: String, default: '' } })
-const emit = defineEmits(['count-change'])
+const emit = defineEmits(['refresh'])
 const tab = ref('channels'), connections = ref([]), channels = ref([]), definitions = ref({})
 const loading = ref(false), saving = ref(false), error = ref(''), detail = ref(null)
 const connection = ref(connectionDraft()), channel = ref(channelDraft())
 const connectionVisible = ref(false), channelVisible = ref(false), connectionRevision = ref(0), channelRevision = ref(0)
+const verificationSubject = ref('')
 const timeoutSeconds = ref(10), testing = ref(false), testId = ref(''), testResult = ref(null)
 let alive = true, cancelRequested = false, timer = null
 const labels = { ca_ref: 'CA 信任引用', certificate_ref: '客户端证书', private_key_ref: '客户端私钥', username: '用户名', principal: 'Kerberos principal', service_name: '服务名', keytab_ref: 'Keytab 引用', token_endpoint: 'Token HTTPS 地址', client_id: 'OAuth client_id', scope: 'OAuth scope（可选）', password: '认证密码', client_secret: 'OAuth client_secret', private_key_password: '私钥口令（可选）' }
@@ -192,15 +194,16 @@ const fileAliases = computed(() => definitions.value.credential_aliases?.files |
 const secretAliases = computed(() => [...fileAliases.value, ...(definitions.value.credential_aliases?.environments || [])])
 const activeSaslFields = computed(() => (definitions.value.mechanism_fields?.[connection.value.sasl_mechanism] || []).filter((key) => !['password', 'client_secret'].includes(key)))
 const filteredRows = computed(() => (tab.value === 'connections' ? connections.value : channels.value).filter((row) => row.name.includes(props.searchText.trim())))
-const report = (failure) => { error.value = kafkaError(failure); ElMessage.error(error.value) }
+const report = (failure) => { error.value = kafkaError(failure) }
 const all = async (kind) => {
   const rows = []; let after = ''
   do { const { data } = await api.kafkaQuery(kind, after); rows.push(...data.items); after = data.next_cursor || '' } while (after && alive)
   return rows
 }
 const load = async () => {
-  loading.value = true
-  try { const [d, c, ch] = await Promise.all([api.kafkaDefinitions(), all('connections'), all('channels')]); if (alive) { definitions.value = d.data; connections.value = c; channels.value = ch; emit('count-change', ch.length) } } catch (failure) { if (alive) report(failure) } finally { loading.value = false }
+  loading.value = true; error.value = ''
+  emit('refresh')
+  try { const [d, c, ch] = await Promise.all([api.kafkaDefinitions(), all('connections'), all('channels')]); if (alive) { definitions.value = d.data; connections.value = c; channels.value = ch } } catch (failure) { if (alive) report(failure) } finally { loading.value = false }
 }
 const clearConnection = () => { connection.value = connectionDraft(); connectionRevision.value = 0 }
 const clearChannel = () => { channel.value = channelDraft(); channelRevision.value = 0 }
@@ -226,6 +229,7 @@ const poll = async () => {
 }
 const startTest = async (payload) => {
   if (testing.value) return
+  verificationSubject.value = (payload.target === 'connection' ? '连接 ' : '通道 ') + (payload.name || payload.draft.name) + (payload.draft ? '（草稿）' : ' · r' + payload.expected_revision)
   testing.value = true; cancelRequested = false; testResult.value = null; error.value = ''
   try { const { data } = await api.kafkaTestStart({ ...payload, timeout_ms: timeoutSeconds.value * 1000 }); testId.value = data.test_id; if (!alive || cancelRequested) await api.kafkaTestCancel(data.test_id); if (alive) { await load(); await poll() } } catch (failure) { if (alive) { testing.value = false; report(failure) } }
 }

@@ -33,9 +33,9 @@
         <el-button
           :icon="isDark ? Sunny : Moon"
           circle
-          size="small"
           @click="toggleTheme"
           title="切换主题"
+          aria-label="切换主题"
         />
         <span class="nav-user">
           <el-icon size="13"><User /></el-icon>
@@ -227,7 +227,7 @@ onUnmounted(() => clearInterval(timer))
   background-color: var(--bg-page);
 }
 .app-main.exploration-active { overflow: hidden; padding: 0; min-height: 0; }
-@media (max-width: 700px) {
+@media (max-width: 1000px) {
   .app-nav { padding: 0 12px; gap: 12px; }
   .nav-menu { min-width: 0; overflow-x: auto; overflow-y: hidden; }
   .nav-menu .el-menu-item { flex-shrink: 0; padding: 0 12px; }

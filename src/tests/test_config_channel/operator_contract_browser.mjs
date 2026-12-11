@@ -6,7 +6,15 @@ const browser = await openBrowser(base)
 const { evaluate: ev, wait, send } = browser
 await send('Page.addScriptToEvaluateOnNewDocument',{source:`window.__calls=JSON.parse(sessionStorage.getItem('flowsql.test.calls') || '[]');const f=window.fetch;window.fetch=function(u,o){window.__calls.push(String(u));sessionStorage.setItem('flowsql.test.calls',JSON.stringify(window.__calls));return f.apply(this,arguments)}`})
 const body = () => ev('document.body.innerText')
-const expectText = text => wait(async () => (await body()).includes(text), text)
+const expectText = async value => {
+  let opened = false
+  await wait(async () => {
+    if ((await body()).includes(value)) return true
+    if (!opened) opened = await ev(`(()=>{const e=[...document.querySelectorAll('.ui-status .ui-help-trigger')].find(e=>e.textContent.trim()==='详情'&&e.getBoundingClientRect().width>0);if(!e)return false;e.click();return true})()`)
+    return false
+  }, value)
+  if (opened) { await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].reverse().find(e=>e.getBoundingClientRect().width>0)?.click()`); await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>e.getBoundingClientRect().width===0)`),'error detail closed') }
+}
 const click = async (text, scope = '') => {
   const selector = [scope + ' button', scope + ' summary'].join(',')
   await wait(() => ev(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(e=>e.textContent.trim()===${JSON.stringify(text)}&&!e.disabled)`), text)
@@ -65,13 +73,12 @@ try {
   // A full read from a different basis must fail without showing usage as complete JSON.
   await ev(`(()=>{const f=window.fetch;window.fetch=async function(u,o){const response=await f.apply(this,arguments);if(String(u).endsWith('/semantics/v1/describe')&&JSON.parse(o.body).view==='full'){window.fetch=f;const data=await response.json();(data.data||data).basis.component_revision='changed-during-full-read';return new Response(JSON.stringify(data),{status:response.status,headers:response.headers})}return response}})()`)
   await click('技术详情（已保存内容）');await expectText('版本已变化，请刷新后重读完整契约。')
-  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical] pre").length'),0)
-  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical] button")].some(e=>/复制.*JSON/.test(e.textContent))'),false)
-  await click('技术详情（已保存内容）')
-  await click('技术详情（已保存内容）')
+  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical-content] pre").length'),0)
+  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical-content] button")].some(e=>/复制.*JSON/.test(e.textContent))'),false)
+  await click('重试读取')
   await wait(()=>ev('!!document.querySelector("[data-testid=contract-full]")'),'full read retry')
   assert.deepEqual(JSON.parse(await ev('document.querySelector("[data-testid=contract-full]").textContent')),await api('semantics/v1/describe',{target:{kind:'operator',name:'browser.created'},view:'full'}))
-  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical] pre").length'),1)
+  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical-content] pre").length'),1)
   await click('历史版本');await click('operator_contract.browser.created@1');await expectText('正在查看历史声明')
   await noInvocation()
   assert.equal(await ev('[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="保存说明").disabled'),true)

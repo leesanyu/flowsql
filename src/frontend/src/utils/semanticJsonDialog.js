@@ -3,28 +3,27 @@ import { jsonTokens } from './semanticReading.js'
 
 let active = null
 const styles = `
-dialog.semantic-json-window { box-sizing:border-box; width:min(1100px,92vw); height:84vh; max-width:100vw; max-height:100vh; margin:auto; padding:0; border:1px solid #364152; border-radius:12px; background:#111827; color:#e5e7eb; color-scheme:dark; box-shadow:0 24px 80px #0008; font:14px/1.6 system-ui,sans-serif; overflow:hidden; }
-dialog.semantic-json-window::backdrop { background:#080f1db3; backdrop-filter:blur(3px); }
+dialog.semantic-json-window { box-sizing:border-box; width:min(1100px,92vw); height:84vh; max-width:100vw; max-height:100vh; margin:auto; padding:0; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-card); color:var(--text-primary); box-shadow:var(--ui-shadow); font:14px/1.6 var(--ui-font); overflow:hidden; }
+dialog.semantic-json-window::backdrop { background:var(--ui-backdrop); }
 dialog.semantic-json-window[data-maximized] { width:100vw; height:100vh; border-radius:0; }
 .semantic-json-window .json-frame { height:100%; display:flex; flex-direction:column; }
-.semantic-json-window .json-heading { display:flex; align-items:center; gap:12px; padding:16px 20px; border-bottom:1px solid #364152; }
-.semantic-json-window h2 { flex:1; margin:0; min-width:0; font-size:17px; font-weight:600; color:#f3f4f6; }
-.semantic-json-window .json-badge { color:#6ee7b7; font:600 12px ui-monospace,monospace; }
-.semantic-json-window .json-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 20px; background:#182132; border-bottom:1px solid #364152; }
-.semantic-json-window button,.semantic-json-window a { box-sizing:border-box; font:inherit; font-size:13px; line-height:1.5; color:#dbeafe; background:#233047; border:1px solid #48566e; border-radius:6px; padding:5px 11px; cursor:pointer; text-decoration:none; }
-.semantic-json-window button:hover,.semantic-json-window a:hover { background:#31405b; color:white; }
+.semantic-json-window .json-heading { display:flex; align-items:center; gap:12px; padding:16px 24px; border-bottom:1px solid var(--border-color); }
+.semantic-json-window h2 { flex:1; margin:0; min-width:0; font-size:16px; font-weight:600; color:inherit; }
+.semantic-json-window .json-badge { color:var(--success); font:600 12px ui-monospace,monospace; }
+.semantic-json-window .json-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 24px; background:var(--subtle); border-bottom:1px solid var(--border-color); }
+.semantic-json-window button,.semantic-json-window a { box-sizing:border-box; font:inherit; min-height:32px; line-height:1.5; color:var(--text-primary); background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; padding:4px 12px; cursor:pointer; text-decoration:none; }
+.semantic-json-window button:hover,.semantic-json-window a:hover { background:var(--subtle); color:var(--accent); }
 .semantic-json-window button:focus-visible,.semantic-json-window a:focus-visible,.semantic-json-window .json-code:focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
 .semantic-json-window button:disabled { opacity:.5; cursor:wait; }
-.semantic-json-window .json-feedback { flex:1; color:#9ca3af; font-size:12px; text-align:right; }
+.semantic-json-window .json-feedback { flex:1; color:var(--text-secondary); font-size:12px; text-align:right; }
 .semantic-json-window .json-content { min-height:0; flex:1; overflow:auto; display:grid; grid-template-columns:max-content 1fr; align-items:start; padding:16px 0; overscroll-behavior:contain; tab-size:2; }
 .semantic-json-window pre { margin:0; font:13px/1.8 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; white-space:pre; overflow:visible; max-height:none; }
-.semantic-json-window .json-lines { padding:0 14px; color:#68768e; text-align:right; user-select:none; position:sticky; left:0; background:#111827; }
-.semantic-json-window .json-code { padding:0 20px 0 8px; color:#cbd5e1; }
-.semantic-json-window .json-key { color:#93c5fd; }
-.semantic-json-window .json-string { color:#a7f3d0; }
-.semantic-json-window .json-number { color:#fdba74; }
-.semantic-json-window .json-boolean { color:#c4b5fd; }
-.semantic-json-window .json-null { color:#f9a8d4; }
+.semantic-json-window .json-lines { padding:0 16px; color:var(--text-secondary); text-align:right; user-select:none; position:sticky; left:0; background:var(--bg-card); }
+.semantic-json-window .json-code { padding:0 24px 0 8px; color:var(--text-primary); }
+.semantic-json-window .json-key { color:var(--ui-code-key); }
+.semantic-json-window .json-string { color:var(--ui-code-string); }
+.semantic-json-window .json-number { color:var(--ui-code-number); }
+.semantic-json-window .json-boolean, .semantic-json-window .json-null { color:var(--ui-code-literal); }
 @media(max-width:600px) { dialog.semantic-json-window { width:96vw; height:92vh; } .semantic-json-window .json-heading,.semantic-json-window .json-toolbar { padding:10px; } .semantic-json-window .json-lines { padding:0 8px; } }
 `
 

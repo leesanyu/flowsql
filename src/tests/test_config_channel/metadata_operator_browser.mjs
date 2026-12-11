@@ -7,7 +7,15 @@ const [base, evidence, replacement, broken, multi] = process.argv.slice(2)
 const b = await openBrowser(base), { evaluate: ev, wait, send, pause } = b
 const download = downloads(b, evidence)
 const body = () => ev('document.body.innerText')
-const text = value => wait(async () => (await body()).includes(value), value)
+const text = async value => {
+  let opened = false
+  await wait(async () => {
+    if ((await body()).includes(value)) return true
+    if (!opened) opened = await ev(`(()=>{const e=[...document.querySelectorAll('.ui-status .ui-help-trigger')].find(e=>e.textContent.trim()==='详情'&&e.getBoundingClientRect().width>0);if(!e)return false;e.click();return true})()`)
+    return false
+  }, value)
+  if (opened) { await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].reverse().find(e=>e.getBoundingClientRect().width>0)?.click()`); await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>e.getBoundingClientRect().width===0)`),'error detail closed') }
+}
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__requests=[];const f=window.fetch;window.fetch=function(u,o){window.__requests.push({url:String(u),body:o?.body});return f.apply(this,arguments)};const x=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.__url=u;return x.apply(this,arguments)};const s=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(body){window.__requests.push({url:this.__url,body});return s.apply(this,arguments)}` })
 const find = (label, scope='document') => `[...${scope}.querySelectorAll('button,[role=tab],.el-pager li,.operator-type-item,summary')].find(e=>(e.textContent.trim()===${JSON.stringify(label)} || e.textContent.trim()===${JSON.stringify(({确定:'OK',取消:'Cancel'})[label] || label)} || (e.classList.contains('operator-type-item') && e.textContent.trim().startsWith(${JSON.stringify(label)}))) && !e.disabled && e.getBoundingClientRect().width>0)`
 async function mouse(expression) {
@@ -32,17 +40,22 @@ const panel = 'document.querySelector("[data-testid=operator-contract]")'
 const value = label => ev('document.querySelector('+JSON.stringify('[aria-label="'+label+'"]')+').value')
 const row = name => '[...document.querySelectorAll(".el-table__body tr")].find(r=>r.textContent.includes('+JSON.stringify(name)+'))'
 const action = (name,label) => click(label,row(name))
-const close = () => click('关闭','[...document.querySelectorAll(".el-dialog__footer")].find(e=>e.getBoundingClientRect().width>0)')
+const closeAux = async () => {
+  if (!await ev('[...document.querySelectorAll(".ui-detail-dialog")].some(e=>e.getBoundingClientRect().width>0)')) return
+  await mouse('[...document.querySelectorAll(".ui-detail-dialog .el-dialog__headerbtn")].reverse().find(e=>e.getBoundingClientRect().width>0)')
+  await wait(()=>ev('[...document.querySelectorAll(".ui-detail-dialog")].every(e=>e.getBoundingClientRect().width===0)'), 'auxiliary closed')
+}
+const close = async () => { await closeAux();return click('关闭','[...document.querySelectorAll(".el-dialog__footer")].find(e=>e.getBoundingClientRect().width>0)') }
 const describe = name => api('semantics/v1/describe',{target:{kind:'operator',name},view:'full'})
 const technicalJson = async expected => {
   await wait(()=>ev('!!document.querySelector("[data-testid=contract-full]")'),'full technical JSON')
-  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical] pre").length'),1,'one complete JSON block')
-  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical] button")].filter(e=>/^复制.*JSON$/.test(e.textContent.trim())).length'),1,'one JSON copy button')
+  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical-content] pre").length'),1,'one complete JSON block')
+  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical-content] button")].filter(e=>/^复制.*JSON$/.test(e.textContent.trim())).length'),1,'one JSON copy button')
   assert.equal(await ev('document.querySelectorAll("[data-testid=contract-configuration]").length'),0,'no duplicated configuration fragment')
   assert.deepEqual(parseJson(await ev('document.querySelector("[data-testid=contract-full]").textContent')),expected)
 }
 const editNotes = async () => { await wait(()=>ev('!!document.querySelector("[aria-label=算子用途]")'),'inline notes') }
-const history = async () => { await click('技术详情（已保存内容）',panel);await click('历史版本',panel) }
+const history = async () => { await click('技术详情（已保存内容）',panel);await click('历史版本',"document.querySelector('[data-testid=contract-technical-content]')") }
 const ensureRows = async () => {
   for(const [section,title] of [['inputs','输入字段'],['parameters','参数'],['outputs','输出字段']]) {
     if(!await ev('document.querySelector("[data-testid=description-'+section+'] tbody tr") !== null'))await click('添加'+title,panel)
@@ -265,19 +278,20 @@ try {
   assert.equal(ordinary.contract.document.operator.version,'1')
   await hold('/semantics/v1/describe');await click('技术详情（已保存内容）')
   await wait(()=>ev('window.__held'),'full response held')
-  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical] pre").length'),0,'usage is not shown while full JSON loads')
-  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical] button")].some(e=>/复制.*JSON/.test(e.textContent))'),false)
-  await release();await technicalJson(ordinary)
+  assert.equal(await ev('document.querySelectorAll("[data-testid=contract-technical-content] pre").length'),0,'usage is not shown while full JSON loads')
+  assert.equal(await ev('[...document.querySelectorAll("[data-testid=contract-technical-content] button")].some(e=>/复制.*JSON/.test(e.textContent))'),false)
+  await release();await technicalJson(ordinary);await closeAux()
   await save('Chi-square usage note');assert.equal((await api('operators/detail',{name:'explore.chisquare'})).content,originalCode)
   await send('Browser.grantPermissions',{origin:base,permissions:['clipboardReadWrite','clipboardSanitizedWrite']})
   if(!await ev('document.querySelector("[data-testid=usage-examples]").open'))await click('调用示例',panel);await click('复制示例',panel);await text('已复制')
   assert.equal(await ev('navigator.clipboard.readText()'),'SELECT * FROM dataframe.input USING builtin.passthrough INTO dataframe.out')
   await set('算子用途','Unsaved purpose excluded from JSON');await set('输入 1 说明','Unsaved input conditions excluded from JSON')
-  await click('技术详情（已保存内容）',panel);await technicalJson(await describe('explore.chisquare'));await click('复制 JSON',panel)
+  await click('技术详情（已保存内容）',panel);await technicalJson(await describe('explore.chisquare'));await click('复制 JSON',"document.querySelector('[data-testid=contract-technical-content]')")
   const copied = parseJson(await wait(async()=>{const value=await ev('navigator.clipboard.readText()');return value.startsWith('{') ? value : null},'copied saved JSON'))
   assert.deepEqual(copied,await describe('explore.chisquare'),'copied complete JSON excludes all unsaved drafts')
   await ev('document.querySelector("[data-testid=contract-full]").scrollIntoView({block:"center"})')
   await writeFile(evidence+'/single-current-json.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+  await closeAux()
   // A saving response must preserve edits made while it was in flight.
   await editNotes();await set('算子用途','Saved before slow response');await hold('/operators/save-description')
   await ev('[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="保存说明").click()')
@@ -311,11 +325,11 @@ try {
   assert.deepEqual(oldDownload.value.document,historical.document)
   assert.equal(oldDownload.value.document.resources.integer_boundaries.max,18446744073709551615n)
   await click('技术详情（已保存内容）',panel);await technicalJson(historical)
-  await ev('navigator.clipboard.writeText("")');await click('复制 JSON',panel)
+  await ev('navigator.clipboard.writeText("")');await click('复制 JSON',"document.querySelector('[data-testid=contract-technical-content]')")
   assert.deepEqual(parseJson(await wait(async()=>{const value=await ev('navigator.clipboard.readText()');return value.startsWith('{') ? value : null},'copied historical JSON')),historical,'copy preserves exact historical record')
   await ev('document.querySelector("[data-testid=contract-full]").scrollIntoView({block:"center"})')
   await writeFile(evidence+'/single-historical-json.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-  await click('返回当前版本');await text('History fixture release 12')
+  await closeAux();await click('返回当前版本');await text('History fixture release 12')
   const currentHistory=await describe('browser.history')
   await set('算子用途','未保存的下载隔离草稿')
   const currentDownload=await download(()=>click('下载契约 JSON',panel))
@@ -373,6 +387,7 @@ try {
     const raw=await ev('document.querySelector("[data-testid=contract-full]").textContent')
     if(name==='explore.baseliner')for(const fact of ['row_cases','must_be_null','context_semantics','normalized_config_schema'])assert.ok(raw.includes(fact))
     else for(const fact of ['basic_ipv6','dns_transaction_ipv4','managed_results','capture','module_parameters'])assert.ok(raw.includes(fact))
+    await closeAux()
     const updatedPurpose=doc.description+' 已维护',updatedInput=doc.inputs[0].description+' 已维护'
     await set('算子用途',updatedPurpose);await set('输入说明',updatedInput);await set('参数说明','');await set('输出说明',outputText+'\n补充结果说明')
     await set('算子使用注意','');await set('算子调用示例','')

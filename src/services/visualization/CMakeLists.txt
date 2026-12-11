@@ -6,7 +6,7 @@ target_link_libraries(flowsql_visualization flowsql_common OpenSSL::Crypto)
 set_target_properties(flowsql_visualization PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
 
 set(exploration ${CMAKE_SOURCE_DIR}/exploration)
-file(GLOB_RECURSE exploration_sources CONFIGURE_DEPENDS ${exploration}/src/*)
+file(GLOB_RECURSE exploration_sources CONFIGURE_DEPENDS ${exploration}/src/* ${CMAKE_SOURCE_DIR}/webui/*)
 set(npm_stamp ${CMAKE_CURRENT_BINARY_DIR}/npm-ci.stamp)
 add_custom_command(OUTPUT ${npm_stamp}
     COMMAND ${CMAKE_COMMAND} -E env "PATH=${FLOWSQL_NODE_BIN}:$ENV{PATH}"

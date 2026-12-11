@@ -1,5 +1,5 @@
 <template>
-  <section class="operator-contract" data-testid="operator-contract">
+  <section class="operator-contract ui-native-form" data-testid="operator-contract">
     <header>
       <div class="identity"><h3>{{ fullName }}</h3><p v-if="usage?.identity.title && usage.identity.title !== fullName">{{ usage.identity.title }}</p></div>
       <div class="toolbar">
@@ -8,7 +8,7 @@
         <button v-if="!initialObservation" type="button" class="refresh" :disabled="busy" @click="refresh">刷新</button>
       </div>
     </header>
-    <p v-if="error" role="alert" data-testid="contract-error">{{ error }}</p>
+    <UiFeedback :message="error" title="算子说明操作未完成" data-testid="contract-error" />
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="historical" role="status">正在查看历史声明：{{ historical.exact_reference }}。只读。<button type="button" @click="returnCurrent">返回当前版本</button></p>
     <div v-if="usage" class="usage-view" data-testid="operator-usage">
@@ -93,8 +93,8 @@
         <button type="button" :disabled="busy || !!historical" @click="cancelNotes">恢复已保存内容</button>
       </footer>
     </div>
-    <details :key="readingKey" class="technical" data-testid="contract-technical" @toggle="readFull">
-      <summary>技术详情（已保存内容）</summary>
+    <UiDetails :key="readingKey" title="技术详情（已保存内容）" class="technical" data-testid="contract-technical" @open="readFull"><div data-testid="contract-technical-content">
+      <p v-if="fullReadBusy" role="status">正在读取已保存契约…</p><p v-if="fullReadError" role="alert">{{ fullReadError }}</p><el-button v-if="fullReadError" @click="readFull">重试读取</el-button>
       <button type="button" @click="openHistory">历史版本</button>
       <section v-if="showHistory" class="history" data-testid="contract-history">
         <h5>历史版本（只读）</h5>
@@ -107,11 +107,13 @@
         <pre data-testid="contract-full">{{ pretty(technicalDocument) }}</pre>
         <button type="button" @click="copy(pretty(technicalDocument))">复制 JSON</button>
       </template>
-    </details>
+    </div></UiDetails>
   </section>
 </template>
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import UiDetails from './UiDetails.vue'
+import UiFeedback from './UiFeedback.vue'
 import ContractSchemaView from './ContractSchemaView.vue'
 import { operatorDescriptionNotes } from '../utils/operatorDescriptionNotes.js'
 import OperatorContractDetail from './OperatorContractDetail.vue'
@@ -120,7 +122,7 @@ const props = defineProps({ fullName: { type: String, required: true }, declarat
 import { autoGrow as vAutoGrow, clone, json, parseJson, prettyJson, downloadJson } from '../utils/dataSemantics.js'
 const name = props.fullName, pretty = prettyJson
 const notesKey = 'flowsql.operator-description.inline-editors.' + name
-const observed = ref(null), historical = ref(null), fullRead = ref(null)
+const observed = ref(null), historical = ref(null), fullRead = ref(null), fullReadError = ref(''), fullReadBusy = ref(false)
 const busy = ref(false), error = ref(''), notice = ref('')
 const notes = reactive({ purpose: '', usage_notes: '', input_description: '', parameter_description: '', output_description: '', inputs: [], parameters: [], outputs: [] }), examplesText = ref(''), notesBasis = ref(null)
 const versions = ref([]), showHistory = ref(false), historyCursor = ref(''), historyBusy = ref(false)
@@ -208,11 +210,13 @@ async function readHistory(reference) {
   finally { if (!disposed && id === readId) busy.value = false }
 }
 async function returnCurrent() { historical.value = null; await refresh() }
-async function readFull(event) {
-  if (!event.target.open || historical.value || fullRead.value || !observed.value) return
+async function readFull() {
+  if (historical.value || fullRead.value || !observed.value) return
+  fullReadError.value = ''; fullReadBusy.value = true
   const id = readId, basis = pretty(observed.value.basis)
   try { const data = props.readOnly ? await post('semantics/v1/resolve', { exact_reference: observed.value.basis.contract_ref }) : await post('semantics/v1/describe', { target: { kind: 'operator', name }, view: 'full' }); if (!disposed && id === readId) { if (!props.readOnly && pretty(data.basis) !== basis) throw Error('版本已变化，请刷新后重读完整契约。'); fullRead.value = data } }
-  catch (e) { if (!disposed && id === readId) error.value = e.message }
+  catch (e) { if (!disposed && id === readId) fullReadError.value = e.message }
+  finally { if (!disposed && id === readId) fullReadBusy.value = false }
 }
 async function copy(text) { try { await navigator.clipboard.writeText(text); notice.value = '已复制。' } catch (e) { notice.value = '复制未完成：' + e.message } }
 async function download() {
@@ -237,20 +241,20 @@ onMounted(() => {
 })
 </script>
 <style scoped>
-.operator-contract { margin: 16px 0; padding: 20px 24px; border: 1px solid var(--border-color); border-radius: 10px; min-width: 0; color: var(--text-primary); background: var(--bg-primary); font-size: 14px; line-height: 1.6; }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; } .toolbar button { margin: 0; font-size: 13px; }
+.operator-contract { margin: 16px 0; padding: 0; min-width: 0; color: var(--text-primary); background: var(--bg-card); font-size: 14px; line-height: 1.6; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; } .toolbar button { margin: 0; }
 header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-h3 { margin: 0; font-size: 17px; line-height: 1.5; } .identity p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
+h3 { margin: 0; font-size: 16px; line-height: 1.5; } .identity p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
 h4 { margin: 0 0 14px; font-size: 16px; font-weight: 600; } h5 { margin: 0 0 8px; font-size: 14px; } .input-port + .input-port { margin-top: 12px; } .input-port h5 { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; } .input-port h5 span { color: var(--text-secondary); font-weight: 400; }
 .usage-view { margin-top: 20px; }
 .section-description { margin-bottom: 14px; }
 .author-description { white-space: pre-line; margin: 0 0 12px; } .author-output + .author-output { margin-top: 16px; } .author-output > p { margin: 4px 0 0; }
 .contract-section { padding: 20px 0; border-top: 1px solid var(--border-color); } .declaration { margin-bottom: 12px; } .purpose { margin-bottom: 20px; } .role { padding: 6px 0; } .role p { margin: 4px 0; }
-label { display: block; font-size: 13px; color: var(--text-secondary); } textarea { display: block; box-sizing: border-box; width: 100%; min-height: 40px; margin: 6px 0 0; padding: 9px 12px; resize: vertical; overflow-y: hidden; font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px; }
+label { display: block; font-size: 14px; color: var(--text-secondary); } textarea { display: block; box-sizing: border-box; width: 100%; min-height: 40px; margin: 6px 0 0; padding: 9px 12px; resize: vertical; overflow-y: hidden; font: inherit; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; }
 textarea:focus { outline: 2px solid var(--el-color-primary-light-7); border-color: var(--el-color-primary); } label + label { margin-top: 14px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; background: var(--bg-secondary); padding: 12px; border-radius: 6px; }
-.contract-table { max-width: 100%; overflow: auto; } table { width: 100%; min-width: 500px; border-collapse: collapse; font-size: 13px; } th, td { border-bottom: 1px solid var(--border-color); text-align: left; vertical-align: top; padding: 10px 12px; overflow-wrap: anywhere; } th { color: var(--text-secondary); background: var(--bg-secondary); font-weight: 500; } td p { margin: 6px 0; } small { display: block; font-size: 12px; color: var(--text-secondary); }
-section, details, .identity { min-width: 0; overflow-wrap: anywhere; } details { padding: 8px 0; } summary { cursor: pointer; } .conditions { border-top: 1px solid var(--border-color); padding: 12px 0; } .conditions > label:first-of-type { margin-top: 12px; } .technical { border-top: 1px solid var(--border-color); padding: 14px 0 0; margin-top: 16px; font-size: 13px; color: var(--text-secondary); } .history button { display: block; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
-button { cursor: pointer; margin: 4px 8px 4px 0; padding: 7px 14px; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 5px; font: inherit; line-height: 1.4; } button:disabled { cursor: default; opacity: .5; } .refresh { margin: 0; font-size: 13px; } .primary { background: var(--el-color-primary); border-color: var(--el-color-primary); color: white; } .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding-top: 12px; } [role=alert] { color: var(--el-color-danger); } .notice { color: var(--el-color-success); font-size: 13px; } .conflict { padding: 12px; margin-bottom: 16px; background: var(--bg-secondary); border-radius: 6px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; background: var(--subtle); padding: 12px; border-radius: 6px; }
+.contract-table { max-width: 100%; overflow: auto; } table { width: 100%; min-width: 500px; border-collapse: collapse; font-size: 13px; } th, td { border-bottom: 1px solid var(--border-color); text-align: left; vertical-align: top; padding: 10px 12px; overflow-wrap: anywhere; } th { color: var(--text-secondary); background: var(--subtle); font-weight: 500; } td p { margin: 6px 0; } small { display: block; font-size: 12px; color: var(--text-secondary); }
+section, details, .identity { min-width: 0; overflow-wrap: anywhere; } details { padding: 8px 0; } summary { cursor: pointer; } .conditions { border-top: 1px solid var(--border-color); padding: 12px 0; } .conditions > label:first-of-type { margin-top: 12px; } .technical { display: inline-flex; margin-top: 16px; } .history button { display: block; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
+button { cursor: pointer; margin: 4px 8px 4px 0; padding: 7px 14px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; font: inherit; line-height: 1.4; } button:disabled { cursor: default; opacity: .5; } .refresh { margin: 0; font-size: 13px; } .primary { background: var(--el-color-primary); border-color: var(--el-color-primary); color: white; } .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding-top: 12px; } [role=alert] { color: var(--el-color-danger); } .notice { color: var(--el-color-success); font-size: 13px; } .conflict { padding: 12px; margin-bottom: 16px; background: var(--subtle); border-radius: 6px; }
 @media (max-width: 700px) { .operator-contract { padding: 12px; } header { flex-wrap: wrap; } }
 </style>

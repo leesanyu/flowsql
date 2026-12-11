@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
-import { openBrowser } from './browser_support.mjs'
+import { openBrowser, readError, closePanel } from './browser_support.mjs'
 const [direct, host, evidence, control] = process.argv.slice(2)
 const checks = [], measurements = []
 let failure
@@ -16,7 +16,7 @@ try {
       await evaluatePage(`(()=>{const e=document.querySelector('select[aria-label="数据来源"]');e.value=[...e.options].find(o=>o.textContent==='experience.samples').value;e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
       await wait(() => evaluatePage('!!document.querySelector(".quick-controls")'), 'editor')
       await draw('initial_chart')
-      for (const [width, height] of [[1366,768],[1920,1080]]) {
+      for (const [width, height] of [[1366,768],[1920,1080],[768,1024]]) {
         await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
         for (const theme of ['light', 'dark']) {
           if (await evaluatePage('document.documentElement.dataset.theme') !== theme) {
@@ -30,8 +30,20 @@ try {
           assert(size.cw>=size.pw*.75 && size.ch>=size.ph*.65, JSON.stringify(size))
           assert(size.scroll<=size.width, JSON.stringify(size))
           measurements.push({mode,theme,...size}); checks.push(`${mode}_${width}_${theme}_filled_canvas`)
+          await evaluatePage(`[...document.querySelectorAll('button')].find(e=>e.textContent==='更多设置').focus()`)
+          for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,...(type==='keyDown'?{text:'\r'}:{})})
+          await wait(()=>evaluatePage(`!!document.querySelector('dialog.ui-dialog[open]')`),'settings keyboard open')
+          const overlay = await evaluatePage(`(()=>{const p=document.querySelector('.plot-area').getBoundingClientRect(),d=document.querySelector('dialog[open]').getBoundingClientRect();return{pw:p.width,ph:p.height,left:d.left,top:d.top,right:d.right,bottom:d.bottom,vw:innerWidth,vh:innerHeight}})()`)
+          assert.equal(overlay.pw,size.pw);assert.equal(overlay.ph,size.ph)
+          assert(overlay.left>=0&&overlay.top>=0&&overlay.right<=overlay.vw&&overlay.bottom<=overlay.vh,JSON.stringify(overlay))
+          await writeFile(`${evidence}/${mode}-${width}-${theme}-settings.png`,Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          for(const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27})
+          await wait(()=>evaluatePage(`!document.querySelector('dialog.ui-dialog[open]')`),'settings Escape close')
+          assert.equal(await evaluatePage('document.activeElement.textContent'),'更多设置')
         }
       }
+      checks.push(mode+'_auxiliary_space_and_keyboard_focus')
+      await send('Emulation.setDeviceMetricsOverride', {width:1366,height:768,deviceScaleFactor:1,mobile:false})
       const infoRect = await evaluatePage('(()=>{const r=document.querySelector("button[aria-label=来源信息]").getBoundingClientRect();return {x:r.x+5,y:r.y+5}})()')
       if (mode==='embedded') infoRect.y+=56
       await send('Input.dispatchMouseEvent', {type:'mouseMoved', ...infoRect})
@@ -48,6 +60,7 @@ try {
       await click('图表推荐'); await click('折线图')
       await wait(() => evaluatePage('document.querySelector("select[aria-label=图表]").value==="line"'), 'recommendation sync')
       assert.equal(await evaluatePage('[...document.querySelectorAll(".recommendations button")].find(e=>e.textContent==="直方图").disabled'), false)
+      await closePanel(evaluatePage, wait)
       // Change the original editor's aggregation toggle, not our quick selector.
       await evaluatePage(`(()=>{const r=document.querySelector('.native-editor').shadowRoot;const b=r.querySelector('button[aria-pressed]');if(!b||b.getAttribute('aria-pressed')!=='true')throw Error('missing enabled native aggregation control');b.click()})()`)
       await click('简洁绘图')
@@ -67,15 +80,18 @@ try {
       await click('更多设置'); await select('聚合', 'sum'); await select('过滤字段','f0')
       await evaluatePage(`(()=>{const e=document.querySelector('input[aria-label="过滤值"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'alpha');e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
       await evaluatePage('document.querySelector(".settings-panel input[type=checkbox]").click()')
-      await click('高级编辑')
       const original = await state()
+      await closePanel(evaluatePage, wait)
+      await click('高级编辑')
       await open('experience.other'); await select('图表','line'); await select('横轴','f1'); await click('更多设置')
       await evaluatePage(`[...document.querySelectorAll('input')].find(e=>e.getAttribute('aria-label')==='UTC 时间横轴').click()`)
+      await closePanel(evaluatePage, wait)
       await draw('table_b_line')
       await open('experience.samples')
       assert.equal(await evaluatePage('document.querySelector(".table-editor").dataset.mode'), 'advanced')
       await click('更多设置')
       assert.deepEqual(await state(), original)
+      await closePanel(evaluatePage, wait)
       checks.push(mode+'_independent_workspace_restore')
       const count = await evaluatePage('document.querySelectorAll("[role=tab]").length')
       await open('experience.samples')
@@ -129,17 +145,17 @@ try {
       await wait(() => evaluatePage('!!document.querySelector(".quick-controls")'), 'unchanged source refresh')
       await evaluatePage(`fetch(${JSON.stringify(control+'/schema')})`)
       await click('刷新来源')
-      await wait(() => evaluatePage('document.querySelector("[role=alert]")?.textContent.includes("字段结构已变化")'), 'schema invalid')
+      await readError(evaluatePage, wait, '字段结构已变化')
       assert.equal(await evaluatePage('document.querySelectorAll(".table-editor").length'), 0)
       const beforeInvalid=browser.workflows.length
       await pause(200); assert.equal(browser.workflows.length,beforeInvalid)
       await click('重新选择字段'); await draw('schema_reset')
       await evaluatePage(`fetch(${JSON.stringify(control+'/schema')})`)
       await click('刷新来源')
-      await wait(() => evaluatePage('document.querySelector("[role=alert]")?.textContent.includes("字段结构已变化")'), 'schema invalid before removal')
+      await readError(evaluatePage, wait, '字段结构已变化')
       await evaluatePage(`fetch(${JSON.stringify(control+'/remove')})`)
       await click('刷新来源')
-      await wait(() => evaluatePage('document.querySelector("[role=alert]")?.textContent.includes("来源已消失")'), 'source disappeared')
+      await readError(evaluatePage, wait, '来源已消失')
       assert.equal(await evaluatePage('document.querySelectorAll(".table-editor").length'), 0)
       assert.equal(await evaluatePage('[...document.querySelectorAll("button")].some(e=>e.textContent==="重新选择字段")'), false)
       await evaluatePage(`fetch(${JSON.stringify(control+'/restore')})`)
@@ -156,6 +172,6 @@ try {
   }
 } catch (error) { failure=String(error.stack||error);console.error(failure);process.exitCode=1 }
 finally {
-  const selected=25
+  const selected=31
   await writeFile(evidence+'/browser.json',JSON.stringify({selected,executed:checks.length+(failure?1:0),passed:checks.length,failed:failure?1:0,skipped:0,not_executed:selected-checks.length-(failure?1:0),checks,measurements,failure},null,2))
 }

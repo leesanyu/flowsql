@@ -1,6 +1,6 @@
 <template>
   <section class="exploration-host">
-    <div v-if="error" class="exploration-error" role="alert">{{ error }} <el-button @click="load">重试</el-button></div>
+    <UiFeedback v-if="error" class="exploration-error" :message="error" title="数据探索连接未完成" :retry="load" />
     <p v-else-if="!ready" class="exploration-loading">正在连接数据探索服务…</p>
     <iframe v-if="src" v-show="!error" ref="frame" :src="src" title="数据探索" class="exploration-frame" />
   </section>
@@ -8,6 +8,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, watch } from 'vue'
+import UiFeedback from './UiFeedback.vue'
 const props = defineProps({ visible: Boolean, theme: String })
 const emit = defineEmits(['diagnose'])
 const frame = ref(null)

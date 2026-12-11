@@ -111,9 +111,10 @@ async function load(report) {
     "",
   );
   assert.equal(
-    await evaluate("localStorage.length + sessionStorage.length"),
+    await evaluate("Object.keys(localStorage).filter(key=>key!=='theme').length + sessionStorage.length"),
     0,
   );
+  assert(await evaluate(`!localStorage.getItem('theme') || ['light','dark'].includes(localStorage.getItem('theme'))`));
   assert.equal(
     new URL(await evaluate("location.href")).searchParams.has("token"),
     false,
@@ -146,6 +147,22 @@ try {
   });
   for (const report of fixture.reports) {
     await load(report);
+    if (report === fixture.reports[0]) {
+      const saved = await evaluate(view('bar', 'JSON.stringify(c.getOption().series[0].data)'));
+      for (const [width,height] of [[1366,768],[1920,1080],[768,1024]]) for (const theme of ['light','dark']) {
+        await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        if (await evaluate(`document.documentElement.classList.contains('dark')!==${theme==='dark'}`)) await click('#theme');
+        await wait(()=>evaluate(view('bar',`c.getOption().textStyle.color==='${theme==='dark'?'#e6edf3':'#1f2328'}'`)),'reader theme');
+        await pause(100);
+        assert(await evaluate('document.documentElement.scrollWidth<=innerWidth'),`${width} ${theme} report overflow`);
+        assert.equal(await evaluate(view('bar','JSON.stringify(c.getOption().series[0].data)')),saved);
+        await writeFile(path.join(evidence,`reader-${width}-${theme}.png`),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      await click('#theme');
+      await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+      await pause(100);
+      check('three windows and both reader themes preserve data without page overflow');
+    }
     assert.equal(
       await evaluate("document.querySelectorAll('.artifact-chart svg').length"),
       8,
@@ -198,9 +215,17 @@ try {
     const chartBefore = await evaluate(
       view("line", "JSON.stringify(c.getOption().series[0].data)"),
     );
+    assert.equal(await evaluate(view("bar", "section.querySelectorAll('[data-action=reset-zoom]').length")), 0);
+    assert.equal(await evaluate(view("line", "section.querySelector('[data-action=reset-zoom]').hidden")), true);
+    assert(await evaluate(view("bar", "section.textContent.includes('对应完整数据（分页）')")));
+    await click('section[data-block-id="bar"] > .ui-details > .ui-help-trigger');
+    await wait(() => evaluate("!!document.querySelector('dialog.ui-dialog[open] table')"), "report chart full data");
+    assert.equal(await evaluate("document.querySelectorAll('dialog.ui-dialog[open] tbody tr').length"), 6);
+    await click('dialog.ui-dialog[open] [aria-label^="关闭"]');
     await evaluate(
       view("line", "c.dispatchAction({type:'dataZoom',start:20,end:80})"),
     );
+    assert.equal(await evaluate(view("line", "section.querySelector('[data-action=reset-zoom]').hidden")), false);
     await evaluate("document.documentElement.classList.add('dark')");
     await wait(
       () => evaluate(view("line", "c.getOption().textStyle.color==='#e6edf3'")),
@@ -224,6 +249,7 @@ try {
     await evaluate(
       view("line", "c.dispatchAction({type:'dataZoom',start:0,end:100})"),
     );
+    assert.equal(await evaluate(view("line", "section.querySelector('[data-action=reset-zoom]').hidden")), true);
     check("theme changes retain exact chart values and zoom");
     await focus("bar");
     let before = await evaluate(
@@ -301,7 +327,10 @@ try {
         ),
       )) < 100,
     );
-    await click('section[data-block-id="line"] .chart-controls button');
+    await click('section[data-block-id="line"] [data-action="reset-zoom"]');
+    assert.equal(await evaluate(view("line", "c.getOption().dataZoom[0].start")), 0);
+    assert.equal(await evaluate(view("line", "c.getOption().dataZoom[0].end")), 100);
+    assert.equal(await evaluate(view("line", "section.querySelector('[data-action=reset-zoom]').hidden")), true);
     await click('section[data-block-id="line"] button[aria-pressed]');
     const interval = await evaluate(
       view(
@@ -454,6 +483,18 @@ try {
   const last = await selected(before);
   assert.deepEqual(last.rows, [124]);
   assert.equal(last.values[0].value, "9007199254741117");
+  const beforeDetails=await evaluate(`document.querySelector('main').getBoundingClientRect().height`);
+  await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.__selectionCopy=text}})`);
+  await click('#selection-entry .ui-help-trigger');
+  await wait(()=>evaluate(`!!document.querySelector('dialog.ui-dialog[open]')`),'selection details');
+  assert.deepEqual(await evaluate(`JSON.parse(document.querySelector('dialog.ui-dialog[open] pre').textContent)`),last);
+  await click('dialog.ui-dialog[open] .ui-dialog-header button');
+  await wait(()=>evaluate(`!!window.__selectionCopy`),'copy selected details');
+  assert.deepEqual(JSON.parse(await evaluate('window.__selectionCopy')),last);
+  await click('dialog.ui-dialog[open] [aria-label^="关闭"]');
+  assert.equal(await evaluate(`document.querySelector('main').getBoundingClientRect().height`),beforeDetails);
+  assert(await evaluate(`document.activeElement.matches('#selection-entry .ui-help-trigger')`));
+  check('selection details copy and focus preserve report layout');
   calls.push(...(await evaluate("window.__artifactCalls")));
   check(
     "full pagination, exact integer sort/range filter and original row selection",

@@ -162,6 +162,11 @@ FLOWSQL_SEMANTICS_BASELINE_ROOT=/absolute/path/to/frozen/output \
 源码/产物摘要、原始计时和审计保存在忽略提交的 `evidence/data-semantics-read-optimization/`。
 计时口径、历史结果与使用边界见[说明文档](data-semantics.md#静态读取性能与测量边界)；共享契约回归按实际影响另行选择，不默认要求全量测试或外部后端矩阵。
 
+## Web 浏览器回归
+
+Web 页面统一回归使用 `test_web_ui_browser` 检查三种窗口和明暗主题、实际配置发布/版本冲突/历史、Kafka 连接保存、键盘详情、长错误与恢复。无调度器的隔离通道宿主以确定性响应提供任务、拓扑与算子列表；通道的延迟、失败和配置分页也使用响应夹具，仅验证这些响应的 UI 行为。真实 SQL 执行及算子编辑由 `test_task_result_browser`、`test_consumption_browser` 与管理说明浏览器覆盖。
+`test_artifact_browser` 同时启动官方 SDK 的 AppBridge 宿主与实际 MCP Apps iframe，转发到真实报告后端，检查主题、选区上下文与追问。浏览器截图和结果保存在忽略的 `evidence/`，不包含私有凭证。测试入口与筛选遵循本说明，诊断测试需 `FLOWSQL_TEST_AGENT_PYTHON`，MCP 访问测试需 `FLOWSQL_TEST_MCP_PYTHON`；本组 UI 回归不验证外部 Kafka 认证或真实付费模型。
+
 ## 独立诊断 Agent
 
 `test_diagnosis_agent_contract`、`test_diagnosis_agent_lifecycle`、`test_diagnosis_agent_delivery` 验证会话契约、真实进程重启及独立安装；

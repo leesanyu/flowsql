@@ -1,5 +1,6 @@
 import * as echarts from "echarts";
 import { chartAppearance } from "./theme.js";
+import { detailEntry, setFeedback } from "../../webui/details.js";
 import {
   buildModel,
   formatCell,
@@ -143,6 +144,7 @@ function dataTable(host, block, evidence, select) {
   controls.append(filter, field, low, high, previous, next, status);
   host.append(controls, table);
   const render = () => {
+    setFeedback(status, "", "");
     if ((low.value || high.value) && field.value === "") {
       status.textContent = "应用范围前请选择筛选字段";
       return;
@@ -241,7 +243,7 @@ function dataTable(host, block, evidence, select) {
       try {
         render();
       } catch (error) {
-        status.textContent = error.message;
+        setFeedback(status, "筛选需要处理", error.message);
       }
     };
   render();
@@ -250,7 +252,7 @@ export function renderBlock(
   host,
   block,
   evidence,
-  { onSelection = () => {} } = {},
+  { onSelection = () => {}, showDataTable = true } = {},
 ) {
   const title = element("h2", block.title || block.kind);
   host.append(title);
@@ -273,17 +275,19 @@ export function renderBlock(
       class: "artifact-chart",
       "data-kind": block.kind,
     });
-  host.append(element("p", model.note, { class: "scope-note" }), canvas);
+  const scope = element("p", `保存范围：${evidence.basis.scope} · ${evidence.rows.length} 行`, { class: "scope-note" });
+  scope.append(detailEntry("图表计算说明", model.note));
+  host.append(scope, canvas);
   if (!evidence.rows.length)
     host.append(
       element("p", "保存结果为空，无可绘制数据", { class: "empty-state" }),
     );
   const chart = echarts.init(canvas, null, { renderer: "svg" });
-  chart.setOption(model.option);
+  chart.setOption({ ...model.option, graphic: [] });
   const applyAppearance = () => {
     const appearance = chartAppearance(
       model.option,
-      document.documentElement.classList.contains("dark"),
+      document.documentElement.classList.contains("dark") || document.documentElement.dataset.theme === "dark",
     );
     model.option.textStyle.color = appearance.textStyle.color;
     chart.setOption(appearance);
@@ -292,7 +296,7 @@ export function renderBlock(
   const themeObserver = new MutationObserver(applyAppearance);
   themeObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["class"],
+    attributeFilter: ["class", "data-theme"],
   });
   const controller = {
     chart,
@@ -316,11 +320,16 @@ export function renderBlock(
     if (rows.length) pick(rows);
   });
   const tools = element("div", undefined, { class: "chart-controls" }),
-    clear = element("button", "重置缩放"),
     brush = element("button", "框选范围", { "aria-pressed": "false" });
-  clear.onclick = () =>
-    chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
-  tools.append(clear);
+  if (model.option.dataZoom?.length) {
+    const clear = element("button", "重置缩放", { "data-action": "reset-zoom", hidden: "" });
+    clear.onclick = () =>
+      chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+    chart.on("datazoom", () => {
+      clear.hidden = !chart.getOption().dataZoom.some(zoom => zoom.start > 0 || zoom.end < 100);
+    });
+    tools.append(clear);
+  }
   if (["line", "scatter", "stack", "heatmap"].includes(block.kind))
     tools.append(brush);
   const brushOverlay = element("div", undefined, {
@@ -375,12 +384,12 @@ export function renderBlock(
   };
   const observer = new ResizeObserver(() => chart.resize());
   observer.observe(canvas);
-  host.append(tools);
-  const data = element("details"),
-    summary = element("summary", "对应完整数据（分页）");
-  data.append(summary);
-  dataTable(data, block, evidence, pick);
-  host.append(data);
+  if (tools.childElementCount) host.append(tools);
+  if (showDataTable) {
+    const data = element("div");
+    dataTable(data, block, evidence, pick);
+    host.append(detailEntry("对应完整数据（分页）", data));
+  }
   return controller;
 }
 export async function renderReport(
@@ -404,7 +413,8 @@ export async function renderReport(
       "data-export-status": "",
       "aria-live": "polite",
     }),
-    cancel = element("button", "取消导出", { "data-export-cancel": "" });
+    cancel = element("button", "取消导出", { "data-export-cancel": "" }),
+    exportInfo = element("pre", "尚未发起导出");
   cancel.disabled = true;
   const exportButtons = ["markdown", "pdf"].map((format) => {
     const button = element(
@@ -415,9 +425,11 @@ export async function renderReport(
     button.onclick = async () => {
       const request = crypto.randomUUID();
       operation = null;
+      setFeedback(exportStatus, "", "");
       exportButtons.forEach((b) => (b.disabled = true));
       exportStatus.dataset.requestId = request;
-      exportStatus.textContent = `提交导出 · 报告修订 ${report.revision} · 请求 ${request}`;
+      exportStatus.textContent = "正在提交导出";
+      exportInfo.textContent = JSON.stringify({ request_id: request, report_id: report.report_id, revision: report.revision, format }, null, 2);
       try {
         operation = await client.call("export_report", {
           request_id: request,
@@ -434,7 +446,7 @@ export async function renderReport(
             running: "生成中",
             cancelling: "正在取消",
           }[operation.status];
-          exportStatus.textContent = `${label} · 修订 ${report.revision} · 请求 ${request}`;
+          exportStatus.textContent = label;
           cancel.disabled = operation.status === "cancelling";
           await new Promise((resolve) => setTimeout(resolve, 300));
           if (disposed) return;
@@ -444,6 +456,7 @@ export async function renderReport(
         }
         cancel.disabled = true;
         if (disposed) return;
+        exportInfo.textContent = JSON.stringify(operation, null, 2);
         if (operation.status === "cancelled") {
           exportStatus.textContent = "导出已取消";
           return;
@@ -452,7 +465,7 @@ export async function renderReport(
           throw Error(operation.error_code || operation.status);
         const downloaded = await client.downloadExport(operation, {
           onProgress: (bytes, total) => {
-            exportStatus.textContent = `下载中 ${bytes}/${total} 字节 · 修订 ${report.revision}`;
+            exportStatus.textContent = `下载中 ${Math.round(bytes / total * 100)}%`;
           },
         });
         if (disposed) return;
@@ -463,9 +476,9 @@ export async function renderReport(
         });
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        exportStatus.textContent = `已开始下载 ${downloaded.file_name} · 修订 ${report.revision} · 服务端文件有效至 ${new Date(operation.expires_at_ms).toLocaleString()}`;
+        exportStatus.textContent = `已开始下载 · 修订 ${report.revision}`;
       } catch (error) {
-        exportStatus.textContent = `导出失败：${error.message} · 请求 ${request}`;
+        setFeedback(exportStatus, "导出未完成", error.message, button.onclick);
       } finally {
         cancel.disabled = true;
         exportButtons.forEach((b) => (b.disabled = false));
@@ -480,98 +493,102 @@ export async function renderReport(
         operation_id: operation.operation_id,
       });
     } catch (error) {
-      exportStatus.textContent = "取消失败：" + error.message;
+      setFeedback(exportStatus, "取消未完成", error.message, cancel.onclick);
     }
   };
-  exports.append(...exportButtons, cancel, exportStatus);
+  exports.append(...exportButtons, cancel, exportStatus, detailEntry("导出详情", exportInfo));
   host.append(exports);
   const cache = new Map(),
-    controllers = [];
+    controllers = new Set();
   for (const block of report.blocks) {
     const section = element("section", undefined, {
       "data-block-id": block.block_id,
     });
     host.append(section);
-    try {
-      if (block.kind === "text") {
-        controllers.push(renderBlock(section, block, null));
-        continue;
-      }
-      if (!cache.has(block.evidence_id))
-        cache.set(block.evidence_id, await client.evidence(block.evidence_id));
-      const evidence = cache.get(block.evidence_id);
-      const select = async (selection) => {
-        if (selection.rows.length > 1000) {
-          section.append(
-            element("p", "选区超过 1,000 行，请缩小范围", { role: "alert" }),
-          );
+    let blockController;
+    const loadBlock = async () => {
+      if (disposed) return;
+      if (blockController) { blockController.dispose(); controllers.delete(blockController); }
+      section.replaceChildren();
+      const feedback = element("p", "");
+      try {
+        if (block.kind === "text") {
+          blockController = renderBlock(section, block, null);
+          controllers.add(blockController);
           return;
         }
-        try {
-          const saved = await client.call("save_selection", {
-            request_id: crypto.randomUUID(),
-            report_id: report.report_id,
-            report_revision: report.revision,
-            block_id: block.block_id,
-            rows: selection.rows,
-          });
-          const exact = await client.call("get_selection", {
-            selection_id: saved.selection_id,
-          });
-          await onSelection(exact, evidence);
-        } catch (error) {
-          section.append(element("p", error.message, { role: "alert" }));
-        }
-      };
-      controllers.push(
-        renderBlock(section, block, evidence, { onSelection: select }),
-      );
-      section.append(
-        element(
-          "p",
-          `证据 ${block.evidence_id} · ${evidence.total_rows} 行 · SHA256 ${evidence.content_sha256}`,
-        ),
-      );
-      const provenance = element("details", undefined, {
-        class: "evidence-provenance",
-      });
-      provenance.append(element("summary", "来源与字段依据"));
-      for (const line of provenanceSummary(evidence.basis))
-        provenance.append(element("p", line));
-      provenance.append(
-        element("pre", JSON.stringify(evidence.basis, null, 2)),
-      );
-      section.append(provenance);
-      if (block.kind !== "table") {
-        const download = element("button", "下载静态 SVG");
-        download.onclick = async () => {
-          download.disabled = true;
+        if (!cache.has(block.evidence_id))
+          cache.set(block.evidence_id, await client.evidence(block.evidence_id));
+        if (disposed) return;
+        const evidence = cache.get(block.evidence_id);
+        const select = async (selection) => {
+          setFeedback(feedback, "", "");
+          if (selection.rows.length > 1000) {
+            setFeedback(feedback, "选区过大", "选区超过 1,000 行，请缩小范围");
+            return;
+          }
           try {
-            const image = await client.call("get_artifact_image", {
+            const saved = await client.call("save_selection", {
+              request_id: crypto.randomUUID(),
               report_id: report.report_id,
-              revision: report.revision,
+              report_revision: report.revision,
               block_id: block.block_id,
+              rows: selection.rows,
             });
-            const url = URL.createObjectURL(
-              new Blob([image.svg], { type: image.mime_type }),
-            );
-            const link = element("a", "", {
-              href: url,
-              download: block.block_id + ".svg",
+            const exact = await client.call("get_selection", {
+              selection_id: saved.selection_id,
             });
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            await onSelection(exact, evidence);
           } catch (error) {
-            section.append(element("p", error.message, { role: "alert" }));
-          } finally {
-            download.disabled = false;
+            setFeedback(feedback, "选区保存未完成", error.message, () => select(selection));
           }
         };
-        section.append(download);
+        blockController = renderBlock(section, block, evidence, { onSelection: select });
+        controllers.add(blockController);
+        const provenance = element("div", undefined, {
+          class: "evidence-provenance",
+        });
+        provenance.append(element("p", `证据 ${block.evidence_id} · ${evidence.total_rows} 行 · SHA256 ${evidence.content_sha256}`));
+        for (const line of provenanceSummary(evidence.basis))
+          provenance.append(element("p", line));
+        provenance.append(
+          element("pre", JSON.stringify(evidence.basis, null, 2)),
+        );
+        section.append(detailEntry("来源与字段依据", provenance));
+        if (block.kind !== "table") {
+          const download = element("button", "下载静态 SVG");
+          download.onclick = async () => {
+            download.disabled = true;
+            try {
+              const image = await client.call("get_artifact_image", {
+                report_id: report.report_id,
+                revision: report.revision,
+                block_id: block.block_id,
+              });
+              const url = URL.createObjectURL(
+                new Blob([image.svg], { type: image.mime_type }),
+              );
+              const link = element("a", "", {
+                href: url,
+                download: block.block_id + ".svg",
+              });
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (error) {
+              setFeedback(feedback, "图形下载未完成", error.message, download.onclick);
+            } finally {
+              download.disabled = false;
+            }
+          };
+          section.append(download);
+        }
+        section.append(feedback);
+      } catch (error) {
+        section.append(element("h2", block.title || block.kind), feedback);
+        setFeedback(feedback, "内容读取未完成", error.message, loadBlock);
       }
-    } catch (error) {
-      section.append(element("p", error.message, { role: "alert" }));
-    }
+    };
+    await loadBlock();
   }
   const findings = element("section");
   host.append(findings);
@@ -594,12 +611,9 @@ export async function renderReport(
       if (value) findings.append(element("h4", label), element("p", value));
     }
     for (const claim of finding.claims) {
-      findings.append(
-        element(
-          "p",
-          `${claim.field_id} = ${formatCell(claim.value)}（证据 ${claim.evidence_id}，行 ${claim.row}）`,
-        ),
-      );
+      const value = element("p", `${claim.field_id} = ${formatCell(claim.value)}`);
+      value.append(detailEntry("观察依据", `证据 ${claim.evidence_id}，行 ${claim.row}`));
+      findings.append(value);
     }
   }
   return {

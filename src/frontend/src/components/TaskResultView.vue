@@ -1,6 +1,6 @@
 <template>
   <section class="task-result-view" aria-label="分析结果" :data-result-id="manifest?.result_id" :data-producer="manifest?.producer">
-    <el-alert v-if="resultState === 'unavailable'" title="执行节点暂不可用，结果引用已保留" type="warning" :closable="false" />
+    <UiFeedback v-if="resultState === 'unavailable'" message="执行节点暂不可用，结果引用已保留；节点恢复后可重试读取。" title="执行节点暂不可用" tone="warning" :retry="load" />
     <el-empty v-if="!results.length" description="此任务没有已保存的数据结果" />
     <template v-else>
       <div class="result-toolbar">
@@ -9,10 +9,12 @@
             :class="{ active: tab === item.name }" @click="tab = item.name">{{ item.label }}</button>
         </div>
         <div class="result-actions">
+          <ResultSemanticPanel v-if="manifest?.context.sources && manifest?.context.fields" ref="semanticReader" :context="manifest.context" />
           <el-select v-if="results.length > 1" v-model="resultId" aria-label="语句与阶段" class="result-picker" size="small">
             <el-option v-for="r in results" :key="r.result_id" :value="r.result_id" :label="resultLabel(r)" />
           </el-select>
           <template v-if="manifest">
+            <UiDetails title="计算与执行依据"><h4>计算依据</h4><pre>{{ prettyJson(manifest.basis) }}</pre><h4>执行说明</h4><pre>{{ prettyJson(manifest.context) }}</pre></UiDetails>
             <el-popover trigger="click" placement="bottom-end" :width="340">
               <template #reference>
                 <el-button link size="small" aria-label="结果详情"><el-icon><InfoFilled /></el-icon>详情</el-button>
@@ -36,12 +38,12 @@
           </template>
         </div>
       </div>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <p v-if="savedReport" class="saved-report">报告已保存：{{ savedReport.report_id }} · 修订 {{ savedReport.revision }}
-        <a href="/diagnosis/" target="_blank" rel="noopener">查看报告</a></p>
-      <template v-if="manifest">
+      <UiFeedback :message="error" title="结果操作未完成" :retry="errorRetry" />
+      <p v-if="savedReport" class="saved-report">报告已保存 · 修订 {{ savedReport.revision }}
+        <a href="/diagnosis/" target="_blank" rel="noopener">查看报告</a><UiDetails title="已保存报告信息"><pre>{{ prettyJson(savedReport) }}</pre></UiDetails></p>
+      <template v-if="manifest?.state === 'ready'">
         <div v-if="tab === 'chart'" class="chart-panel">
-          <el-alert v-if="chartError" :title="chartError" type="error" :closable="false" />
+          <UiFeedback :message="chartError" title="图表暂不可用" :retry="renderChart" />
           <div class="chart-config">
             <el-select v-if="manifest.views.length > 1" v-model="viewId" aria-label="选择图表" class="preset-picker" size="small">
               <el-option v-for="v in manifest.views" :key="v.view_id" :value="v.view_id" :label="v.title || v.view_id" />
@@ -69,27 +71,22 @@
               </label>
             </template>
           </div>
-          <p v-if="currentView?.description" class="chart-caption">{{ currentView.description }}</p>
+          <UiDetails v-if="currentView?.description" title="图表说明">{{ currentView.description }}</UiDetails>
           <el-empty v-if="!currentView" description="此结果没有数值字段，可在数据页查看。" />
           <div v-else ref="chartHost" class="task-chart-host" />
-        </div>
-        <div v-if="tab === 'basis'" class="basis-panel">
-          <p>图形使用本次执行保存的数据；更改输入或参数后需重新执行 SQL。</p>
-          <h4>计算依据</h4><pre>{{ JSON.stringify(manifest.basis, null, 2) }}</pre>
-          <h4>执行说明</h4><pre>{{ JSON.stringify(manifest.context, null, 2) }}</pre>
-          <ResultSemanticPanel v-if="manifest.context.sources && manifest.context.fields" :context="manifest.context" />
         </div>
         <template v-if="tab === 'data' || selection">
           <div class="data-toolbar">
             <el-select v-if="manifest.datasets.length > 1" v-model="datasetId" aria-label="选择数据集" size="small" @change="clearSelection">
               <el-option v-for="d in manifest.datasets" :key="d.dataset_id" :value="d.dataset_id" :label="datasetLabel(d)" />
             </el-select>
-            <span class="row-count">{{ page.total_rows || 0 }} 行 · {{ page.fields?.length || 0 }} 列</span>
+            <span class="row-count">{{ page.total_rows ?? '—' }} 行 · {{ page.fields?.length ?? '—' }} 列</span>
             <span v-if="selection" class="selection-label">已选择 {{ selection.row_indices.length }} 个图形记录
               <el-button link size="small" @click="clearSelection">清除选区</el-button></span>
           </div>
-          <el-table :data="page.rows || []" border max-height="440" aria-label="结果数据">
+          <el-table v-loading="readingPage" :empty-text="error ? '数据尚未读取' : '暂无数据'" :data="page.rows || []" border max-height="440" aria-label="结果数据">
             <el-table-column v-for="(field,index) in page.fields || []" :key="field.field_id" :label="field.name || field.field_id" min-width="130">
+              <template #header><span>{{ field.name || field.field_id }}</span><el-button v-if="datasetId === 'primary' && manifest.context.fields?.some(f => f.output_index === index)" link :aria-label="`${field.name || field.field_id} 第${index + 1}列说明`" @click="semanticReader.open(index)"><el-icon><InfoFilled /></el-icon></el-button></template>
               <template #default="scope">{{ formatCell(scope.row[index]) }}</template>
             </el-table-column>
           </el-table>
@@ -100,19 +97,23 @@
   </section>
 </template>
 <script setup>
-import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { InfoFilled, DocumentAdd } from '@element-plus/icons-vue'
 import { createQueryChart } from '../utils/taskResult.js'
+import { parseJson, prettyJson } from '../utils/dataSemantics.js'
 import { renderBlock, formatCell } from '../../../artifacts/src/component.js'
+import UiDetails from './UiDetails.vue'
+import UiFeedback from './UiFeedback.vue'
 import ResultSemanticPanel from './ResultSemanticPanel.vue'
 import { ElMessageBox } from 'element-plus'
 const props = defineProps({ taskId: String, results: { type: Array, default: () => [] }, resultState: String })
 const resultId = ref(''), datasetId = ref('primary'), viewId = ref(''), tab = ref('data')
 const manifest = ref(null), error = ref(''), chartError = ref(''), page = ref({}), pageNumber = ref(1), selection = ref(null), chartHost = ref(null)
-const saving = ref(false), savedReport = ref(null)
+const saving = ref(false), savedReport = ref(null), readingPage = ref(false), errorRetry = shallowRef(null)
+const semanticReader = ref(null)
 let reportRequest = null
 let lease = null, controller = null, generation = 0, chartGeneration = 0, pageGeneration = 0
-const tabs = [{ name: 'data', label: '数据' }, { name: 'chart', label: '图表' }, { name: 'basis', label: '说明' }]
+const tabs = [{ name: 'data', label: '数据' }, { name: 'chart', label: '图表' }]
 const chartDatasetId = ref('primary'), queryChart = reactive({ kind: 'bar', x: '', y: '' })
 const chartDataset = computed(() => manifest.value?.datasets.find(d => d.dataset_id === chartDatasetId.value))
 const numericFields = computed(() => chartDataset.value?.fields.filter(f => f.logical_type === 'number') || [])
@@ -135,7 +136,7 @@ function configureQueryChart() {
 async function call(operation, args, identity = { task_id: props.taskId, result_id: resultId.value }) {
   const response = await fetch('/api/tasks/results/' + operation, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...identity, ...args }), cache: 'no-store' })
-  const body = await response.json()
+  const body = parseJson(await response.text())
   if (!response.ok || body.error) throw Error(typeof body.error === 'string' ? body.error : body.error?.message || `读取失败 (${response.status})`)
   return body
 }
@@ -169,16 +170,19 @@ async function load() {
     viewId.value = result.views[0]?.view_id || ''
     tab.value = result.views.length ? 'chart' : 'data'
     await loadPage(); await renderChart()
-  } catch (e) { if (own === generation) error.value = e.message }
+  } catch (e) { if (own === generation) { error.value = e.message; errorRetry.value = load } }
 }
 async function loadPage() {
   if (!manifest.value || !lease) return
   const own = generation, pageOwn = ++pageGeneration
+  readingPage.value = true
+  if (errorRetry.value === loadPage) error.value = ''
   try {
     const body = await call(selection.value ? 'select' : 'read', { dataset_id: datasetId.value,
       lease_id: lease.lease_id, offset: (pageNumber.value - 1) * 100, limit: 100, ...selection.value })
     if (own === generation && pageOwn === pageGeneration) page.value = body
-  } catch (e) { if (own === generation && pageOwn === pageGeneration) error.value = e.message }
+  } catch (e) { if (own === generation && pageOwn === pageGeneration) { error.value = e.message; errorRetry.value = loadPage } }
+  finally { if (own === generation && pageOwn === pageGeneration) readingPage.value = false }
 }
 async function renderChart() {
   const chartOwn = ++chartGeneration
@@ -203,7 +207,7 @@ async function renderChart() {
       if (!body.has_more) break
     } while (offset < 5000)
     const evidence = { evidence_kind: 'data', fields, rows, basis: manifest.value.basis }
-    controller = renderBlock(chartHost.value, { ...view, block_id: view.view_id }, evidence, { onSelection: async chosen => {
+    controller = renderBlock(chartHost.value, { ...view, block_id: view.view_id }, evidence, { showDataTable: false, onSelection: async chosen => {
       const mapping = view.selection
       selection.value = { row_indices: chosen.rows.map(i => indices[i]), ...(mapping ? { view_id: view.view_id } : {}) }
       datasetId.value = mapping?.dataset_id || view.dataset_id; pageNumber.value = 1; await loadPage()
@@ -215,7 +219,7 @@ async function saveReport() {
   let answer
   try { answer = await ElMessageBox.prompt('报告使用智能诊断当前登录身份保存。', manifest.value.views.length ? '保存为报告' : '保存数据报告', {
     confirmButtonText: '保存', cancelButtonText: '取消',
-    inputValue: manifest.value.producer, inputValidator: value => !!value?.trim() && value.length <= 200 || '请输入不超过200字的标题'
+    inputValue: reportRequest?.result_id === resultId.value ? reportRequest.title : manifest.value.producer, inputValidator: value => !!value?.trim() && value.length <= 200 || '请输入不超过200字的标题'
   }) } catch { return }
   const title = answer.value.trim()
   if (!reportRequest || reportRequest.result_id !== resultId.value || reportRequest.title !== title)
@@ -228,7 +232,7 @@ async function saveReport() {
     if (!response.ok) throw Error(response.status === 401 || response.status === 403 || body.error?.code === 'UNSUPPORTED_OPERATION'
       ? '请先在智能诊断登录，并确认当前身份有报告写入权限。' : body.error?.message || '报告保存失败')
     savedReport.value = body
-  } catch (e) { error.value = e.message } finally { saving.value = false }
+  } catch (e) { error.value = e.message; errorRetry.value = saveReport } finally { saving.value = false }
 }
 watch(() => props.results, values => { if (!values.some(r => r.result_id === resultId.value)) resultId.value = values[0]?.result_id || '' }, { immediate: true })
 watch(resultId, load, { immediate: true })
@@ -267,7 +271,7 @@ onBeforeUnmount(() => { ++generation; ++chartGeneration; ++pageGeneration; contr
 .task-chart-host :deep(h2:has(~ .artifact-chart)), .task-chart-host :deep(.scope-note) { display: none; }
 .task-chart-host :deep(.artifact-chart) { height: 420px; width: 100%; position: relative; }
 .task-chart-host :deep(.chart-controls) { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px; }
-.task-chart-host :deep(button), .task-chart-host :deep(input), .task-chart-host :deep(select) { font: inherit; font-size: 12px; color: var(--el-text-color-regular); background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 4px; padding: 5px 10px; }
+.task-chart-host :deep(button), .task-chart-host :deep(input), .task-chart-host :deep(select) { font: inherit; font-size: 14px; color: var(--el-text-color-regular); background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 6px; min-height: 32px; padding: 4px 8px; }
 .task-chart-host :deep(button) { cursor: pointer; }
 .task-chart-host :deep(button:hover) { color: var(--el-color-primary); border-color: var(--el-color-primary); }
 .task-chart-host :deep(.table-controls) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
@@ -275,7 +279,7 @@ onBeforeUnmount(() => { ++generation; ++chartGeneration; ++pageGeneration; contr
 .task-chart-host :deep(th), .task-chart-host :deep(td) { padding: 8px 12px; text-align: left; border: 1px solid var(--el-border-color-light); }
 .task-chart-host :deep(.brush-overlay) { position: absolute; inset: 0; cursor: crosshair; }
 .task-chart-host :deep(.brush-rectangle) { position: absolute; border: 1px solid #3185c4; background: #3185c422; }
-.basis-panel, .saved-report { font-size: 13px; color: var(--el-text-color-regular); }
+.saved-report { font-size: 13px; color: var(--el-text-color-regular); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 440px; overflow: auto; }
 .el-pagination { margin-top: 12px; justify-content: flex-end; }
 @media (max-width: 760px) {

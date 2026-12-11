@@ -1,0 +1,82 @@
+/* Shared visual contract for the console, exploration, diagnosis and reports. */
+:root {
+  color-scheme: light;
+  --bg-page: #f6f8fa;
+  --bg-card: #ffffff;
+  --border-color: #d0d7de;
+  --border-subtle: #eaeef2;
+  --text-primary: #1f2328;
+  --text-secondary: #656d76;
+  --accent: #0969da;
+  --accent-soft: #eaf3ff;
+  --subtle: #f0f3f6;
+  --danger: #cf222e;
+  --success: #1a7f37;
+  --warning: #9a6700;
+  --ui-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --ui-control-height: 32px;
+  --ui-radius: 6px;
+  --ui-space-1: 4px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-5: 24px;
+  --ui-space-6: 32px;
+  --ui-shadow: 0 8px 32px #1f232826;
+  --ui-backdrop: #1f232866;
+  --ui-code-key: #0550ae;
+  --ui-code-string: #0a3069;
+  --ui-code-number: #953800;
+  --ui-code-literal: #8250df;
+  --border: var(--border-color);
+  --panel: var(--bg-card);
+  --muted: var(--text-secondary);
+}
+:root.dark, :root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-page: #0d1117;
+  --bg-card: #161b22;
+  --border-color: #30363d;
+  --border-subtle: #21262d;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --accent: #58a6ff;
+  --accent-soft: #142a43;
+  --subtle: #1c2128;
+  --danger: #ff7b72;
+  --success: #7ee787;
+  --warning: #e3b341;
+  --ui-shadow: 0 8px 32px #0006;
+  --ui-backdrop: #0008;
+  --ui-code-key: #79c0ff;
+  --ui-code-string: #a5d6ff;
+  --ui-code-number: #ffa657;
+  --ui-code-literal: #d2a8ff;
+}
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ui-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ui-muted { color: var(--text-secondary); }
+.ui-status { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
+.ui-status[data-tone='danger'] { color: var(--danger); }
+.ui-status[data-tone='success'] { color: var(--success); }
+.ui-status[data-tone='warning'] { color: var(--warning); }
+.ui-detail-body { overflow-wrap: anywhere; }
+.ui-error-body { white-space: pre-wrap; }
+.ui-help-trigger { font: inherit; color: var(--accent); cursor: pointer; }
+.ui-details { display: inline-flex; align-items: center; }
+button.ui-help-trigger { min-height: var(--ui-control-height); border: 0; background: transparent; padding: 0 4px; font-size: 14px; }
+.ui-dialog { box-sizing: border-box; width: min(720px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: 90dvh; padding: 0; margin: auto; border: 1px solid var(--border-color); border-radius: var(--ui-radius); background: var(--bg-card); color: var(--text-primary); box-shadow: var(--ui-shadow); }
+.ui-dialog[open] { display: flex; flex-direction: column; }
+.ui-dialog::backdrop { background: var(--ui-backdrop); }
+.ui-dialog-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; margin: 0; padding: 16px; border-bottom: 1px solid var(--border-color); }
+.ui-dialog-header h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 600; }
+.ui-dialog-body { min-height: 0; padding: 16px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; overscroll-behavior: contain; }
+.ui-dialog-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ui-dialog > [role='status'] { padding: 0 16px; }
+.ui-status:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+}

@@ -12,12 +12,13 @@
       <summary>{{ field.name }} · {{ field.type?.name }} · {{ field.nullable === null ? '可空性未知' : field.nullable ? '可空' : '非空' }}</summary>
       <dl><template v-for="key in semanticKeys.field" :key="key"><dt>{{ labels[key] }}</dt><dd><SemanticValue :value="definition(field.name)?.[key]" /></dd></template></dl>
     </details>
-    <details><summary>本次读取依据与结构</summary><pre>{{ prettyJson(observation) }}</pre></details>
+    <UiDetails title="本次读取依据与结构"><pre>{{ prettyJson(observation) }}</pre></UiDetails>
   </section>
 </template>
 <script setup>
 import { computed } from 'vue'
 import SemanticValue from './SemanticValue.vue'
+import UiDetails from './UiDetails.vue'
 import { labels, semanticKeys, prettyJson } from '../utils/dataSemantics.js'
 const props = defineProps({ observation: { type: Object, required: true } })
 const document = computed(() => props.observation.description.document)

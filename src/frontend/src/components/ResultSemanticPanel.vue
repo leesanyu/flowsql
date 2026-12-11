@@ -1,5 +1,5 @@
 <template>
-  <button type="button" class="result-semantics-trigger" data-testid="result-semantics" @click="open()">本次结果说明 · JSON</button>
+  <el-button link class="result-semantics-trigger" data-testid="result-semantics" @click="open()">本次结果说明</el-button>
 </template>
 <script setup>
 import { watch, onBeforeUnmount } from 'vue'
@@ -26,5 +26,5 @@ function open(index = null) {
 defineExpose({ open, close })
 </script>
 <style scoped>
-.result-semantics-trigger { margin-top: 12px; padding: 5px 12px; color: var(--el-color-primary); background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
+.result-semantics-trigger { min-height: 32px; font: inherit; }
 </style>

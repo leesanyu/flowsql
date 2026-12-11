@@ -1,6 +1,7 @@
 <template>
   <div class="channels">
     <h1 class="page-title">通道管理</h1>
+    <UiFeedback v-if="!drawerVisible && !descriptionLocator && !showAddDialog && !showStreamConfig && !showStreamDialog && !showPcapUploadDialog" :message="operationError" title="通道操作未完成" />
 
     <el-card>
       <template #header>
@@ -9,7 +10,7 @@
             <el-input
               v-model="searchText"
               placeholder="搜索通道名称"
-              style="width: 300px"
+              style="width: min(300px, 100%)"
               clearable
             >
               <template #prefix>
@@ -19,61 +20,59 @@
           </div>
           <div class="header-actions">
             <input ref="csvInput" type="file" accept=".csv" style="display:none" @change="handleCsvSelected" />
-            <el-button v-if="activeChannelType === 'dataframe'" type="success" @click="triggerCsvUpload">导入 CSV</el-button>
+            <el-button v-if="activeChannelType === 'dataframe'" type="primary" @click="triggerCsvUpload">导入 CSV</el-button>
             <el-button v-if="activeChannelType === 'database'" type="primary" @click="showAddDialog = true">新增数据库通道</el-button>
             <el-button
               v-if="activeChannelType === 'stream'"
-              type="success"
+
               @click="openPcapUploadDialog"
             >上传 PCAP</el-button>
-            <el-button v-if="activeChannelType === 'stream'" type="primary" @click="openAddNetAdapterDialog">新增网卡采集通道</el-button>
+            <el-button v-if="activeChannelType === 'stream'" @click="openAddNetAdapterDialog">新增网卡采集通道</el-button>
             <el-button v-if="activeChannelType === 'stream'" type="primary" @click="openAddStreamDialog">新增 Stream 通道</el-button>
           </div>
         </div>
       </template>
       <div class="channel-layout">
         <div class="channel-sidebar">
-          <div
-            class="channel-type-item"
+          <button type="button" class="channel-type-item"
             :class="{ active: activeChannelType === 'dataframe' }"
             @click="switchChannelType('dataframe')"
           >
             <span>DataFrame 通道</span>
-            <el-tag size="small" effect="plain">{{ dfChannels.length }}</el-tag>
-          </div>
-          <div
-            class="channel-type-item"
+            <el-tag size="small" effect="plain">{{ loadingDf || listErrors.dataframe ? '—' : dfChannels.length }}</el-tag>
+          </button>
+          <button type="button" class="channel-type-item"
             :class="{ active: activeChannelType === 'database' }"
             @click="switchChannelType('database')"
           >
             <span>数据库通道</span>
-            <el-tag size="small" effect="plain">{{ dbChannels.length }}</el-tag>
-          </div>
-          <div
-            class="channel-type-item"
+            <el-tag size="small" effect="plain">{{ loadingDb || listErrors.database ? '—' : dbChannels.length }}</el-tag>
+          </button>
+          <button type="button" class="channel-type-item"
             :class="{ active: activeChannelType === 'stream' }"
             @click="switchChannelType('stream')"
           >
             <span>Stream 通道</span>
-            <el-tag size="small" effect="plain">{{ streamChannels.length }}</el-tag>
-          </div>
-          <div
-            class="channel-type-item"
+            <el-tag size="small" effect="plain">{{ loadingStream || listErrors.stream ? '—' : streamChannels.length }}</el-tag>
+          </button>
+          <button type="button" class="channel-type-item"
             :class="{ active: activeChannelType === 'config' }"
             @click="switchChannelType('config')"
           >
             <span>配置通道</span>
-            <el-tag size="small" effect="plain">{{ configChannelCount }}</el-tag>
-          </div>
-          <div class="channel-type-item" :class="{ active: activeChannelType === 'kafka' }" @click="switchChannelType('kafka')">
-            <span>Kafka 通道</span><el-tag size="small" effect="plain">{{ kafkaChannelCount }}</el-tag>
-          </div>
+            <el-tag size="small" effect="plain">{{ configChannelCount ?? '—' }}</el-tag>
+          </button>
+          <button type="button" class="channel-type-item" :class="{ active: activeChannelType === 'kafka' }" @click="switchChannelType('kafka')">
+            <span>Kafka 通道</span><el-tag size="small" effect="plain">{{ kafkaChannelCount ?? '—' }}</el-tag>
+          </button>
         </div>
 
         <div class="channel-main">
           <div class="section-title">{{ sectionTitle }}</div>
+          <UiFeedback class="channel-count-feedback" :message="channelCountError" title="通道数量未更新" :retry="reloadChannelCounts" />
+          <UiFeedback :message="listErrors[activeChannelType]" title="通道列表未更新" :retry="reloadAll" />
 
-          <el-table v-if="activeChannelType === 'dataframe'" :data="filteredDfChannels" style="width: 100%" v-loading="loadingDf">
+          <el-table v-if="activeChannelType === 'dataframe'" :data="filteredDfChannels" style="width: 100%" :empty-text="listErrors.dataframe ? '列表尚未读取' : '暂无数据'" v-loading="loadingDf">
             <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip>
               <template #default="{ row }"><button class="object-name" :title="row.name" @click="descriptionLocator = { kind: 'dataframe', name: row.name }">{{ row.name }}</button></template>
             </el-table-column>
@@ -90,9 +89,9 @@
             <el-table-column label="Schema" min-width="180">
               <template #default="scope">
                 <span v-if="scope.row.schema === null">首次访问后确定</span>
-                <el-popover v-else placement="top" :width="420" trigger="hover">
+                <el-popover v-else placement="top" :width="420" trigger="click">
                   <template #reference>
-                    <el-tag>{{ scope.row.schema.length }} 字段</el-tag>
+                    <el-button link aria-label="查看字段结构">{{ scope.row.schema.length }} 字段</el-button>
                   </template>
                   <div class="schema-popup">
                     <div v-for="field in scope.row.schema" :key="field.name" class="schema-field">
@@ -106,13 +105,13 @@
             <el-table-column label="操作" width="200" fixed="right">
               <template #default="scope">
                 <el-button type="primary" size="small" text @click="previewDf(scope.row)">预览</el-button>
-                <el-button type="warning" size="small" text @click="renameDf(scope.row)">重命名</el-button>
+                <el-button size="small" text @click="renameDf(scope.row)">重命名</el-button>
                 <el-button type="danger" size="small" text @click="removeDf(scope.row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
 
-          <el-table v-else-if="activeChannelType === 'database'" :data="filteredDbChannels" style="width: 100%" v-loading="loadingDb">
+          <el-table v-else-if="activeChannelType === 'database'" :data="filteredDbChannels" style="width: 100%" :empty-text="listErrors.database ? '列表尚未读取' : '暂无数据'" v-loading="loadingDb">
             <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
             <el-table-column prop="type" label="类型" width="140" />
             <el-table-column prop="schema" label="Schema" min-width="200" show-overflow-tooltip />
@@ -128,7 +127,7 @@
             v-else-if="activeChannelType === 'stream'"
             :data="filteredStreamChannels"
             style="width: 100%"
-            v-loading="loadingStream"
+            :empty-text="listErrors.stream ? '列表尚未读取' : '暂无数据'" v-loading="loadingStream"
           >
             <el-table-column prop="type" label="类型" width="140" />
             <el-table-column prop="name" label="名称" min-width="220" />
@@ -181,11 +180,11 @@
               </template>
             </el-table-column>
           </el-table>
-          <KafkaChannels v-else-if="activeChannelType === 'kafka'" :search-text="searchText" @count-change="kafkaChannelCount = $event" />
+          <KafkaChannels v-else-if="activeChannelType === 'kafka'" :search-text="searchText" @refresh="loadChannelCount('kafka')" />
           <ConfigChannels
             v-else-if="activeChannelType === 'config'"
             :search-text="searchText"
-            @count-change="configChannelCount = $event"
+            @refresh="loadChannelCount('config')"
           />
         </div>
       </div>
@@ -198,6 +197,7 @@
       direction="rtl"
       @closed="closeBrowser"
     >
+      <UiFeedback :message="operationError" title="预览读取未完成" />
       <div v-if="drawerMode === 'df'" class="browser-content" style="padding: 0">
         <el-table
           v-if="previewData.rows && previewData.rows.length > 0"
@@ -245,13 +245,13 @@
             <el-icon class="is-loading"><Loading /></el-icon>
           </div>
           <div v-else-if="tableList.length === 0" class="browser-empty">暂无表</div>
-          <div
+          <button type="button"
             v-for="t in tableList"
             :key="t"
             class="browser-table-item"
             :class="{ active: t === selectedTable }"
             @click="selectTable(t)"
-          >{{ t }}</div>
+          >{{ t }}</button>
         </div>
 
         <div class="browser-content">
@@ -306,10 +306,12 @@
       </div>
     </el-drawer>
 
-    <el-dialog :model-value="!!descriptionLocator" title="通道详情" width="85%" destroy-on-close @close="descriptionLocator = null; loadDfChannels()">
+    <el-dialog @open="operationError = ''" :model-value="!!descriptionLocator" title="通道详情" width="85%" destroy-on-close @close="descriptionLocator = null; loadDfChannels()">
+      <UiFeedback :message="operationError" title="通道操作未完成" />
       <ChannelDescriptionPanel v-if="descriptionLocator" :key="JSON.stringify(descriptionLocator)" :locator="descriptionLocator" />
     </el-dialog>
-    <el-dialog v-model="showAddDialog" title="新增数据库通道" width="500px" @close="resetForm">
+    <el-dialog @open="operationError = ''" v-model="showAddDialog" title="新增数据库通道" width="500px" @close="resetForm">
+      <UiFeedback :message="operationError" title="通道操作未完成" />
       <el-form :model="form" label-width="100px" ref="formRef">
         <el-form-item label="类型" prop="type" required>
           <el-select v-model="form.type" placeholder="选择数据库类型" style="width:100%">
@@ -353,7 +355,8 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showStreamConfig" title="通道配置" width="620px">
+    <el-dialog @open="operationError = ''" v-model="showStreamConfig" title="通道配置" width="620px">
+      <UiFeedback :message="operationError" title="通道操作未完成" />
       <p>字段数据说明 unsupported：该流通道的当前接口不提供 F2 结构化数据集说明；基础身份与原配置如下。</p>
       <el-descriptions :column="1" border>
         <el-descriptions-item v-for="field in streamConfigFields" :key="field.key" :label="field.label">
@@ -362,7 +365,8 @@
       </el-descriptions>
     </el-dialog>
 
-    <el-dialog v-model="showStreamDialog" :title="streamDialogTitle" width="620px" @close="resetStreamForm">
+    <el-dialog @open="operationError = ''" v-model="showStreamDialog" :title="streamDialogTitle" width="620px" @close="resetStreamForm">
+      <UiFeedback :message="operationError" title="通道操作未完成" />
       <el-form :model="streamForm" label-width="120px">
         <el-form-item v-if="streamForm.type !== 'netadapter'" label="通道类型" required>
           <el-select v-model="streamForm.type" :disabled="streamDialogMode === 'edit'" placeholder="请选择类型" style="width:100%" @change="onStreamTypeChange">
@@ -435,7 +439,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog
+    <el-dialog @open="operationError = ''"
       v-model="showPcapUploadDialog"
       title="上传 PCAP/PCAPNG"
       width="560px"
@@ -444,6 +448,7 @@
       :show-close="!pcapSubmitting"
       @closed="resetPcapUploadForm"
     >
+      <UiFeedback :message="operationError" title="通道操作未完成" />
       <el-form :model="pcapForm" label-width="130px">
         <el-form-item label="Capture 文件" required>
           <input
@@ -454,7 +459,7 @@
             :disabled="pcapSubmitting"
             @change="handlePcapFileSelected"
           />
-          <div class="form-hint">仅支持单个 .pcap 或 .pcapng 文件</div>
+          <UiDetails title="填写说明">仅支持单个 .pcap 或 .pcapng 文件</UiDetails>
         </el-form-item>
         <el-form-item label="通道名称" required>
           <el-input
@@ -496,7 +501,7 @@
               :value="speed"
             />
           </el-select>
-          <div class="form-hint">按相邻数据包的时间戳间隔回放</div>
+          <UiDetails title="填写说明">按相邻数据包的时间戳间隔回放</UiDetails>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -516,6 +521,8 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { Search, Loading } from '@element-plus/icons-vue'
+import UiFeedback from '../components/UiFeedback.vue'
+import UiDetails from '../components/UiDetails.vue'
 import api, {
   PCAP_REPLAY_SPEEDS,
   PCAP_UPLOAD_DEFAULTS,
@@ -545,12 +552,18 @@ const csvInput = ref(null)
 const dbChannels = ref([])
 const dfChannels = ref([])
 const streamChannels = ref([])
-const configChannelCount = ref(0)
-const kafkaChannelCount = ref(0)
+const configChannelCount = ref(null)
+const kafkaChannelCount = ref(null)
+const countErrors = ref({})
+const channelCountError = computed(() => Object.values(countErrors.value).filter(Boolean).join('\n'))
+const countTargets = { config: configChannelCount, kafka: kafkaChannelCount }
+const countRequests = { config: 0, kafka: 0 }
 const streamDefinitions = ref([])
-const loadingDb = ref(false)
-const loadingDf = ref(false)
-const loadingStream = ref(false)
+const operationError = ref(''), listErrors = ref({})
+const reportError = message => { operationError.value = message }
+const loadingDb = ref(true)
+const loadingDf = ref(true)
+const loadingStream = ref(true)
 const showStreamDialog = ref(false)
 const streamDialogMode = ref('add')
 const streamSubmitting = ref(false)
@@ -664,6 +677,7 @@ const dbNamePlaceholder = (type) => {
 }
 
 const loadDbChannels = async () => {
+  listErrors.value['database'] = ''
   loadingDb.value = true
   try {
     const res = await api.listDbChannels()
@@ -672,7 +686,7 @@ const loadDbChannels = async () => {
       schema: ch.database || ch.path || ''
     }))
   } catch (error) {
-    ElMessage.error('加载数据库通道失败: ' + (error.response?.data?.error || error.message))
+    listErrors.value.database = error.response?.data?.error || error.message
   } finally {
     loadingDb.value = false
   }
@@ -681,6 +695,7 @@ const loadDbChannels = async () => {
 const dfLoadStateLabel = (state) => ({ unloaded: '未加载', loading: '加载中', loaded: '已加载', failed: '加载失败' }[state] || state)
 
 const loadDfChannels = async () => {
+  listErrors.value['dataframe'] = ''
   loadingDf.value = true
   try {
     const res = await api.listDfChannels()
@@ -692,13 +707,14 @@ const loadDfChannels = async () => {
       load_error: ch.load_error || ''
     }))
   } catch (error) {
-    ElMessage.error('加载 DataFrame 通道失败: ' + (error.response?.data?.error || error.message))
+    listErrors.value['dataframe'] = error.response?.data?.error || error.message
   } finally {
     loadingDf.value = false
   }
 }
 
 const loadStreamChannels = async () => {
+  listErrors.value['stream'] = ''
   loadingStream.value = true
   try {
     const res = await api.listStreamChannels()
@@ -719,7 +735,7 @@ const loadStreamChannels = async () => {
       derived_channels: Array.isArray(ch.derived_channels) ? ch.derived_channels : []
     }))
   } catch (error) {
-    ElMessage.error('加载 Stream 通道失败: ' + (error.response?.data?.error || error.message))
+    listErrors.value['stream'] = error.response?.data?.error || error.message
   } finally {
     loadingStream.value = false
   }
@@ -731,12 +747,33 @@ const loadStreamDefinitions = async () => {
     streamDefinitions.value = Array.isArray(res.data?.definitions) ? res.data.definitions : []
   } catch (error) {
     streamDefinitions.value = []
-    ElMessage.error('加载 Stream 类型定义失败: ' + (error.response?.data?.error || error.message))
+    reportError('加载 Stream 类型定义失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
+const loadChannelCount = async (kind) => {
+  const request = ++countRequests[kind]
+  countTargets[kind].value = null
+  countErrors.value[kind] = ''
+  try {
+    let total = 0, cursor = ''
+    do {
+      const { data } = await (kind === 'config' ? api.listConfigChannels(cursor) : api.kafkaQuery('channels', cursor))
+      total += data.items.length
+      cursor = data.next_cursor
+    } while (cursor)
+    if (request === countRequests[kind]) countTargets[kind].value = total
+  } catch (error) {
+    if (request === countRequests[kind]) {
+      countErrors.value[kind] = `${kind === 'config' ? '配置通道' : 'Kafka 通道'}：${error.response?.data?.error || error.message}`
+    }
+  }
+}
+
+const reloadChannelCounts = () => Promise.all([loadChannelCount('config'), loadChannelCount('kafka')])
+
 const reloadAll = async () => {
-  await Promise.all([loadDbChannels(), loadDfChannels(), loadStreamChannels(), loadStreamDefinitions()])
+  await Promise.all([loadDbChannels(), loadDfChannels(), loadStreamChannels(), loadStreamDefinitions(), reloadChannelCounts()])
 }
 
 const switchChannelType = async (nextType) => {
@@ -764,7 +801,7 @@ const handleCsvSelected = async (e) => {
     ElMessage.success('CSV 导入成功')
     await loadDfChannels()
   } catch (error) {
-    ElMessage.error('CSV 导入失败: ' + (error.response?.data?.error || error.message))
+    reportError('CSV 导入失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -781,7 +818,7 @@ const renameDf = async (row) => {
     ElMessage.success('重命名成功')
     await loadDfChannels()
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('重命名失败: ' + (e.response?.data?.error || e.message))
+    if (e !== 'cancel') reportError('重命名失败: ' + (e.response?.data?.error || e.message))
   }
 }
 
@@ -792,7 +829,7 @@ const removeDf = async (row) => {
     ElMessage.success('删除成功')
     await loadDfChannels()
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('删除失败: ' + (e.response?.data?.error || e.message))
+    if (e !== 'cancel') reportError('删除失败: ' + (e.response?.data?.error || e.message))
   }
 }
 
@@ -828,7 +865,7 @@ const handleAdd = async () => {
     showAddDialog.value = false
     await loadDbChannels()
   } catch (error) {
-    ElMessage.error('添加失败: ' + (error.response?.data?.error || error.message))
+    reportError('添加失败: ' + (error.response?.data?.error || error.message))
   } finally {
     submitting.value = false
   }
@@ -841,7 +878,7 @@ const handleRemoveDb = async (row) => {
     ElMessage.success('删除成功')
     await loadDbChannels()
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('删除失败: ' + (e.response?.data?.error || e.message))
+    if (e !== 'cancel') reportError('删除失败: ' + (e.response?.data?.error || e.message))
   }
 }
 
@@ -898,7 +935,7 @@ const openAddNetAdapterDialog = async () => {
     await loadStreamDefinitions()
   }
   if (!streamDefinitions.value.some(def => def.channel_type === 'netadapter')) {
-    ElMessage.error('当前服务未提供网卡采集通道，请检查采集服务配置')
+    reportError('当前服务未提供网卡采集通道，请检查采集服务配置')
     return
   }
   streamDialogMode.value = 'add'
@@ -967,7 +1004,7 @@ const submitPcapUpload = async () => {
     showPcapUploadDialog.value = false
     await loadStreamChannels()
   } catch (error) {
-    ElMessage.error(pcapUploadErrorMessage(error))
+    reportError(pcapUploadErrorMessage(error))
   } finally {
     pcapSubmitting.value = false
   }
@@ -1049,7 +1086,7 @@ const submitStreamForm = async () => {
     showStreamDialog.value = false
     await loadStreamChannels()
   } catch (error) {
-    ElMessage.error('保存 Stream 通道失败: ' + (error.response?.data?.error || error.message))
+    reportError('保存 Stream 通道失败: ' + (error.response?.data?.error || error.message))
   } finally {
     streamSubmitting.value = false
   }
@@ -1063,7 +1100,7 @@ const removeStream = async (row) => {
     ElMessage.success('删除成功')
     await loadStreamChannels()
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('删除失败: ' + (e.response?.data?.error || e.message))
+    if (e !== 'cancel') reportError('删除失败: ' + (e.response?.data?.error || e.message))
   }
 }
 
@@ -1079,7 +1116,7 @@ const resetStream = async (row) => {
     await loadStreamChannels()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') {
-      ElMessage.error('重置失败: ' + (e.response?.data?.error || e.message))
+      reportError('重置失败: ' + (e.response?.data?.error || e.message))
     }
   }
 }
@@ -1129,7 +1166,7 @@ const loadDfPreview = async () => {
     previewData.value = { columns: res.data.columns || [], rows: toRows(res.data) }
     dfPreviewTotal.value = Number(res.data.rows || 0)
   } catch (e) {
-    ElMessage.error('获取预览失败: ' + (e.response?.data?.error || e.message))
+    reportError('获取预览失败: ' + (e.response?.data?.error || e.message))
   } finally {
     previewLoading.value = false
     await loadDfChannels()
@@ -1184,7 +1221,7 @@ const openDbBrowser = async (row) => {
     tableList.value = res.data.tables || []
     if (tableList.value.length > 0) await selectTable(tableList.value[0])
   } catch (e) {
-    ElMessage.error('获取表列表失败: ' + (e.response?.data?.error || e.message))
+    reportError('获取表列表失败: ' + (e.response?.data?.error || e.message))
   } finally {
     tablesLoading.value = false
   }
@@ -1204,7 +1241,7 @@ const selectTable = async (table) => {
     const res = await api.describeDbTable(type, name, table)
     if (token === tableRequest) describeData.value = { columns: res.data.columns || [], rows: toRows(res.data) }
   } catch (e) {
-    if (token === tableRequest) ElMessage.error('获取表结构失败: ' + (e.response?.data?.error || e.message))
+    if (token === tableRequest) reportError('获取表结构失败: ' + (e.response?.data?.error || e.message))
   } finally { if (token === tableRequest) describeLoading.value = false }
 }
 const onBrowserTab = async (tab) => {
@@ -1216,7 +1253,7 @@ const onBrowserTab = async (tab) => {
     const res = await api.previewDbTable(type, name, table)
     if (token === tableRequest && table === selectedTable.value) previewData.value = { columns: res.data.columns || [], rows: toRows(res.data) }
   } catch (e) {
-    if (token === tableRequest) ElMessage.error('获取数据预览失败: ' + (e.response?.data?.error || e.message))
+    if (token === tableRequest) reportError('获取数据预览失败: ' + (e.response?.data?.error || e.message))
   } finally { if (token === tableRequest) previewLoading.value = false }
 }
 
@@ -1225,7 +1262,7 @@ onMounted(() => {
   reloadAll()
   if (route.query.dataset) {
     try { descriptionLocator.value = JSON.parse(String(route.query.dataset)) }
-    catch { ElMessage.error('对象导航参数格式错误') }
+    catch { reportError('对象导航参数格式错误') }
   }
 })
 </script>
@@ -1235,10 +1272,9 @@ onMounted(() => {
 .object-name { color: var(--accent); border: 0; background: transparent; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .channel-main :deep(.el-table .cell) { white-space: nowrap; }
 .channel-main :deep(.el-table .el-button + .el-button) { margin-left: 6px; }
-.page-title { font-size: 24px; font-weight: 600; margin-bottom: 20px; color: var(--text-primary); }
 .card-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .header-left { display: flex; align-items: center; }
-.header-actions { display: flex; gap: 10px; align-items: center; }
+.header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .channel-layout {
   display: flex;
   gap: 16px;
@@ -1255,16 +1291,22 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 6px;
   cursor: pointer;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  white-space: nowrap;
   color: var(--text-primary);
   margin-bottom: 8px;
 }
 .channel-type-item:hover {
-  background: var(--bg-secondary);
+  background: var(--subtle);
 }
 .channel-type-item.active {
-  background: var(--sidebar-active-bg, #dbeafe);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
@@ -1300,14 +1342,18 @@ onMounted(() => {
   font-size: 13px;
   cursor: pointer;
   color: var(--text-primary);
-  border-radius: 4px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  width: calc(100% - 12px);
   margin: 2px 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.browser-table-item:hover { background-color: var(--bg-secondary); }
+.browser-table-item:hover { background-color: var(--subtle); }
 
 .browser-table-item.active {
   background-color: var(--sidebar-active-bg, #dbeafe);
@@ -1353,11 +1399,13 @@ onMounted(() => {
   }
 
   .channel-sidebar {
+    display: flex; flex-wrap: wrap; gap: 8px;
     width: 100%;
     border-right: 0;
     border-bottom: 1px solid var(--border-color);
     padding-right: 0;
     padding-bottom: 8px;
   }
+  .channel-type-item { width: auto; margin: 0; padding: 6px 8px; min-height: 32px; }
 }
 </style>

@@ -267,6 +267,9 @@ set_tests_properties(test_metadata_description_api PROPERTIES TIMEOUT 180 RESOUR
 add_test(NAME test_metadata_channel_browser COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_metadata_channel_browser.py $<TARGET_FILE:test_channel_dictionary_host> ${FLOWSQL_SEMANTICS_NODE})
 set_tests_properties(test_metadata_channel_browser PROPERTIES TIMEOUT 300 RESOURCE_LOCK "semantics_http;visualization_browser")
+add_test(NAME test_web_ui_browser COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_web_ui_browser.py $<TARGET_FILE:test_channel_dictionary_host> ${FLOWSQL_SEMANTICS_NODE})
+set_tests_properties(test_web_ui_browser PROPERTIES TIMEOUT 300 RESOURCE_LOCK "semantics_http;visualization_browser")
 
 add_library(fixture_description_cpp SHARED fixtures/description_cpp.cpp)
 target_include_directories(fixture_description_cpp PRIVATE ${CMAKE_SOURCE_DIR})

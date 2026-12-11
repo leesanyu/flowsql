@@ -772,6 +772,12 @@
         "semantics_http"
       ]
     },
+    "test_web_ui_browser": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": ["semantics_http", "visualization_browser"]
+    },
     "test_metadata_channel_browser": {
       "services": [],
       "role": "source",

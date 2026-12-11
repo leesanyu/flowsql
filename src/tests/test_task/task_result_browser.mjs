@@ -7,7 +7,15 @@ const [base, evidence] = process.argv.slice(2)
 const browser = await openBrowser(base)
 const { evaluate: ev, send, wait } = browser
 const body = () => ev('document.body.innerText')
-const text = value => wait(async () => (await body()).includes(value), value)
+const text = async value => {
+  let opened = false
+  await wait(async () => {
+    if ((await body()).includes(value)) return true
+    if (!opened) opened = await ev(`(()=>{const e=[...document.querySelectorAll('.ui-status .ui-help-trigger')].find(e=>e.textContent.trim()==='详情'&&e.getBoundingClientRect().width>0);if(!e)return false;e.click();return true})()`)
+    return false
+  }, value)
+  if (opened) { await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].reverse().find(e=>e.getBoundingClientRect().width>0)?.click()`);await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>e.getBoundingClientRect().width===0)`),'detail closed') }
+}
 const click = async (value, scope = '') => {
   await wait(() => ev(`[...document.querySelectorAll(${JSON.stringify(scope+' button, '+scope+' [role=tab]')})].some(e=>e.textContent.trim()===${JSON.stringify(value)}&&!e.disabled)`), value)
   await ev(`[...document.querySelectorAll(${JSON.stringify(scope+' button, '+scope+' [role=tab]')})].find(e=>e.textContent.trim()===${JSON.stringify(value)}).click()`)
@@ -43,6 +51,7 @@ try {
   assert.equal(await ev(`document.querySelectorAll('.result-section .result-picker, .result-section [aria-label="选择数据集"]').length`),0)
   assert(!(await body()).includes('final_output'));assert(!(await body()).includes('到期'))
   assert(!(await body()).includes('sql.final'))
+  assert.deepEqual(await ev(`[...document.querySelectorAll('.result-section [role=tab]')].map(e=>e.textContent.trim())`),['数据','图表'])
   await screenshot('ordinary-data-light')
   await ev(`document.querySelector('.result-section [aria-label="结果详情"]').click()`)
   await text('到期时间');await text('final_output')
@@ -51,10 +60,20 @@ try {
   await click('图表','.result-section')
   await wait(()=>ev(`document.querySelector('.result-section .task-chart-host')?.artifactView?.model?.option.series[0].type==='bar'`),'ordinary query bar')
   assert.equal(await ev(`document.querySelector('.task-chart-host').artifactView.model.option.series[0].data.length`),16)
+  assert.equal(await ev(`document.querySelectorAll('.result-section .task-chart-host [data-action="reset-zoom"]').length`),0)
+  assert(!(await ev(`document.querySelector('.result-section .task-chart-host').textContent`)).includes('对应完整数据'))
   await choose('纵轴字段','mean')
   await wait(()=>ev(`document.querySelector('.task-chart-host')?.artifactView?.model?.option.yAxis.name.startsWith('mean')`),'chosen mean field')
   assert.equal(await ev(`document.querySelector('.task-chart-host').artifactView.model.option.series[0].data[0].value[1]`),0.5)
   await screenshot('ordinary-chart-light')
+  for (const [width,height] of [[1366,768],[1920,1080],[768,1024]]) for (const theme of ['light','dark']) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
+    await ev(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+    assert(await ev(`(()=>{const t=document.querySelector('.result-section .result-toolbar');return t.scrollWidth<=t.clientWidth+1})()`))
+    await screenshot(`result-toolbar-${width}-${theme}`)
+  }
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false})
+  await ev(`document.documentElement.classList.remove('dark')`)
   await choose('图表类型','折线图')
   await wait(()=>ev(`document.querySelector('.task-chart-host')?.artifactView?.model?.option.series[0].type==='line'`),'ordinary query line')
   await choose('图表类型','散点图');await choose('横轴字段','min')
@@ -128,7 +147,9 @@ try {
   await ev(`document.documentElement.classList.add('dark')`)
   await wait(()=>ev(`document.querySelector('.task-chart-host').artifactView.chart.getOption().textStyle.color==='#e6edf3'`),'dark theme')
   await ev(`document.documentElement.classList.remove('dark')`)
-  await click('说明','.result-section'); await text('stage_output_before_filter')
+  await click('计算与执行依据','.result-section'); await text('stage_output_before_filter')
+  await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].find(e=>e.getBoundingClientRect().width>0).click()`)
+  await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>!e.getBoundingClientRect().height)`),'execution basis closed')
   assert.equal(await ev(`document.querySelector('.result-section [data-testid="result-semantics"]')`),null)
   await send('Page.captureScreenshot',{format:'png'}).then(r=>writeFile(evidence+'/current.png',Buffer.from(r.data,'base64')))
   await click('查看结果','.tasks-history'); await text('任务结果')
@@ -223,7 +244,6 @@ try {
   await wait(()=>ev(`document.querySelector('.result-section .task-chart-host')?.artifactView?.model?.option.series[0].data.length===250`),'second statement chart')
   await choose('语句与阶段','语句 1 · 查询结果')
   await wait(()=>ev(`document.querySelector('.result-section .el-table__body tbody')?.rows.length===100`),'first statement saved page')
-  await click('说明','.result-section')
   const latest=await api('list',{})
   const latestTask=(latest.items||latest)[0]
   const multiple=await api('result',{task_id:latestTask.task_id||latestTask.id})
@@ -233,8 +253,12 @@ try {
   await wait(()=>ev(`!!document.querySelector('[data-testid="semantic-json-content"]')`),'selected result explanation')
   const reading=await ev(`JSON.parse(document.querySelector('[data-testid="semantic-json-content"]').textContent)`)
   assert.equal(reading.semantic_context.subject.execution_id,firstManifest.context.subject.execution_id)
-  assert.deepEqual(await ev(`JSON.parse(document.querySelectorAll('.result-section pre')[1].textContent)`),firstManifest.context)
   await click('关闭','dialog.semantic-json-window')
+  await click('计算与执行依据','.result-section')
+  await wait(()=>ev(`!!document.querySelector('.ui-detail-dialog pre')`),'execution basis opened')
+  assert.deepEqual(await ev(`JSON.parse([...document.querySelectorAll('.ui-detail-dialog')].find(e=>e.getBoundingClientRect().width>0).querySelectorAll('pre')[1].textContent)`),firstManifest.context)
+  assert.deepEqual(await ev(`JSON.parse([...document.querySelectorAll('.ui-detail-dialog')].find(e=>e.getBoundingClientRect().width>0).querySelectorAll('pre')[0].textContent)`),firstManifest.basis)
+  await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].find(e=>e.getBoundingClientRect().width>0).click()`)
   assert.deepEqual(browser.exceptions,[])
   await writeFile(evidence+'/summary.json',JSON.stringify({kinds:9,rows:250,page:100,current:true,history:true,async:true,selection:true,themes:2,precise_integer:true,ordinary_query:true,ordinary_chart_kinds:3,compact_layout:true,metadata_popover:true,narrow_layout:true,chart_budget:true,text_only:true,multiple_statements:true,stage_switch:true,late_lease:true,report:true,exports:['svg','markdown','pdf'],report_survives_expiry:true},null,2))
   console.log('PASS: real SQL/Worker/Task/Web, 9 views, paging, selection, current/history, async, theme and HTTP boundaries')

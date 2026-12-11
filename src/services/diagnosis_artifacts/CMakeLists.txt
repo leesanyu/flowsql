@@ -19,7 +19,7 @@ add_custom_command(OUTPUT ${reader_npm}
     COMMAND ${CMAKE_COMMAND} -E touch ${reader_npm}
     DEPENDS ${reader}/package.json ${reader}/package-lock.json
     WORKING_DIRECTORY ${reader} VERBATIM)
-file(GLOB reader_sources CONFIGURE_DEPENDS ${reader}/src/*)
+file(GLOB reader_sources CONFIGURE_DEPENDS ${reader}/src/* ${CMAKE_SOURCE_DIR}/webui/*)
 set(reader_stamp ${CMAKE_CURRENT_BINARY_DIR}/reader.stamp)
 add_custom_command(OUTPUT ${reader_stamp} ${CMAKE_BINARY_DIR}/output/artifacts/index.html
     COMMAND ${CMAKE_COMMAND} -E env "PATH=${FLOWSQL_NODE_BIN}:$ENV{PATH}"

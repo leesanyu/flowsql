@@ -1,16 +1,16 @@
 <template>
-  <section class="channel-dictionary" data-testid="channel-dictionary">
+  <section class="channel-dictionary ui-native-form" data-testid="channel-dictionary">
     <fieldset :disabled="busy">
-    <h1>通道数据字典</h1><p>{{ locator.kind }} · {{ locator.name }} {{ locator.schema || '' }} {{ locator.table || '' }}</p>
-    <p>结构来自本次来源观察；人工说明与标准引用需由你补充。匹配只代表结构与映射一致，业务数据验证未执行。</p>
-    <p v-if="error" role="alert" data-testid="channel-error">{{ error }}</p>
+    <h1 class="page-title">通道数据字典</h1><p>{{ locator.kind }} · {{ locator.name }} {{ locator.schema || '' }} {{ locator.table || '' }}</p>
+    <UiDetails title="字典填写说明">结构来自本次来源观察；人工说明与标准引用需由你补充。匹配只代表结构与映射一致，业务数据验证未执行。</UiDetails>
+    <UiFeedback :message="error" title="字典操作未完成" data-testid="channel-error" />
     <p v-if="notice" role="status" data-testid="channel-notice">{{ notice }}</p>
     <p data-testid="channel-state">核对状态：{{ check?.state || 'unavailable' }} · {{ check?.binding_ref || '无绑定' }}</p>
     <button :disabled="busy" @click="run(refresh)">刷新核对</button>
     <button :disabled="busy" @click="generate">从来源生成候选</button>
     <button v-if="preview?.source_snapshot.schema_state === 'pending' && locator.kind === 'dataframe'" :disabled="busy" @click="run(loadFrame)">显式加载 DataFrame 结构</button>
     <p v-if="preview?.source_snapshot.schema_state !== 'known'">来源结构：{{ preview?.source_snapshot.schema_state || '不可用' }}；取得完整结构后才能生成和应用。</p>
-    <details v-if="preview"><summary>本次结构依据与缺口</summary><pre>{{ json(preview.source_snapshot) }}</pre></details>
+    <UiDetails v-if="preview" title="本次结构依据与缺口"><pre>{{ json(preview.source_snapshot) }}</pre></UiDetails>
     <section v-if="replacements.length" data-testid="channel-replacements"><h2>同名对象已替换</h2>
       <p>当前身份：{{ json(preview.source_snapshot.object_key) }}；旧绑定不会自动迁移。</p>
       <div v-for="item in replacements" :key="item.binding"><p>旧身份：{{ json(item.key) }} · {{ item.binding }} · {{ item.dictionary }}</p>
@@ -28,7 +28,7 @@
       <label>标题 <input v-model="document.title" aria-label="通道字典标题" /></label>
       <p>字典版本：{{ savedRef || '尚未保存' }}；基准绑定：{{ preview.binding_ref || '无' }}</p>
       <button :disabled="busy" @click="copyDictionary">另存新字典</button>
-      <details v-if="references.length"><summary>共享与历史引用范围（{{ references.length }}）</summary><pre>{{ json(references) }}</pre></details>
+      <UiDetails v-if="references.length" :title="'共享与历史引用范围（' + references.length + '）'"><pre>{{ json(references) }}</pre></UiDetails>
       <h2>实体说明</h2><SemanticValueEditor v-model="document.description" field-key="description" label="说明" @validity="valid('description', $event)" />
       <details><summary>行含义、身份、时间与关联</summary><SemanticValueEditor v-for="key in semanticKeys.entity" :key="key" v-model="document.entity[key]" :field-key="key" :label="labels[key]" @validity="valid(key, $event)" /></details>
       <h2>字段与人工语义</h2>
@@ -36,13 +36,13 @@
         <label>字段标题 <input v-model="f.title" :aria-label="'通道字段标题 ' + i" /></label>
         <SemanticValueEditor v-for="key in semanticKeys.field" :key="key" v-model="f[key]" :field-key="key" :label="labels[key]" :references="standards" @validity="valid(f.field_id + key, $event)" />
       </details>
-      <details open><summary>结构差异与生产者声明</summary><pre data-testid="channel-differences">{{ json(preview.differences) }}</pre>
+      <UiDetails title="结构差异与生产者声明"><pre data-testid="channel-differences">{{ json(preview.differences) }}</pre>
         <label>确认重命名映射（field_id → 新来源字段名）<textarea v-model="renames" aria-label="确认重命名映射" /></label>
         <label>移除字段身份（JSON 数组）<textarea v-model="removals" aria-label="移除字段身份" /></label>
         <button :disabled="busy" @click="adapt">按来源适配候选</button>
         <p>适配保留未变字段的说明；删除与重命名按显式选择处理，内部字段引用需要先修订。来源与人工声明冲突时请在字段中检查双方内容。</p>
         <label v-for="item in preview.required_confirmations" :key="item"><input v-model="confirmations" type="checkbox" :value="item" :aria-label="'确认 ' + item" />确认 {{ item }}</label>
-      </details>
+      </UiDetails>
       <p>语义缺口 {{ preview.semantic_gaps.length }} 项；未知信息保持未知。</p>
       <button :disabled="busy || invalid.size > 0" @click="run(() => save(false))">保存字典</button>
       <button :disabled="busy || invalid.size > 0" @click="run(() => save(true))">保存字典并应用</button>
@@ -54,6 +54,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
+import UiDetails from './UiDetails.vue'
+import UiFeedback from './UiFeedback.vue'
 import SemanticValueEditor from './SemanticValueEditor.vue'
 import { semanticsCall as call, json, parseJson, clone, semanticKeys, labels } from '../utils/dataSemantics.js'
 const props = defineProps({ locator: { type: Object, required: true } })
@@ -140,14 +142,14 @@ async function save(andApply) {
   notice.value = '字典已保存：' + saved.exact_reference
   if (andApply) {
     try { await apply(); notice.value = '字典已保存：' + saved.exact_reference + '；' + notice.value }
-    catch (e) { notice.value = '字典已保存：' + saved.exact_reference + '；绑定未更新：' + e.message; return }
+    catch (e) { notice.value = '字典已保存：' + saved.exact_reference + '；绑定未更新'; error.value = e.message; return }
   }
   await choices()
 }
 </script>
 <style scoped>
 fieldset { border: 0; padding: 0; min-width: 0; }
-.channel-dictionary { padding: 24px; max-width: 1200px; } label { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
-button { margin: 8px 12px 8px 0; padding: 6px 12px; } textarea { min-width: 400px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.reuse { border-block: 1px solid #bbb; margin-block: 16px; padding: 10px; } details { padding: 8px; } [role=alert] { color: #b22; } [role=status] { color: #176735; }
+.channel-dictionary { max-width: 1200px; margin: auto; } label { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 16px; margin: 12px 0; }
+button { margin: 8px 8px 8px 0; } textarea { width: 100%; min-width: 0; } pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reuse { border-block: 1px solid var(--border-color); margin-block: 16px; padding-block: 16px; } details { padding: 8px 0; } [role=status] { color: var(--success); }
 </style>

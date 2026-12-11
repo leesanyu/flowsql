@@ -11,6 +11,16 @@ const wait = async (fn, label) => {
   while (Date.now() < end) { try { const value = await fn(); if (value) return value } catch {} await pause(100) }
   throw new Error('Timeout: ' + label)
 }
+export async function closePanel(evaluate, wait) {
+  await evaluate(`document.querySelector('dialog.ui-dialog[open] [aria-label^="关闭"]').click()`)
+  await wait(()=>evaluate(`!document.querySelector('dialog.ui-dialog[open]')`),'auxiliary view closed')
+}
+export async function readError(evaluate, wait, expected) {
+  await wait(()=>evaluate(`!!document.querySelector('[role=alert] .ui-help-trigger')`),'short error state')
+  await evaluate(`document.querySelector('[role=alert] .ui-help-trigger').click()`)
+  await wait(()=>evaluate(`(()=>{const text=document.querySelector('dialog[open] .ui-error-body')?.textContent || '';return ${expected instanceof RegExp ? `${expected}.test(text)` : `text.includes(${JSON.stringify(expected)})`}})()`),String(expected))
+  await closePanel(evaluate, wait)
+}
 export async function openBrowser(base, mode = 'standalone') {
   let browser, socket
   const exceptions = [], workflows = []

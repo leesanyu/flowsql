@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
                                      "host=127.0.0.1;port=" + std::string(argv[4]) + ";gateway=" + gateway +
                                          ";db_path=" + root + "/web.db;upload_dir=" + root + "/uploads"};
     options[7] = "config_file=" + root + "/database.yml";
+    options[9] = "result_dir=" + root + "/results";
     if (local) options[2] = "db_path=" + root + "/config.db";
     options[11] += ";worker_host=127.0.0.1;worker_port=" + std::string(argv[5]);
     dataset::Json npi(rapidjson::kObjectType);

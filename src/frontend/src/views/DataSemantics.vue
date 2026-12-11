@@ -1,8 +1,8 @@
 <template>
   <ChannelDictionaryEditor v-if="datasetLocator" :key="json(datasetLocator)" :locator="datasetLocator" />
-  <section v-else class="semantics-page">
-    <header><h1>标准与字典</h1><p>维护业务定义和人工结构声明；未知信息可留空，保存不代表业务数据已通过验证。</p></header>
-    <p v-if="error" role="alert" data-testid="error">{{ error }}</p>
+  <section v-else class="semantics-page ui-native-form">
+    <header class="ui-toolbar"><h1 class="page-title">标准与字典</h1><UiDetails title="维护说明">维护业务定义和人工结构声明；未知信息可留空，保存不代表业务数据已通过验证。</UiDetails></header>
+    <UiFeedback :message="error" title="定义操作未完成" data-testid="error" />
     <p v-if="notice" role="status" data-testid="notice">{{ notice }}</p>
     <div class="toolbar">
       <label>类型 <select v-model="filterKind" aria-label="筛选类型"><option value="">全部</option><option v-for="(label, key) in kinds" :key="key" :value="key">{{ label }}</option></select></label>
@@ -73,17 +73,17 @@
           <button v-if="kind === 'dictionary' && applyReference" :disabled="busy || invalid.size > 0" @click="run(() => save(true))">保存并应用</button>
           <button v-if="kind === 'dictionary' && exact && applyReference && !dirty" :disabled="busy" @click="run(applyOnly)">应用到对象</button>
         </template>
-        <section v-if="snapshot"><h2>缺失信息（{{ snapshot.semantic_gaps.length }}）</h2><details><summary>查看未知属性</summary><ul><li v-for="g in snapshot.semantic_gaps" :key="g.path">{{ g.path }}：未知</li></ul></details>
+        <UiDetails v-if="snapshot" :title="'缺失信息（' + snapshot.semantic_gaps.length + '）'"><details><summary>查看未知属性</summary><ul><li v-for="g in snapshot.semantic_gaps" :key="g.path">{{ g.path }}：未知</li></ul></details>
           <details><summary>精确引用上下文</summary><pre>{{ json(snapshot.reference_context) }}</pre></details>
-        </section>
-        <section v-if="exact"><h2>引用与历史</h2><p>修改共享定义前，请查看下列使用范围；另存新名称可保留共享定义。</p>
+        </UiDetails>
+        <UiDetails v-if="exact" title="引用与历史"><p>修改共享定义前，请查看下列使用范围；另存新名称可保留共享定义。</p>
           <label>引用范围 <select v-model="referenceScope" aria-label="引用范围" @change="run(() => references())"><option value="current">当前</option><option value="history">历史</option></select></label>
           <ul data-testid="references"><li v-for="r in refs" :key="r.source_reference + r.field_path">{{ r.source_reference }} · {{ r.field_path }} · {{ r.is_current ? '当前' : '历史' }}</li></ul>
           <button v-if="refsCursor" @click="run(() => references(true))">更多引用</button>
           <ul data-testid="history"><li v-for="h in history" :key="h.exact_reference"><button @click="open(h.exact_reference)">{{ h.exact_reference }}</button> {{ h.change_note }} · {{ new Date(h.created_at).toLocaleString() }}</li></ul>
           <button v-if="historyCursor" @click="run(() => histories(true))">更多历史</button>
-        </section>
-        <section><h2>JSON / YAML 交换</h2>
+        </UiDetails>
+        <UiDetails title="JSON / YAML 交换">
           <label>格式 <select v-model="format" aria-label="交换格式"><option value="json">JSON</option><option value="yaml">YAML</option></select></label>
           <input type="file" accept=".json,.yaml,.yml" aria-label="选择导入文件" @change="readFile" />
           <textarea v-model="exchangeText" aria-label="导入导出内容" rows="7" placeholder="粘贴完整文档或导出信封" />
@@ -93,7 +93,7 @@
           <button v-if="exportedContent" @click="download">下载导出文件</button>
           <pre v-if="importPreview" data-testid="import-preview">{{ json(importPreview) }}</pre>
           <p>预览不会保存。来源版本仅作追溯；保存时由系统分配版本。</p>
-        </section>
+        </UiDetails>
       </article>
       <p v-else>选择一项定义，或新建标准、字典及人工绑定。</p>
     </div>
@@ -102,6 +102,8 @@
 <script setup>
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
 import SemanticValueEditor from '../components/SemanticValueEditor.vue'
 import ChannelDictionaryEditor from '../components/ChannelDictionaryEditor.vue'
 import { blankDocument, blankField, semanticKeys, labels, json, parseJson, clone, structuralDiff, semanticsCall as call, saveAndApply } from '../utils/dataSemantics.js'
@@ -161,7 +163,8 @@ async function save(apply) {
   if (diff.value && !structureEditing.value) throw Error('结构已变化，请显式启用结构编辑并核对差异')
   const binding = apply ? await selectedBinding() : null
   const result = await saveAndApply(call, { kind: kind.value, name: name.value, expected_current_revision: revision.value, ...(baseRevision.value ? { base_revision: baseRevision.value } : {}), change_note: changeNote.value, document: document.value }, binding)
-  notice.value = `定义已保存：${result.saved.exact_reference}` + (result.applyError ? `；绑定未更新：${result.applyError.message}` : result.applied ? `；绑定已更新：${result.applied.exact_reference}` : '；未应用到对象')
+  notice.value = `定义已保存：${result.saved.exact_reference}` + (result.applyError ? '；绑定未更新' : result.applied ? `；绑定已更新：${result.applied.exact_reference}` : '；未应用到对象')
+  if (result.applyError) error.value = result.applyError.message
   revision.value = result.saved.revision; exact.value = result.saved.exact_reference; baseRevision.value = 0; original.value = clone(document.value); baseline.value = state()
   // Save is already committed. A refresh failure must not turn it into a failed-save claim.
   try { snapshot.value = await call('resolve', { exact_reference: exact.value }); document.value = clone(snapshot.value.document); original.value = clone(document.value); baseline.value = state(); await router.replace({ query: { ref: exact.value } }); await list(); await histories(); await references(); await choices() }
@@ -170,7 +173,7 @@ async function save(apply) {
 async function applyOnly() {
   const b = await selectedBinding()
   try { const r = await call('save', { kind: 'binding', name: b.name, expected_current_revision: b.revision, document: { ...b.document, dictionary_ref: exact.value } }); notice.value = `绑定已更新：${r.exact_reference}`; await references(); await choices() }
-  catch (e) { notice.value = `定义已保存：${exact.value}；绑定未更新：${e.message}` }
+  catch (e) { notice.value = `定义已保存：${exact.value}；绑定未更新`; error.value = e.message }
 }
 async function histories(more = false) { const r = await call('history', { kind: kind.value, name: name.value, cursor: more ? historyCursor.value : '', limit: 20 }); history.value = more ? [...history.value, ...r.items] : r.items; historyCursor.value = r.next_cursor }
 async function references(more = false) { const r = await call('references', { exact_reference: exact.value, scope: referenceScope.value, cursor: more ? refsCursor.value : '', limit: 20 }); refs.value = more ? [...refs.value, ...r.items] : r.items; refsCursor.value = r.next_cursor }
@@ -181,14 +184,14 @@ async function exportDocument() { const r = await call('export', { exact_referen
 function download() { const url = URL.createObjectURL(new Blob([exportedContent.value], { type: 'text/plain;charset=utf-8' })); const link = window.document.createElement('a'); link.href = url; link.download = `${kind.value}.${name.value}.${format.value}`; link.click(); URL.revokeObjectURL(url) }
 </script>
 <style scoped>
-.semantics-page { max-width: 1500px; margin: auto; } h1 { margin: 0; } h2 { font-size: 18px; margin-top: 24px; }
-header p, small { color: var(--text-secondary); } .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
+.semantics-page { max-width: 1500px; margin: auto; } h1 { margin: 0; } h2 { font-size: 16px; margin-top: 24px; }
+header p, small { color: var(--text-secondary); } .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
 .workspace { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 24px; } aside { border-right: 1px solid var(--border-color, #ddd); padding-right: 16px; }
 .object-list { list-style: none; padding: 0; } .object-list li { margin-bottom: 18px; } small { display: block; overflow-wrap: anywhere; }
-label { display: flex; align-items: center; gap: 10px; margin: 10px 0; } input, select, textarea, button { font: inherit; border: 1px solid var(--border-color, #aaa); border-radius: 5px; padding: 7px; color: var(--text-primary); background: var(--bg-card, #fff); }
-textarea { width: 100%; box-sizing: border-box; } input:not([type=checkbox]):not([type=file]) { min-width: 0; } button { cursor: pointer; } button:disabled { cursor: default; opacity: .6; }
+label { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 16px; margin: 12px 0; } .toolbar label { display: flex; gap: 8px; margin: 0; }
+textarea { width: 100%; box-sizing: border-box; } input:not([type=checkbox]):not([type=file]) { min-width: 0; }
 table { width: 100%; border-collapse: collapse; } td, th { padding: 5px; text-align: left; border-bottom: 1px solid var(--border-color, #ddd); } td input:not([type=checkbox]) { width: 100%; box-sizing: border-box; } td select { max-width: 100%; }
-details { margin: 12px 0; padding: 8px; border: 1px solid var(--border-color, #ddd); border-radius: 6px; } summary { cursor: pointer; } pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; background: var(--bg-page); padding: 12px; }
-[role=alert] { color: #b42318; white-space: pre-wrap; } [role=status] { background: #e8f3ec; color: #18552f; padding: 14px; }
+details { margin: 12px 0; padding: 8px 0; border-bottom: 1px solid var(--border-color); } summary { cursor: pointer; } pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; background: var(--bg-page); padding: 12px; }
+[role=status] { color: var(--success); }
 @media (max-width: 900px) { .workspace { grid-template-columns: 1fr; } aside { border-right: none; } }
 </style>

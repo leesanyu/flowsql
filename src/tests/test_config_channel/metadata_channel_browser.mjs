@@ -11,21 +11,33 @@ await mkdir(dataframeLoadEvidence, { recursive: true })
 const b = await openBrowser(base), { evaluate: ev, wait, send, pause } = b
 const download = downloads(b, evidence)
 const body = () => ev('document.body.innerText')
-const text = value => wait(async () => (await body()).includes(value), value)
+const text = async value => {
+  let opened = false
+  await wait(async () => {
+    if ((await body()).includes(value)) return true
+    if (!opened) opened = await ev(`(()=>{const e=[...document.querySelectorAll('.ui-status .ui-help-trigger')].find(e=>e.textContent.trim()==='详情'&&e.getBoundingClientRect().width>0);if(!e)return false;e.click();return true})()`)
+    return false
+  }, value)
+  if (opened) { await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].reverse().find(e=>e.getBoundingClientRect().width>0)?.click()`); await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>e.getBoundingClientRect().width===0)`),'error detail closed') }
+}
 const ready = () => wait(()=>ev('!!document.querySelector("[aria-label=对象说明]:enabled")'),'editable description')
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__requests=[];const f=window.fetch;window.fetch=function(u,o){window.__requests.push({url:String(u),body:o?.body});return f.apply(this,arguments)};const x=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.__url=u;return x.apply(this,arguments)};const s=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(body){window.__requests.push({url:this.__url,body});if(String(this.__url).endsWith('/dataframe/preview')&&window.__dataframePreview)return window.__dataframePreview(payload=>s.call(this,payload),body);return s.apply(this,arguments)}` })
-const find = (label, scope='document') => `[...${scope}.querySelectorAll('button,[role=tab],.el-pager li,.channel-type-item,.browser-table-item')].find(e=>(e.textContent.trim()===${JSON.stringify(label)} || e.textContent.trim()===${JSON.stringify(({确定:'OK',取消:'Cancel'})[label] || label)} || (e.classList.contains('channel-type-item') && e.textContent.trim().startsWith(${JSON.stringify(label)}))) && e.getBoundingClientRect().width>0)`
+const find = (label, scope='document') => `[...${scope}.querySelectorAll('button,[role=menuitem],[role=tab],.el-pager li,.channel-type-item,.browser-table-item')].find(e=>(e.textContent.trim()===${JSON.stringify(label)} || e.textContent.trim()===${JSON.stringify(({确定:'OK',取消:'Cancel'})[label] || label)} || (e.classList.contains('channel-type-item') && e.textContent.trim().startsWith(${JSON.stringify(label)}))) && e.getBoundingClientRect().width>0)`
 async function mouse(expression) {
   const p = await ev(`(()=>{const e=${expression};if(!e||e.disabled)throw Error('unavailable mouse target');e.scrollIntoView({block:'center',inline:'nearest'});return true})()`)
   assert.ok(p); await pause(160)
-  const r = await ev(`(()=>{const e=${expression},r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);return {x,y,w:r.width,h:r.height,hit:e===h||e.contains(h),visible:x>0&&x<innerWidth&&y>0&&y<innerHeight}})()`)
+  let r
+  await wait(async () => {
+    r = await ev(`(()=>{const e=${expression};if(!e)return null;const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);return {x,y,w:r.width,h:r.height,hit:e===h||e.contains(h),visible:x>0&&x<innerWidth&&y>0&&y<innerHeight}})()`)
+    return r && r.w > 0 && r.h > 0 && r.hit && r.visible
+  }, 'visible mouse target after layout update')
   assert.ok(r.hit && r.visible, JSON.stringify(r))
   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:r.x,y:r.y})
   await send('Input.dispatchMouseEvent',{type:'mousePressed',x:r.x,y:r.y,button:'left',clickCount:1})
   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:r.x,y:r.y,button:'left',clickCount:1})
   await pause(220)
 }
-const click = async (label,scope='document') => {await wait(()=>ev(`!!(${find(label,scope)})`),label);await mouse(find(label,scope))}
+const click = async (label,scope='document') => {if(label==='详情'&&!await ev(`!!(${find(label,scope)})`))await mouse(find('更多',scope));await wait(()=>ev(`!!(${find(label,scope)})`),label);await mouse(find(label,scope))}
 const set = async (label,value) => ev(`(()=>{const e=document.querySelector(${JSON.stringify('[aria-label="'+label+'"]')});if(!e||e.disabled)throw Error('missing input '+${JSON.stringify(label)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
 const api = async (path,payload,status=200) => {const r=await fetch(base+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:json(payload)});const d=parseJson(await r.text());assert.equal(r.status,status,json(d));return d.data||d}
 async function seedCompleteDictionary(locator, before, edits, name, entity = {}) {
@@ -51,7 +63,12 @@ async function layout() {
   for(let i=0;i<actions.length;i++)for(let j=i+1;j<actions.length;j++){const a=actions[i],c=actions[j];assert.ok(a.x+a.w<=c.x+1||c.x+c.w<=a.x+1||a.y+a.h<=c.y+1||c.y+c.h<=a.y+1,JSON.stringify({a,c}))}
   return r
 }
-const closeDialog=()=>mouse(`[...document.querySelectorAll('.el-dialog__headerbtn')].find(e=>e.getBoundingClientRect().width>0)`)
+const closeDialog=()=>mouse(`[...document.querySelectorAll('.el-dialog__headerbtn')].reverse().find(e=>e.getBoundingClientRect().width>0)`)
+const closeAux = async () => {
+  if (!await ev('[...document.querySelectorAll(".ui-detail-dialog")].some(e=>e.getBoundingClientRect().width>0)')) return
+  await mouse('[...document.querySelectorAll(".ui-detail-dialog .el-dialog__headerbtn")].reverse().find(e=>e.getBoundingClientRect().width>0)')
+  await wait(()=>ev('[...document.querySelectorAll(".ui-detail-dialog")].every(e=>e.getBoundingClientRect().width===0)'), 'auxiliary closed')
+}
 const closeDrawer=()=>mouse(`[...document.querySelectorAll('.el-drawer__close-btn')].find(e=>e.getBoundingClientRect().width>0)`)
 async function relationList(count) {
   assert.deepEqual(await ev(`(()=>{const p=document.querySelector('.relation-modal-content');return {count:p.querySelectorAll('.relation').length,form:!!p.querySelector('.relation-form'),enabled:[...p.querySelectorAll('.relations button')].every(e=>!e.disabled)}})()`),{count,form:false,enabled:true},'已有字段关联应先展示可管理的列表')
@@ -60,7 +77,7 @@ const descriptionActions = "document.querySelector('[data-testid=channel-descrip
 const saveDescription = () => click('保存',descriptionActions)
 const toggleFields = () => mouse("document.querySelector('[data-testid=channel-description] .field-header-actions button')")
 async function collapseFields(width,theme) {
-  const read = () => ev(`(()=>{const p=document.querySelector('[data-testid=channel-description]'),buttons=[...p.querySelectorAll('.heading-actions button')];return {draft:[...p.querySelectorAll('.fields input,.fields textarea,.fields select')].map(e=>[e.getAttribute('aria-label'),e.value]),filter:p.querySelector('[aria-label=搜索字段名]').value,visibleRows:[...p.querySelectorAll('.fields tbody tr')].filter(e=>e.getClientRects().length).length,searchVisible:!!p.querySelector('.field-toolbar').getClientRects().length,expanded:p.querySelector('.field-header-actions button').getAttribute('aria-expanded'),bottom:p.querySelector('[data-testid=description-json]').parentElement.getBoundingClientRect().top-p.getBoundingClientRect().top,actions:buttons.map(e=>({label:e.textContent,disabled:e.disabled,center:e.getBoundingClientRect().y+e.getBoundingClientRect().height/2})),saveCount:[...p.querySelectorAll('button')].filter(e=>e.textContent==='保存').length}})()`)
+  const read = () => ev(`(()=>{const p=document.querySelector('[data-testid=channel-description]'),buttons=[...p.querySelectorAll('.heading-actions button')];return {draft:[...p.querySelectorAll('.fields input,.fields textarea,.fields select')].map(e=>[e.getAttribute('aria-label'),e.value]),filter:p.querySelector('[aria-label=搜索字段名]').value,visibleRows:[...p.querySelectorAll('.fields tbody tr')].filter(e=>e.getClientRects().length).length,searchVisible:!!p.querySelector('.field-toolbar').getClientRects().length,expanded:p.querySelector('.field-header-actions button').getAttribute('aria-expanded'),bottom:p.querySelector('[data-testid=description-technical]').getBoundingClientRect().top-p.getBoundingClientRect().top,actions:buttons.map(e=>({label:e.textContent,disabled:e.disabled,center:e.getBoundingClientRect().y+e.getBoundingClientRect().height/2})),saveCount:[...p.querySelectorAll('button')].filter(e=>e.textContent==='保存').length}})()`)
   const before=await read(), requests=await counts()
   assert.deepEqual(before.actions.map(e=>e.label),['下载 JSON','保存','刷新']);assert.equal(before.saveCount,1)
   assert.ok(before.actions.every(e=>!e.disabled));assert.ok(Math.abs(before.actions[0].center-before.actions[1].center)<1)
@@ -82,6 +99,7 @@ async function collapseFields(width,theme) {
   assert.deepEqual(expanded.draft,before.draft);assert.equal(expanded.filter,before.filter)
 }
 async function saveMeaning(field,meaning){
+  await closeAux()
   await set(field+' 字段说明',meaning)
   await saveDescription();await text('说明已保存');await wait(()=>ev('!!document.querySelector("[data-testid=channel-description] fieldset:not(:disabled)")'),'save and reread complete')
 }
@@ -144,8 +162,8 @@ try {
       await set('搜索字段名','id');await set('id 字段说明','id draft');await toggleFields();await toggleFields()
       assert.equal(await ev('document.querySelector("[aria-label=搜索字段名]").value'),'id');await set('搜索字段名','')
       assert.equal(await ev('document.querySelector("[aria-label=\\"value 字段说明\\"]").value'),'search draft')
-      await mouse(`[...document.querySelectorAll('summary')].find(e=>e.textContent==='技术详情（最近读取结果）')`)
-      assert.ok(!(await ev('document.querySelector("[data-testid=description-json]").textContent')).includes('search draft'))
+      await click('技术详情（最近读取结果）')
+      assert.ok(!(await ev('document.querySelector("[data-testid=description-json]").textContent')).includes('search draft'));await closeAux()
       await saveMeaning('value','CSV object meaning')
       const locator={kind:'dataframe',name:'sample'}, before=await api('semantics/v1/describe',{target:{kind:'channel',locator}})
       const declaration = (value, origin = 'imported') => ({ state:'declared', value, origin })
@@ -166,14 +184,15 @@ try {
       })
       await click('刷新',descriptionActions);await text('not measured');await text('positive values only')
       assert.equal(await ev(`document.querySelector('[aria-label="value 字段说明"]').value`),'CSV object meaning')
-      await mouse(`document.querySelector('[data-testid=object-semantics] > summary')`)
+      await mouse(`document.querySelector('[data-testid=object-semantics] > button')`)
       for(const [key,value] of [['identity_fields','id'],['revision_field','value_extra'],['time_fields','id'],['limitations','限定同一身份及窗口阅读']])
         assert.ok((await ev('document.querySelector('+JSON.stringify('[data-entity-semantic="'+key+'"]')+').innerText')).includes(value))
-      await mouse(`document.querySelector('[data-field-semantics="value"] > summary')`)
-      assert.equal(await ev(`document.querySelectorAll('[data-field-semantics="value"] [data-field-semantic]').length`),semanticKeys.field.length)
+      await closeAux();await mouse(`document.querySelector('[data-field-semantics="value"] > button')`)
+      assert.equal(await ev(`document.querySelectorAll('[data-field-semantics-content="value"] [data-field-semantic]').length`),semanticKeys.field.length)
       for(const [key,value] of [['role','measure'],['measure_kind','cumulative'],['standard_refs',standardRef],['unit','不适用'],['time_semantics','完整复杂时间含义'],['value_domain','18446744073709551615']])
-        assert.ok((await ev('document.querySelector('+JSON.stringify('[data-field-semantics="value"] [data-field-semantic="'+key+'"]')+').innerText')).includes(value),key)
-      assert.ok((await ev(`document.querySelector('[data-field-semantics="id"] [data-field-semantic="role"]').textContent`)).includes('未知'))
+        assert.ok((await ev('document.querySelector('+JSON.stringify('[data-field-semantics-content="value"] [data-field-semantic="'+key+'"]')+').innerText')).includes(value),key)
+      await closeAux();await mouse(`document.querySelector('[data-field-semantics="id"] > button')`)
+      assert.ok((await ev(`document.querySelector('[data-field-semantics-content="id"] [data-field-semantic="role"]').textContent`)).includes('未知'));await closeAux()
       const precise=await api('semantics/v1/describe',{target:{kind:'channel',locator}})
       const longDraft='未保存的很长说明，用于验证随内容增高且不会混入下载。'.repeat(30)
       await set('value 字段说明',longDraft)
@@ -181,7 +200,7 @@ try {
         await send('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false});await pause(200)
         const r=await ev(`(()=>{const p=document.querySelector('[data-testid=channel-description]'),d=p.closest('.el-dialog').getBoundingClientRect(),t=p.querySelector('.fields'),header=[...t.querySelector('thead tr').children],row=[...t.querySelector('tbody tr').children],editor=p.querySelector('[aria-label="value 字段说明"]');return {overflow:document.documentElement.scrollWidth>innerWidth+1,dialog:d.left>=0&&d.right<=innerWidth,aligned:header.every((x,i)=>Math.abs(x.getBoundingClientRect().width-row[i].getBoundingClientRect().width)<2),grown:editor.clientHeight>=editor.scrollHeight-1}})()`)
         assert.ok(!r.overflow&&r.dialog&&r.aligned&&r.grown,JSON.stringify({w,...r}))
-        await mouse(`document.querySelector('[data-testid=object-semantics] > summary')`);await mouse(`document.querySelector('[data-testid=object-semantics] > summary')`)
+        await mouse(`document.querySelector('[data-testid=object-semantics] > button')`);await closeAux()
         await writeFile(`${evidence}/complete-semantics-${w}.png`,Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       }
       await send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false})
@@ -191,7 +210,7 @@ try {
       assert.ok(exported.content.includes('18446744073709551615')&&exported.content.includes('-9223372036854775808'))
       assert.ok(!exported.content.includes(longDraft),'download excludes current drafts')
       await ev('navigator.clipboard.writeText=async value=>{window.__copied=value}')
-      await click('复制 JSON');assert.deepEqual(parseJson(await ev('window.__copied')).description.document,precise.description.document)
+      await click('技术详情（最近读取结果）');await click('复制 JSON');assert.deepEqual(parseJson(await ev('window.__copied')).description.document,precise.description.document)
       assert.equal(await ev(`document.querySelector('[aria-label="value 字段说明"]').value`),longDraft,'download/copy preserve draft')
       await set('value 字段说明','CSV object meaning')
       const beforeSave=precise.description.document
@@ -219,7 +238,7 @@ try {
       assert.equal(timed.description.document.fields.find(f=>f.name==='value').unit.value.code,'us')
       const relationBefore=await counts()
       await mouse(`document.querySelector('[aria-label="id 关联"]')`);await text('新增关联');assert.equal(await ev('!!document.querySelector("[role=dialog][aria-label=新增关联]")'),true)
-      assert.equal(await ev('!!document.querySelector(".relation-modal .relation-form")'),true,'没有关联时直接新增')
+      assert.equal(await ev('!!document.querySelector(".relation-modal-content .relation-form")'),true,'没有关联时直接新增')
       assert.equal((await counts()).describe,relationBefore.describe)
       const chooseTarget=async name=>{const index=await ev(`[...document.querySelector('[aria-label="关联目标对象"]').options].find(e=>e.textContent===${JSON.stringify(name)}).value`);await set('关联目标对象',index)}
       await chooseTarget('disposable');await text('请先从目标对象入口加载结构');assert.equal((await api('semantics/v1/describe',{target:{kind:'channel',locator:{kind:'dataframe',name:'disposable'}}})).basis.dictionary_ref,null)
@@ -241,15 +260,17 @@ try {
       await saveMeaning('value','CSV object meaning')
       const linked=await api('semantics/v1/describe',{target:{kind:'channel',locator}}), relationships=linked.description.document.entity.relations.value
       assert.equal(relationships.length,2);assert.equal(Object.keys(relationships[1].field_map).length,2)
-      assert.equal(await ev('document.querySelectorAll("[data-joint-relation]").length'),2)
+      await mouse(`document.querySelector('[data-testid=object-semantics] > button')`)
+      assert.equal(await ev('document.querySelectorAll("[data-joint-relation]").length'),2);await closeAux()
       for(const name of ['id','value'])assert.ok(await ev(`document.querySelector(${JSON.stringify('[data-description-field="'+name+'"]')}).nextElementSibling.querySelector('a[href="#object-relation-1"]') !== null`))
       await mouse(`document.querySelector('[data-description-field="value"]').nextElementSibling.querySelector('a[href="#object-relation-1"]')`)
-      assert.equal(await ev('document.querySelector("[data-testid=object-semantics]").open'),true)
+      assert.equal(await ev(`document.querySelector('[data-testid=object-semantics] > button').getAttribute('aria-expanded')`),'true')
+      await closeAux()
       const targetRevision=relationships[0].dictionary_ref
       await set('搜索字段名','value');await set('搜索字段名','');await saveMeaning('value','CSV object meaning')
       assert.equal((await api('semantics/v1/describe',{target:{kind:'channel',locator}})).description.document.entity.relations.value[0].dictionary_ref,targetRevision)
       await ev(`(()=>{const f=window.fetch;let once=true;window.fetch=function(u,o){if(once&&String(u).endsWith('/semantics/v1/resolve')){once=false;return Promise.resolve(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'fixture unavailable',field_path:''}}),{status:404}))}return f.apply(this,arguments)}})()`)
-      await closeDialog();await mouse(`[...document.querySelectorAll('.object-name')].find(e=>e.textContent.trim()==='sample')`);await ready();await mouse(`document.querySelector('[data-testid=object-semantics] > summary')`);await text('目标暂不可读，原关系已保留')
+      await closeDialog();await mouse(`[...document.querySelectorAll('.object-name')].find(e=>e.textContent.trim()==='sample')`);await ready();await mouse(`document.querySelector('[data-testid=object-semantics] > button')`);await text('目标暂不可读，原关系已保留')
       await saveMeaning('value','CSV object meaning')
       assert.deepEqual((await api('semantics/v1/describe',{target:{kind:'channel',locator}})).description.document.entity.relations.value,relationships)
       const listRequests=await ev('window.__requests.length')
@@ -258,7 +279,7 @@ try {
       assert.equal(await ev(`Object.keys(sessionStorage).some(k=>k.endsWith('.relation.id'))`),false,'打开列表不创建新增草稿')
       await writeFile(evidence+'/existing-relation-list.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       await click('关闭关联');await mouse(`document.querySelector('[aria-label="id 关联"]')`);await relationList(2)
-      await click('新增关联');assert.equal(await ev('!!document.querySelector(".relation-modal .relation-form")'),true)
+      await click('新增关联');assert.equal(await ev('!!document.querySelector(".relation-modal-content .relation-form")'),true)
       await click('取消关联编辑');await relationList(2)
       await click('编辑关联 2');await wait(()=>ev('!!document.querySelector("[aria-label=\\"关联目标字段 2\\"]:enabled")'),'edit composite relation')
       await click('取消关联编辑');await relationList(2)
@@ -306,7 +327,7 @@ try {
 
     await click('数据预览');await text('2.5');assert.equal((await counts()).rows,initial.rows+2)
     await closeDrawer();await click('Kafka 通道');await text('新建 Kafka 通道');await layout()
-    const kafkaBefore=await counts();await click('详情');await text('数据说明');await ready()
+    const kafkaBefore=await counts();await click('更多');await click('详情');await text('数据说明');await ready()
     assert.equal((await counts()).rows,kafkaBefore.rows);assert.equal((await counts()).consume,0)
     if(width===1280){
       await saveMeaning('value','Kafka object meaning')
@@ -359,7 +380,7 @@ try {
       assert.equal(restored.description.document.fields.find(f=>f.name==='value').type.name,'double')
       assert.ok(!restored.description.document.fields.some(f=>f.name==='new_metric'))
     }
-    await closeDrawer();await click('连接配置');await layout();await click('详情');await text('unsupported');await closeDrawer()
+    await closeDrawer();await click('连接配置');await layout();await click('更多');await click('详情');await text('unsupported');await closeDrawer()
     await mouse(`document.querySelector('[title="切换主题"]')`);await layout()
     await writeFile(`${evidence}/channels-${width}.png`,Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
     await mouse(`document.querySelector('[title="切换主题"]')`)
@@ -418,15 +439,15 @@ try {
   for(const row of [{name:'packetview',role:'source',consumer_group:'test',payload_kind:'packet'}, {name:'sinkview',role:'sink',payload_kind:'structured'}, {name:'bothview',role:'both',consumer_group:'test',payload_kind:'structured',payload_options:{source:{encoding:'json',entity:'events',fields:[{name:'value',path:'/v',type:'float64',nullable:true}]}}}])await api('channels/kafka/channels/add',{connection_name:'cluster',topic:'fixture',...row})
   await click('Kafka 通道');await text('packetview')
   const kafkaRow=name=>`[...document.querySelectorAll('.kafka-list .el-table__body tr')].find(r=>r.textContent.includes(${JSON.stringify(name)}))`
-  for(const name of ['packetview','sinkview']){await click('详情',kafkaRow(name));await text('unsupported');assert.equal(await ev('!!document.querySelector("[data-testid=channel-description]")'),false);await closeDrawer()}
-  await click('详情',kafkaRow('bothview'));await ready();await closeDrawer()
+  for(const name of ['packetview','sinkview']){await click('更多',kafkaRow(name));await click('详情');await text('unsupported');assert.equal(await ev('!!document.querySelector("[data-testid=channel-description]")'),false);await closeDrawer()}
+  await click('更多',kafkaRow('bothview'));await click('详情');await ready();await closeDrawer()
   await click('编辑',kafkaRow('events'));await text('编辑 Kafka 通道');await click('取消',"document.querySelector('.el-dialog:not([style*=display])')")
-  await click('复制引用',kafkaRow('events'));await wait(async()=>/已复制通道引用|请手动复制 kafka.events/.test(await body()),'copy reference feedback')
-  await ev("(()=>{const e=document.querySelector('.verification input');e.value='1';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()")
+  await click('更多',kafkaRow('events'));await click('复制引用');await wait(async()=>/已复制通道引用|请手动复制 kafka.events/.test(await body()),'copy reference feedback')
+  await click('连接验证设置');await ev("(()=>{const e=document.querySelector('.ui-detail-dialog .el-input-number input');e.value='1';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()");await closeAux()
   await click('验证',kafkaRow('events'));await wait(async()=>/验证失败|连接验证进行中/.test(await body()),'explicit verification')
   if((await body()).includes('取消验证'))await click('取消验证')
-  await click('删除',kafkaRow('sinkview'));await click('取消',"document.querySelector('.el-message-box')");await click('删除',kafkaRow('sinkview'));await click('确定',"document.querySelector('.el-message-box')");await wait(async()=>!(await body()).includes('sinkview'),'deleted disposable sink')
-  await click('连接配置');assert.equal(await ev(`[...document.querySelectorAll('.kafka-list button')].find(e=>e.textContent.trim()==='删除').disabled`),true)
+  await click('更多',kafkaRow('sinkview'));await click('删除');await click('取消',"document.querySelector('.el-message-box')");await click('更多',kafkaRow('sinkview'));await click('删除');await click('确定',"document.querySelector('.el-message-box')");await wait(async()=>!(await body()).includes('sinkview'),'deleted disposable sink')
+  await click('连接配置');await click('更多');assert.equal(await ev(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='删除').getAttribute('aria-disabled')`),'true');await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
   await click('编辑');await text('编辑连接配置');await click('取消',"document.querySelector('.el-dialog:not([style*=display])')")
   assert.deepEqual(b.exceptions,[])
   await writeFile(evidence+'/layout.json',JSON.stringify({viewports:[1280,1440,1920],realMouse:true,requests:await counts()},null,2))

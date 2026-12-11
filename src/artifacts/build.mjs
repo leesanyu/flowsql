@@ -40,8 +40,9 @@ await build({
   minify: true,
   legalComments: "eof",
 });
-for (const f of ["index.html", "style.css"])
-  await copyFile(f, path.join(out, f));
+await copyFile('index.html', path.join(out, 'index.html'));
+const style = await readFile('../webui/style.css', 'utf8') + '\n' + await readFile('style.css', 'utf8');
+await writeFile(path.join(out, 'style.css'), style);
 const apps = await build({
   entryPoints: ["src/apps.js"],
   bundle: true,
@@ -52,13 +53,12 @@ const apps = await build({
   write: false,
 });
 const script = apps.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
-const style = await readFile("style.css", "utf8");
 await writeFile(
   path.join(out, "apps.html"),
   `<!doctype html><html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FlowSQL 报告</title><style>${style}</style></head><body>
 <p role="status" aria-live="polite">等待宿主报告…</p><main></main>
-<aside><button id="continue" disabled>继续调查所选范围</button><pre id="selection"></pre></aside>
+<aside id="selection-actions" hidden class="ui-toolbar"><span id="selection-summary">已保存选区</span><span id="selection-entry"></span><button id="continue" disabled>继续调查所选范围</button></aside><pre id="selection" hidden></pre>
 <script type="module">${script}</script></body></html>`,
 );

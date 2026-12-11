@@ -1434,6 +1434,7 @@ flowsql/
 
 ## 文档
 
+- [Web 页面与操作](docs/web-interface.md) — 统一布局、按需详情、列表操作、主题与错误恢复
 - [受控数据与 MCP 接入](docs/agent-data-access.md) — 来源与分析发现、主体授权、有界查询、固定方案分析、结果租约和独立 MCP 部署
 - [诊断证据、图表与报告](docs/diagnosis-artifacts.md) — 持久证据与报告修订、八类交互图形、独立阅读、选区、编辑及 Markdown/PDF 离线导出，已完成接入与权限验收
 - [外置 Agent 诊断与 Skills](docs/diagnosis-skills.md) — 通用 Agent Skill、DNS 调查方法、普通报告页与 MCP Apps 选择追问，以及正式模型配置、接入工具和可复建分发包

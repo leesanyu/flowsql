@@ -1,15 +1,8 @@
 <template>
   <div class="config-channels">
     <div class="config-toolbar">
-      <el-alert
-        v-if="lastPublishedReference"
-        :title="`已发布 ${lastPublishedReference}`"
-        type="success"
-        :closable="true"
-        show-icon
-        @close="lastPublishedReference = ''"
-      />
-      <el-button v-if="lastPublishedReference" text @click="copyReference(lastPublishedReference)">复制刚发布的引用</el-button>
+      <span v-if="lastPublishedReference" class="ui-status" data-tone="success">已发布<el-button link @click="copyReference(lastPublishedReference)">复制引用</el-button></span>
+      <UiFeedback v-if="!showPublishDialog && !showHistory && !showPreview" :message="actionError" title="配置操作未完成" :retry="loadChannels" />
       <el-button type="primary" @click="openCreate">新建配置通道</el-button>
     </div>
     <el-table :data="filteredChannels" style="width: 100%" v-loading="loading">
@@ -22,25 +15,25 @@
           <el-tag size="small" effect="plain">{{ scope.row.format }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="schema_id" label="Schema ID" min-width="150" />
       <el-table-column label="大小" width="100">
         <template #default="scope">{{ formatBytes(scope.row.content_bytes) }}</template>
-      </el-table-column>
-      <el-table-column label="SHA-256" width="140">
-        <template #default="scope">
-          <span class="digest" :title="scope.row.sha256_hex">{{ shortDigest(scope.row.sha256_hex) }}</span>
-        </template>
       </el-table-column>
       <el-table-column label="更新时间" min-width="170">
         <template #default="scope">{{ formatTime(scope.row.updated_at_unix_ms) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="430" fixed="right">
+      <el-table-column label="操作" width="230" fixed="right">
         <template #default="scope">
           <el-button type="primary" size="small" text @click="openPreview(currentReference(scope.row))">预览</el-button>
-          <el-button type="info" size="small" text @click="copyReference(currentReference(scope.row))">复制引用</el-button>
           <el-button type="primary" size="small" text @click="openEdit(scope.row)">编辑并发布</el-button>
-          <el-button type="success" size="small" text @click="openUpload(scope.row)">上传新版本</el-button>
-          <el-button type="info" size="small" text @click="openHistory(scope.row)">版本历史</el-button>
+          <el-dropdown trigger="click">
+            <el-button size="small" text aria-label="更多配置操作">更多</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item @click="copyReference(currentReference(scope.row))">复制引用</el-dropdown-item>
+              <el-dropdown-item @click="openUpload(scope.row)">上传新版本</el-dropdown-item>
+              <el-dropdown-item @click="openHistory(scope.row)">版本历史</el-dropdown-item>
+              <el-dropdown-item @click="showConfigDetails(scope.row)">配置详情</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
         </template>
       </el-table-column>
     </el-table>
@@ -49,6 +42,7 @@
     </div>
 
     <el-drawer v-model="showHistory" :title="`版本历史：config.${historyChannelName}`" size="78%">
+      <UiFeedback v-if="!showPublishDialog && !showPreview" :message="actionError" title="历史操作未完成" />
       <el-table :data="historyItems" v-loading="historyLoading" style="width: 100%">
         <el-table-column prop="revision" label="Revision" width="90">
           <template #default="scope">r{{ scope.row.revision }}</template>
@@ -85,8 +79,9 @@
     </el-drawer>
 
     <el-dialog v-model="showPreview" :title="`纯文本预览：${previewReference}`" width="720px">
+      <UiFeedback :message="actionError" title="预览未完成" />
       <div v-loading="previewLoading" class="preview-body">
-        <p data-testid="config-description-status">配置资源 {{ previewReference }}；字段数据说明 unsupported：配置内容不作为结构化业务行，仍可使用原预览和版本管理。</p>
+        <UiDetails title="配置资源说明"><p data-testid="config-description-status">配置资源 {{ previewReference }}；字段数据说明 unsupported：配置内容不作为结构化业务行，仍可使用原预览和版本管理。</p></UiDetails>
         <pre v-text="previewText" class="preview-plain-text" />
       </div>
       <template #footer>
@@ -102,6 +97,7 @@
       :close-on-click-modal="!submitting"
       @closed="resetPublishDialog"
     >
+      <UiFeedback :message="actionError" title="发布未完成" />
       <el-form label-width="120px">
         <el-form-item label="通道名称" required>
           <el-input
@@ -146,7 +142,7 @@
             :disabled="submitting || readingFile"
             @change="handleFileSelected"
           />
-          <div class="form-hint">仅接受 JSON、YAML、YML 或 XML，原文最大 8 MiB</div>
+          <UiDetails title="配置文件要求">仅接受 JSON、YAML、YML 或 XML，原文最大 8 MiB</UiDetails>
         </el-form-item>
         <el-form-item v-else label="配置内容" required>
           <el-input
@@ -170,6 +166,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
+import { showJsonReading } from '../utils/semanticJsonDialog.js'
 
 import api from '../api'
 import {
@@ -188,7 +187,7 @@ import {
 const props = defineProps({
   searchText: { type: String, default: '' }
 })
-const emit = defineEmits(['count-change'])
+const emit = defineEmits(['refresh'])
 
 const channels = ref([])
 const nextCursor = ref('')
@@ -203,6 +202,9 @@ const inputMode = ref('editor')
 const expectedRevision = ref(0)
 const fileInput = ref(null)
 const lastPublishedReference = ref('')
+const actionError = ref('')
+const setError = (message) => { actionError.value = message }
+const showConfigDetails = (row) => showJsonReading({ title: `配置详情 · ${row.name}`, value: row })
 const baseRevision = ref(0)
 const showHistory = ref(false)
 const historyChannelName = ref('')
@@ -251,15 +253,15 @@ const fetchPage = async (cursor, append) => {
   const items = Array.isArray(res.data?.items) ? res.data.items : []
   channels.value = append ? [...channels.value, ...items] : items
   nextCursor.value = typeof res.data?.next_cursor === 'string' ? res.data.next_cursor : ''
-  emit('count-change', channels.value.length)
 }
 
 const loadChannels = async () => {
-  loading.value = true
+  loading.value = true; actionError.value = ''
+  emit('refresh')
   try {
     await fetchPage('', false)
   } catch (error) {
-    ElMessage.error(`加载配置通道失败: ${errorDetail(error)}`)
+    setError(`加载配置通道失败: ${errorDetail(error)}`)
   } finally {
     loading.value = false
   }
@@ -271,13 +273,14 @@ const loadMore = async () => {
   try {
     await fetchPage(nextCursor.value, true)
   } catch (error) {
-    ElMessage.error(`加载更多配置通道失败: ${errorDetail(error)}`)
+    setError(`加载更多配置通道失败: ${errorDetail(error)}`)
   } finally {
     loadingMore.value = false
   }
 }
 
 const openCreate = () => {
+  actionError.value = ''
   publishKind.value = 'create'
   inputMode.value = 'editor'
   expectedRevision.value = 0
@@ -290,6 +293,7 @@ const currentReference = (row) => configReference(row.name, row.current_revision
 const historyReference = (row) => configReference(historyChannelName.value, row.revision)
 
 const openUpload = (row) => {
+  actionError.value = ''
   publishKind.value = 'update'
   inputMode.value = 'file'
   expectedRevision.value = row.current_revision
@@ -301,6 +305,7 @@ const openUpload = (row) => {
 }
 
 const openEdit = async (row) => {
+  actionError.value = ''
   publishKind.value = 'update'
   inputMode.value = 'editor'
   expectedRevision.value = row.current_revision
@@ -314,7 +319,7 @@ const openEdit = async (row) => {
     const res = await api.resolveConfigChannel(currentReference(row))
     draft.value.content = decodeUtf8Base64(res.data?.content_base64 || '')
   } catch (error) {
-    ElMessage.error(`载入 current 配置失败: ${configChannelErrorMessage(error)}`)
+    setError(`载入 current 配置失败: ${configChannelErrorMessage(error)}`)
     showPublishDialog.value = false
   } finally {
     resolving.value = false
@@ -378,7 +383,7 @@ const submitPublish = async () => {
     showPublishDialog.value = false
     await loadChannels()
   } catch (error) {
-    ElMessage.error(configChannelErrorMessage(error))
+    setError(configChannelErrorMessage(error))
   } finally {
     submitting.value = false
   }
@@ -402,6 +407,7 @@ const fetchHistoryPage = async (cursor, append) => {
 }
 
 const openHistory = async (row) => {
+  actionError.value = ''
   historyChannelName.value = row.name
   historyCurrentRevision.value = row.current_revision
   historyItems.value = []
@@ -411,7 +417,7 @@ const openHistory = async (row) => {
   try {
     await fetchHistoryPage('', false)
   } catch (error) {
-    ElMessage.error(`加载版本历史失败: ${configChannelErrorMessage(error)}`)
+    setError(`加载版本历史失败: ${configChannelErrorMessage(error)}`)
   } finally {
     historyLoading.value = false
   }
@@ -423,7 +429,7 @@ const loadMoreHistory = async () => {
   try {
     await fetchHistoryPage(historyCursor.value, true)
   } catch (error) {
-    ElMessage.error(`加载更多历史失败: ${configChannelErrorMessage(error)}`)
+    setError(`加载更多历史失败: ${configChannelErrorMessage(error)}`)
   } finally {
     historyLoadingMore.value = false
   }
@@ -434,11 +440,12 @@ const copyReference = async (reference) => {
     await navigator.clipboard.writeText(reference)
     ElMessage.success(`已复制 ${reference}`)
   } catch {
-    ElMessage.error('复制引用失败，请检查浏览器剪贴板权限')
+    setError('复制引用失败，请检查浏览器剪贴板权限')
   }
 }
 
 const openPreview = async (reference) => {
+  actionError.value = ''
   previewReference.value = reference
   previewText.value = ''
   showPreview.value = true
@@ -447,7 +454,7 @@ const openPreview = async (reference) => {
     const res = await api.resolveConfigChannel(reference)
     previewText.value = decodeUtf8Base64(res.data?.content_base64 || '')
   } catch (error) {
-    ElMessage.error(`预览失败: ${configChannelErrorMessage(error)}`)
+    setError(`预览失败: ${configChannelErrorMessage(error)}`)
     showPreview.value = false
   } finally {
     previewLoading.value = false
@@ -468,7 +475,7 @@ const downloadSnapshot = async (reference) => {
     link.remove()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   } catch (error) {
-    ElMessage.error(`下载失败: ${configChannelErrorMessage(error)}`)
+    setError(`下载失败: ${configChannelErrorMessage(error)}`)
   }
 }
 
@@ -493,7 +500,7 @@ const restoreHistory = async (row) => {
     showHistory.value = false
     showPublishDialog.value = true
   } catch (error) {
-    ElMessage.error(`载入历史版本失败: ${configChannelErrorMessage(error)}`)
+    setError(`载入历史版本失败: ${configChannelErrorMessage(error)}`)
   } finally {
     resolving.value = false
   }

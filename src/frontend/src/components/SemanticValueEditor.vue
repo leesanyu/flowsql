@@ -1,6 +1,6 @@
 <template>
   <div class="semantic-value">
-    <label>{{ label }}
+    <label><span>{{ label }}</span>
       <select :aria-label="label + '状态'" :value="modelValue.state" :disabled="disabled" @change="state($event.target.value)">
         <option value="unknown">未知</option><option value="declared">已声明</option><option value="not_applicable">不适用</option>
       </select>
@@ -15,15 +15,16 @@
       <textarea v-else-if="complex" :aria-label="label" :value="text" :disabled="disabled" @input="edit($event.target.value)" rows="3" />
       <textarea v-else :aria-label="label" :value="modelValue.value" :disabled="disabled" @input="value($event.target.value)" rows="2" />
     </template>
-    <label>来源 <select :aria-label="label + '来源'" :value="modelValue.origin" :disabled="disabled" @change="emit('update:modelValue', { ...modelValue, origin: $event.target.value })">
+    <UiDetails :title="label + '填写依据'" label="填写依据"><label>来源 <select :aria-label="label + '来源'" :value="modelValue.origin" :disabled="disabled" @change="emit('update:modelValue', { ...modelValue, origin: $event.target.value })">
       <option v-for="o in ['manual', 'imported', 'producer', 'derived']" :key="o">{{ o }}</option>
     </select></label>
-    <small v-if="complex && modelValue.state === 'declared'">填写 JSON；字段引用使用 field_id，关系使用精确版本。</small>
+    <small v-if="complex && modelValue.state === 'declared'">填写 JSON；字段引用使用 field_id，关系使用精确版本。</small></UiDetails>
     <span v-if="error" role="alert">{{ error }}</span>
   </div>
 </template>
 <script setup>
 import { computed, ref, watch } from 'vue'
+import UiDetails from './UiDetails.vue'
 import { json, parseJson, choices, complexDefaults, clone } from '../utils/dataSemantics.js'
 const props = defineProps({ modelValue: Object, label: String, fieldKey: String, disabled: Boolean, references: { type: Array, default: () => [] } })
 const emit = defineEmits(['update:modelValue', 'validity'])
@@ -42,6 +43,8 @@ function edit(raw) {
 }
 </script>
 <style scoped>
-.semantic-value { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border-color, #ddd); }
-label { display: flex; gap: 12px; align-items: center; } small { color: var(--text-secondary); } [role=alert] { color: #c33; }
+.semantic-value { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--border-color); }
+label { display: contents; } label > span { align-self: center; } .semantic-value > textarea, .semantic-value > select, .semantic-value > .ui-details, .semantic-value > [role=alert] { grid-column: 2; }
+small { color: var(--text-secondary); } [role=alert] { color: var(--danger); }
+@media (max-width: 600px) { .semantic-value { grid-template-columns: 1fr; } .semantic-value > textarea, .semantic-value > select, .semantic-value > .ui-details, .semantic-value > [role=alert] { grid-column: 1; } }
 </style>

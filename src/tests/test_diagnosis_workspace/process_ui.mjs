@@ -288,6 +288,18 @@ try {
     await browser.evaluate('document.querySelector("#run-status").textContent'),
     "执行失败",
   );
+  assert(await browser.evaluate(`[...document.querySelectorAll('.tool-group')].every(e=>!e.open)`),'failure does not expand process groups');
+  await browser.fill('#prompt','保留这个追问草稿');
+  const space=await browser.evaluate(`document.querySelector('.conversation-scroll').clientHeight`);
+  await browser.evaluate(`Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.__errorCopy=text}})`);
+  await browser.click('#error .ui-help-trigger');
+  await wait(()=>browser.evaluate(`!!document.querySelector('dialog.ui-dialog[open] .ui-dialog-body')?.textContent.trim()`),'complete failure details');
+  await browser.click('dialog.ui-dialog[open] .ui-dialog-header button');
+  await wait(()=>browser.evaluate(`!!window.__errorCopy`),'copy full failure');
+  await browser.click('dialog.ui-dialog[open] [aria-label^="关闭"]');
+  assert.equal(await browser.evaluate(`document.querySelector('#prompt').value`),'保留这个追问草稿');
+  assert.equal(await browser.evaluate(`document.querySelector('.conversation-scroll').clientHeight`),space);
+  assert(await browser.evaluate(`document.activeElement.matches('#error .ui-help-trigger')`),'failure focus returns');
   await writeFile(
     path.join(evidence, "checks.json"),
     JSON.stringify(

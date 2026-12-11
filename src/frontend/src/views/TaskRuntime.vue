@@ -2,8 +2,8 @@
   <div class="task-runtime">
     <div class="runtime-header">
       <div>
-        <h1 class="page-title">任务可视化（执行实例）</h1>
-        <p class="subtitle">Task ID: {{ taskId }}</p>
+        <h1 class="page-title">运行拓扑</h1>
+
       </div>
       <div class="actions">
         <el-button @click="goBack">返回 SQL 工作台</el-button>
@@ -11,51 +11,13 @@
       </div>
     </div>
 
-    <el-card class="meta-card" v-loading="loading">
-      <template #header>
-        <div class="card-title">运行实例概览</div>
-      </template>
-      <div class="meta-grid" v-if="graph">
-        <div class="meta-item">
-          <span class="k">状态</span>
-          <el-tag :type="statusTag(meta.status)">{{ meta.status }}</el-tag>
-        </div>
-        <div class="meta-item">
-          <span class="k">任务类型</span>
-          <el-tag type="info">{{ meta.taskKind }}</el-tag>
-        </div>
-        <div class="meta-item">
-          <span class="k">运行类型</span>
-          <el-tag type="warning">{{ meta.runtimeKind }}</el-tag>
-        </div>
-        <div class="meta-item">
-          <span class="k">节点数</span>
-          <span class="v">{{ canvas.nodes.length }}</span>
-        </div>
-        <div class="meta-item">
-          <span class="k">边数</span>
-          <span class="v">{{ canvas.edges.length }}</span>
-        </div>
-        <div class="meta-item">
-          <span class="k">快照时间</span>
-          <span class="v">{{ snapshotTimeText }}</span>
-        </div>
-      </div>
-      <el-empty v-else description="暂无运行实例数据" />
-    </el-card>
-
-    <el-card class="sql-card" v-loading="loading">
-      <template #header>
-        <div class="card-title">SQL 对照</div>
-      </template>
-      <div v-if="runtimeSqls.length > 0" class="sql-list">
-        <div v-for="(sql, idx) in runtimeSqls" :key="idx" class="sql-item">
-          <div class="sql-item-title">SQL {{ idx + 1 }}</div>
-          <pre class="sql-code">{{ sql }}</pre>
-        </div>
-      </div>
-      <el-empty v-else description="暂无 SQL 文本" />
-    </el-card>
+    <UiFeedback :message="loadError" :title="graph ? '刷新失败，显示上次快照' : '运行实例读取未完成'" :retry="refreshNow" />
+    <div v-if="graph" class="runtime-summary ui-toolbar">
+      <el-tag :type="statusTag(meta.status)">{{ meta.status }}</el-tag>
+      <span>{{ canvas.nodes.length }} 个节点 · {{ canvas.edges.length }} 条连线</span>
+      <UiDetails title="运行实例信息"><dl class="runtime-facts"><dt>任务 ID</dt><dd>{{ taskId }}</dd><dt>任务类型</dt><dd>{{ meta.taskKind }}</dd><dt>运行类型</dt><dd>{{ meta.runtimeKind }}</dd><dt>快照时间</dt><dd>{{ snapshotTimeText }}</dd></dl><UiFeedback :message="graph.error_message" title="任务执行失败" /></UiDetails>
+      <UiDetails title="SQL 对照"><div v-for="(sql, idx) in runtimeSqls" :key="idx"><h3>SQL {{ idx + 1 }}</h3><pre>{{ sql }}</pre></div><p v-if="!runtimeSqls.length">暂无 SQL 文本</p></UiDetails>
+    </div>
 
     <el-card class="graph-card" v-loading="loading">
       <template #header>
@@ -69,9 +31,9 @@
         </div>
       </template>
 
-      <el-empty v-if="canvas.nodes.length === 0" description="未获取到可视化节点" />
+      <el-empty v-if="canvas.nodes.length === 0 && !loadError" :description="loading ? '正在读取运行实例' : '未获取到可视化节点'" />
 
-      <div v-else class="canvas-wrap" :style="{ background: canvasBackground }">
+      <div v-if="canvas.nodes.length" class="canvas-wrap" :style="{ background: canvasBackground }">
         <svg :width="canvas.width" :height="canvas.height" :viewBox="`0 0 ${canvas.width} ${canvas.height}`">
           <defs>
             <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
@@ -103,13 +65,14 @@
           <g class="node-layer">
             <g
               v-for="node in canvas.nodes"
-              :key="node.id"
+              :key="node.id" role="button" tabindex="0" :aria-label="'查看节点 ' + (node.name || node.id)" class="runtime-node"
+              @click="openNode(node)" @keydown.enter.prevent="openNode(node)" @keydown.space.prevent="openNode(node)"
               :transform="`translate(${node.x}, ${node.y})`"
             >
               <rect
                 :width="NODE_W"
                 :height="NODE_H"
-                :rx="10"
+                :rx="6"
                 :fill="nodeFill(node)"
                 :stroke="nodeStroke(node)"
                 stroke-width="1.5"
@@ -125,7 +88,7 @@
                 p={{ Number(node.processed_rows || 0) }} / o={{ Number(node.output_rows || 0) }}
               </text>
               <text v-if="node.error_message" x="10" y="85" class="node-error">
-                {{ truncate(node.error_message, 18) }}
+                执行失败 · 查看节点详情
               </text>
             </g>
           </g>
@@ -139,7 +102,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
+import { showJsonReading } from '../utils/semanticJsonDialog.js'
 import api from '../api'
 
 const NODE_W = 180
@@ -155,7 +120,9 @@ const router = useRouter()
 const taskId = computed(() => String(route.params.taskId || ''))
 const isDarkTheme = ref(document.documentElement.classList.contains('dark'))
 
-const loading = ref(false)
+const loading = ref(false), loadError = ref('')
+let nodeReader
+const openNode = node => { nodeReader = showJsonReading({ title: '节点 ' + (node.name || node.id), value: node }) }
 const graph = ref(null)
 const cursor = ref(0)
 const events = ref([])
@@ -659,7 +626,7 @@ const stopPolling = () => {
   }
 }
 
-const loadRuntimeGraph = async ({ silent = false, resetCursor = false } = {}) => {
+const loadRuntimeGraph = async ({ resetCursor = false } = {}) => {
   if (!taskId.value) return
   if (resetCursor) {
     cursor.value = 0
@@ -669,7 +636,7 @@ const loadRuntimeGraph = async ({ silent = false, resetCursor = false } = {}) =>
   try {
     const res = await api.getTaskRuntimeGraph(taskId.value, cursor.value, true)
     const payload = res?.data || {}
-    graph.value = payload
+    graph.value = payload; loadError.value = ''
 
     const batch = Array.isArray(payload.events) ? payload.events : []
     if (batch.length > 0) {
@@ -681,10 +648,7 @@ const loadRuntimeGraph = async ({ silent = false, resetCursor = false } = {}) =>
       cursor.value = Number(nextCursor)
     }
   } catch (error) {
-    if (!silent) {
-      const msg = error?.response?.data?.error || error?.message || '未知错误'
-      ElMessage.error('加载运行实例失败: ' + msg)
-    }
+    loadError.value = error?.response?.data?.error || error?.message || '未知错误'
   } finally {
     loading.value = false
   }
@@ -697,7 +661,7 @@ const refreshNow = async () => {
 const startPolling = () => {
   if (pollTimer) return
   pollTimer = setInterval(async () => {
-    await loadRuntimeGraph({ silent: true })
+    await loadRuntimeGraph()
     if (isTerminal(graph.value?.status)) {
       stopPolling()
     }
@@ -726,6 +690,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  nodeReader?.close()
   stopPolling()
   if (themeObserver) {
     themeObserver.disconnect()
@@ -745,18 +710,13 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px; flex-wrap: wrap;
 }
 
 .page-title {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-}
-
-.subtitle {
-  margin: 4px 0 0;
-  color: var(--text-secondary);
+  font-size: 24px;
+  font-weight: 600;
 }
 
 .actions {
@@ -812,64 +772,10 @@ onUnmounted(() => {
   height: 0;
 }
 
-.meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 10px;
-}
-
-.meta-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-}
-
-.meta-item .k {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.meta-item .v {
-  font-weight: 600;
-}
-
-.sql-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sql-item {
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-card);
-  overflow: hidden;
-}
-
-.sql-item-title {
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  border-bottom: 1px solid var(--border-color);
-}
-
-.sql-code {
-  margin: 0;
-  padding: 10px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--text-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: transparent;
-}
-
 .canvas-wrap {
   overflow: auto;
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 6px;
 }
 
 svg {
@@ -877,7 +783,7 @@ svg {
 }
 
 .node-kind {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   fill: var(--text-secondary);
 }
@@ -889,23 +795,23 @@ svg {
 }
 
 .node-id {
-  font-size: 10px;
+  font-size: 12px;
   fill: var(--text-secondary);
 }
 
 .node-meta,
 .node-metrics {
-  font-size: 10px;
+  font-size: 12px;
   fill: var(--text-primary);
 }
 
 .node-error {
-  font-size: 10px;
-  fill: #b91c1c;
+  font-size: 12px;
+  fill: var(--danger);
 }
 
 .edge-label {
-  font-size: 10px;
+  font-size: 12px;
   fill: var(--text-secondary);
   text-anchor: middle;
 }
@@ -925,4 +831,6 @@ svg {
     align-items: flex-start;
   }
 }
+.runtime-node { cursor: pointer; } .runtime-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.runtime-facts { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; } .runtime-facts dd { margin: 0; overflow-wrap: anywhere; }
 </style>

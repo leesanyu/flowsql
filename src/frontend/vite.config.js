@@ -41,6 +41,8 @@ function productVersion() {
 
 // https://vite.dev/config/
 export default defineConfig({
+  // Design prototypes remain source references and are excluded from delivery.
+  publicDir: false,
   plugins: [vue(), productVersion()],
   server: {
     port: 5173,

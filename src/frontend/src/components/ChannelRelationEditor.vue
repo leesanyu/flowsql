@@ -1,5 +1,5 @@
 <template>
-  <div class="relations">
+  <div class="relations ui-native-form">
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-for="item in related" :key="item.index" class="relation">
       <strong>{{ targetTitle(item.relation.dictionary_ref) }}</strong>
@@ -116,8 +116,8 @@ function cancel() { draft.value = null; targetDocument.value = null; error.value
 onMounted(async () => { try { const saved = parseJson(sessionStorage.getItem(storageKey()) || 'null'); if (saved) { draft.value = saved.draft; editing.value = saved.editing; kind.value = saved.kind; await catalog(); if (draft.value.dictionary_ref) await resolveTarget(draft.value.dictionary_ref) } else if (props.startNew && !related.value.length) await add() } catch (e) { error.value = '关联草稿读取失败：' + e.message } })
 </script>
 <style scoped>
-.relations { max-width: 100%; margin-top: 8px; font-size: 12px; } .relation { border-bottom: 1px solid var(--border-color); padding: 6px 0; } .pairs, .hint { color: var(--text-secondary); overflow-wrap: anywhere; }
-label { display: block; margin: 6px 0; } select { width: 100%; box-sizing: border-box; padding: 6px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 4px; } select option { color: var(--text-primary); background: var(--bg-card); }
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 4px; margin: 6px 0; }
-button { color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; padding: 6px; margin: 4px; cursor: pointer; } button:disabled { opacity: .5; cursor: default; } [role=alert] { color: var(--el-color-danger); }
+.relations { max-width: 100%; margin-top: 8px; font-size: 14px; } .relation { border-bottom: 1px solid var(--border-color); padding: 6px 0; } .pairs, .hint { color: var(--text-secondary); overflow-wrap: anywhere; }
+label { display: block; margin: 6px 0; } select { width: 100%; box-sizing: border-box; padding: 6px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; } select option { color: var(--text-primary); background: var(--bg-card); }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin: 6px 0; }
+button { color: var(--text-primary); background: var(--subtle); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px; margin: 4px; cursor: pointer; } button:disabled { opacity: .5; cursor: default; } [role=alert] { color: var(--el-color-danger); }
 </style>

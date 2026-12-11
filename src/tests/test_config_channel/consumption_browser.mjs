@@ -5,6 +5,13 @@ const [base, evidence] = process.argv.slice(2)
 const browser = await openBrowser(base), {evaluate: ev, wait, send, pause} = browser
 const content = '[data-testid=semantic-json-content]'
 const text = value => wait(async () => (await ev('document.body.innerText')).includes(value), value)
+const executionFailed = async () => {
+  await text('SQL 执行未完成')
+  await ev(`document.querySelector('.result-section .ui-status .ui-help-trigger').click()`)
+  await wait(() => ev(`!![...document.querySelectorAll('.ui-error-body')].find(e=>e.getBoundingClientRect().height>0&&e.textContent.trim().length>0)`),'full execution error is available')
+  await ev(`[...document.querySelectorAll('.ui-detail-dialog .el-dialog__headerbtn')].find(e=>e.getBoundingClientRect().width>0).click()`)
+  await wait(()=>ev(`[...document.querySelectorAll('.ui-detail-dialog')].every(e=>e.getBoundingClientRect().width===0)`),'error details closed')
+}
 const raw = () => ev(`document.querySelector('${content}').textContent`)
 const data = async () => JSON.parse(await raw())
 const close = async () => {
@@ -67,8 +74,8 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`const pyListOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...rest){return pyListOpen.call(this,m,String(u).includes('/operators/list')&&String(u).includes('type=python')?'/api/__unavailable_python_list':u,...rest)}`})
   await send('Page.navigate',{url:management});await wait(()=>ev('!!document.querySelector("[data-testid=operator-contract]")'),'current C++ operator navigation despite unavailable Python list')
   await text('npm.basic');await send('Page.navigate',{url:base+'/tasks'})
-  await sql('DESC CHANNEL dataframe.input; SELECT * FROM dataframe.input');await text('执行失败');assert.deepEqual(await counts(),before)
-  await sql('DESC CHANNEL dataframe.missing;');await text('执行失败')
+  await sql('DESC CHANNEL dataframe.input; SELECT * FROM dataframe.input');await executionFailed();assert.deepEqual(await counts(),before)
+  await sql('DESC CHANNEL dataframe.missing;');await executionFailed()
   await sql('DESC CHANNEL dataframe.input;');await text('cumulative revisions must not be summed')
   await close();await ev('window.__hold=true')
   await sql('DESC CHANNEL dataframe.lazy;');await wait(()=>ev('typeof window.__release === "function"'),'held request')

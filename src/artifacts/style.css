@@ -1,12 +1,13 @@
 :root {
-  font-family: "Noto Sans CJK SC", system-ui, sans-serif;
-  color: #18334c;
-  background: #f4f7fa;
+  font-family: var(--ui-font);
+  color: var(--text-primary);
+  background: var(--bg-page);
   font-size: 14px;
 }
 body {
   margin: 0;
 }
+* { box-sizing: border-box; }
 header,
 main,
 aside {
@@ -15,10 +16,11 @@ aside {
   padding: 24px;
 }
 header {
-  border-bottom: 1px solid #ccd8e2;
+  border-bottom: 1px solid var(--border-color);
 }
-strong {
-  font-size: 22px;
+header > strong, header > .ui-toolbar > strong {
+  font-size: 24px;
+  font-weight: 600;
 }
 form,
 .chart-controls,
@@ -28,6 +30,9 @@ form,
   flex-wrap: wrap;
   align-items: center;
 }
+.artifact-exports { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+form > label { min-width: 0; }
+input { max-width: 100%; }
 label {
   display: flex;
   gap: 6px;
@@ -37,36 +42,38 @@ input,
 select,
 button {
   font: inherit;
-  border: 1px solid #acbdcd;
-  border-radius: 5px;
-  padding: 7px 10px;
-  background: white;
+  box-sizing: border-box;
+  min-height: 32px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 4px 12px;
+  background: var(--bg-card);
   color: inherit;
 }
 button {
   cursor: pointer;
 }
 button:hover {
-  border-color: #2e70af;
-  background: #eaf3ff;
+  border-color: var(--accent);
+  background: var(--subtle);
 }
 button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 section {
-  background: white;
-  border: 1px solid #dce4eb;
-  border-radius: 8px;
-  margin: 18px 0;
-  padding: 20px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  margin: 24px 0;
+  padding: 0;
   overflow: auto;
 }
 h1 {
-  font-size: 25px;
+  font-size: 24px;
 }
 h2 {
-  font-size: 18px;
+  font-size: 16px;
 }
 p {
   line-height: 1.7;
@@ -74,11 +81,12 @@ p {
   overflow-wrap: anywhere;
 }
 .scope-note {
-  color: #50687d;
+  color: var(--text-secondary);
 }
 .artifact-chart {
   height: 520px;
-  min-width: 700px;
+  min-width: 0;
+  width: 100%;
   position: relative;
 }
 .brush-overlay {
@@ -111,13 +119,13 @@ table {
 }
 th,
 td {
-  border-bottom: 1px solid #e2e9ee;
+  border-bottom: 1px solid var(--border-color);
   text-align: left;
   padding: 8px;
   white-space: nowrap;
 }
 th {
-  background: #f1f5f8;
+  background: var(--subtle);
 }
 td {
   font-variant-numeric: tabular-nums;
@@ -134,11 +142,21 @@ pre {
   overflow-wrap: anywhere;
 }
 *[role="alert"] {
-  color: #a51a2a;
+  color: var(--danger);
 }
 .empty-state {
-  color: #687887;
+  color: var(--text-secondary);
 }
 [hidden] {
   display: none !important;
+}
+#selection-actions { position: sticky; bottom: 0; padding: 12px 24px; background: var(--bg-card); border-top: 1px solid var(--border-color); }
+.scope-note { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.ui-dialog-body { white-space: normal; }
+@media (max-width: 800px) {
+  header, main, aside { padding: 16px; }
+  form { align-items: flex-end; }
+  form > label { flex: 1 1 200px; flex-direction: column; align-items: flex-start; }
+  form input { width: 100%; }
+  .artifact-chart { height: 420px; }
 }

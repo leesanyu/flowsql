@@ -9,8 +9,7 @@
   </head>
   <body>
     <header>
-      <strong>FlowSQL · 保存报告</strong>
-      <p>读取历史证据；筛选、缩放与选择仅作用于保存范围。</p>
+      <div class="ui-toolbar"><strong>FlowSQL · 保存报告</strong><button type="button" id="theme" aria-label="切换报告主题">切换主题</button><span id="reader-help"></span></div>
       <form>
         <label
           >报告 ID <input name="report" required autocomplete="off" /></label
@@ -34,10 +33,10 @@
       <p role="status" aria-live="polite">请输入获准主体的访问凭证。</p>
     </header>
     <main></main>
-    <aside>
-      <h2>已保存选区</h2>
+    <aside id="selection-actions" hidden class="ui-toolbar">
+      <span id="selection-summary">已保存选区</span><span id="selection-entry"></span>
       <button id="copy">复制追问</button>
-      <pre id="selection"></pre>
     </aside>
+    <pre id="selection" hidden></pre>
   </body>
 </html>

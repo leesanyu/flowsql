@@ -9,6 +9,12 @@ with tempfile.TemporaryDirectory(prefix='flowsql-vite-') as temp:
     frontend.mkdir(parents=True)
     for name in ('src','public'):
         shutil.copytree(root/'src/frontend'/name,frontend/name)
+    shutil.copytree(root/'src/webui',directory/'src/webui')
+    # SQL results use the shared report renderer in the actual frontend graph.
+    artifacts=directory/'src/artifacts'
+    shutil.copytree(root/'src/artifacts/src',artifacts/'src')
+    shutil.copyfile(root/'src/artifacts/package.json',artifacts/'package.json')
+    (artifacts/'node_modules').symlink_to(root/'src/artifacts/node_modules',target_is_directory=True)
     for name in ('vite.config.js','index.html','package.json','package-lock.json'):
         shutil.copyfile(root/'src/frontend'/name,frontend/name)
     config=frontend/'vite.config.js'

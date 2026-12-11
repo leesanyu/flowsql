@@ -1,40 +1,41 @@
 <template>
   <div class="dashboard">
     <h1 class="page-title">仪表盘</h1>
+    <UiFeedback :message="loadError" title="概览加载失败" :retry="loadData" />
 
-    <el-row :gutter="20" class="stats-row">
+    <el-row :gutter="24" class="stats-row" v-loading="loading">
       <el-col :span="8" :style="{ height: '100%' }">
-        <el-card class="stat-card" style="height: 100%" @click="router.push('/channels')">
+        <router-link class="stat-card" to="/channels">
           <div class="stat-content">
             <el-icon class="stat-icon"><Connection /></el-icon>
             <div class="stat-info">
-              <div class="stat-value">{{ stats.channels }}</div>
+              <div class="stat-value">{{ stats.channels ?? '—' }}</div>
               <div class="stat-label">通道总数</div>
             </div>
           </div>
-        </el-card>
+        </router-link>
       </el-col>
       <el-col :span="8" :style="{ height: '100%' }">
-        <el-card class="stat-card" style="height: 100%" @click="router.push('/operators')">
+        <router-link class="stat-card" to="/operators">
           <div class="stat-content">
             <el-icon class="stat-icon"><Operation /></el-icon>
             <div class="stat-info">
-              <div class="stat-value">{{ stats.activeOperators }} / {{ stats.totalOperators }}</div>
+              <div class="stat-value">{{ stats.activeOperators ?? '—' }} / {{ stats.totalOperators ?? '—' }}</div>
               <div class="stat-label">活跃算子 / 总数</div>
             </div>
           </div>
-        </el-card>
+        </router-link>
       </el-col>
       <el-col :span="8" :style="{ height: '100%' }">
-        <el-card class="stat-card" style="height: 100%" @click="router.push('/tasks')">
+        <router-link class="stat-card" to="/tasks">
           <div class="stat-content">
             <el-icon class="stat-icon"><Document /></el-icon>
             <div class="stat-info">
-              <div class="stat-value">{{ stats.successTasks }} / {{ stats.totalTasks }}</div>
+              <div class="stat-value">{{ stats.successTasks ?? '—' }} / {{ stats.totalTasks ?? '—' }}</div>
               <div class="stat-label">成功任务 / 总数</div>
             </div>
           </div>
-        </el-card>
+        </router-link>
       </el-col>
     </el-row>
 
@@ -44,7 +45,7 @@
           <span>最近任务</span>
         </div>
       </template>
-      <el-table :data="recentTasks" style="width: 100%">
+      <el-table v-if="!loadError" :data="recentTasks" style="width: 100%" v-loading="loading">
         <el-table-column prop="id" label="任务ID" width="180" show-overflow-tooltip />
         <el-table-column prop="sql_text" label="SQL" min-width="420" show-overflow-tooltip />
         <el-table-column prop="status" label="状态" width="100">
@@ -62,18 +63,17 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { Connection, Operation, Document } from '@element-plus/icons-vue'
 import api from '../api'
-import { ElMessage } from 'element-plus'
+import UiFeedback from '../components/UiFeedback.vue'
 
-const router = useRouter()
+const loading = ref(true), loadError = ref('')
 const stats = ref({
-  channels: 0,
-  activeOperators: 0,
-  totalOperators: 0,
-  successTasks: 0,
-  totalTasks: 0
+  channels: null,
+  activeOperators: null,
+  totalOperators: null,
+  successTasks: null,
+  totalTasks: null
 })
 
 const recentTasks = ref([])
@@ -91,6 +91,7 @@ const taskStatusTag = (status) => {
 }
 
 const loadData = async () => {
+  loading.value = true; loadError.value = ''
   try {
     const [channelsRes, builtinRes, pythonRes, cppRes, tasksRes] = await Promise.all([
       api.getChannels(),
@@ -117,7 +118,11 @@ const loadData = async () => {
 
     recentTasks.value = tasks.slice(0, 5)
   } catch (error) {
-    ElMessage.error('加载数据失败: ' + error.message)
+    loadError.value = error.message
+    stats.value = Object.fromEntries(Object.keys(stats.value).map(key => [key, null]))
+    recentTasks.value = []
+  } finally {
+    loading.value = false
   }
 }
 
@@ -127,24 +132,21 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.page-title {
-  font-size: 24px;
-  font-weight: 600;
-  margin-bottom: 20px;
-  color: var(--text-primary);
-}
-
 .stats-row {
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 
 .stat-card {
+  display: block;
+  height: 100%;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-color);
+  padding: 16px 0;
   cursor: pointer;
-  transition: transform 0.2s;
 }
 
 .stat-card:hover {
-  transform: translateY(-4px);
+  border-color: var(--accent);
 }
 
 .stat-content {

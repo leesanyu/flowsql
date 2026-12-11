@@ -3,6 +3,7 @@ import { mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { readError, closePanel } from './browser_support.mjs'
 
 const [base, report, mode, sourceLabel] = process.argv.slice(2)
 const checks = [], workflows = [], results = [], resultWorkflows = []
@@ -65,15 +66,21 @@ try {
   await wait(() => evaluate('!!document.querySelector(".quick-controls")'), 'source metadata')
   await select('横轴', 'f0'); await select('纵轴', 'f2'); await select('图表', 'bar'); await select('聚合', 'mean')
   await draw('native_bar_mean')
-  await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="更多设置").click()')
   await select('横轴', 'f1'); await select('图表', 'line')
+  await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="更多设置").click()')
   await evaluate(`document.querySelector('input[aria-label="UTC 时间横轴"]').click()`)
+  await closePanel(evaluate, wait)
   await draw('native_line_utc_text')
+  await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="更多设置").click()')
   await evaluate(`document.querySelector('input[aria-label="UTC 时间横轴"]').click()`)
+  await closePanel(evaluate, wait)
   await select('横轴', 'f3'); await select('图表', 'point')
   await draw('native_scatter_projection')
-  await select('横轴', 'f0'); await select('图表', 'bar'); await select('过滤字段', 'f0')
+  await select('横轴', 'f0'); await select('图表', 'bar')
+  await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="更多设置").click()')
+  await select('过滤字段', 'f0')
   await evaluate('(()=>{const e=document.querySelector("input[aria-label=过滤值]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"alpha");e.dispatchEvent(new Event("input",{bubbles:true}))})()')
+  await closePanel(evaluate, wait)
   await draw('native_filter_then_aggregate')
   assert(workflows.length >= 4)
   assert(workflows.some((w) => w.workflow.some((s) => s.type === 'filter')))
@@ -89,7 +96,7 @@ try {
   if (mode) {
     await select('纵轴', 'f5')
     await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="绘图").click()')
-    await wait(() => evaluate('document.querySelector("[role=alert]")?.textContent.match(/混合存储类型|安全数值范围|Decimal/)'), 'unsupported type visible')
+    await readError(evaluate, wait, /混合存储类型|安全数值范围|Decimal/)
     checks.push('unsupported_type_error_visible')
   }
 } catch (error) { failure = String(error.stack || error); console.error(error); if (evaluatePage) console.error(await evaluatePage('document.body.innerText')); console.error(JSON.stringify(exceptions)); process.exitCode = 1 }

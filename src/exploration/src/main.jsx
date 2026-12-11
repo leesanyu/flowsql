@@ -9,6 +9,7 @@ import { controls, editChart, marks, aggregates, chartKinds, chartProblem, roleF
 import './style.css'
 import SemanticPanel from './SemanticPanel.jsx'
 import { diagnose } from './diagnosis.js'
+import FloatingPanel, { ErrorNotice } from './FloatingPanel.jsx'
 
 function AdvancedEditor({ chart, fields, compute, context, store, onChange }) {
   const [initial] = useState(() => [chart])
@@ -139,7 +140,6 @@ function TableEditor({ page, context, update, acquire }) {
       <label>图表 <select aria-label="图表" value={values.mark} onChange={(e) => change({ mark: e.target.value })}>{Object.entries(marks)
         .filter(([value]) => !(dataframe && value === 'boxplot'))
         .map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      {dataframe && <span className="control-hint">DataFrame 快照不支持箱线图：分位数不在当前计算范围内</span>}
       {kind?.roles.map((role) => <label key={values.mark + role.key}>{role.label}
         <select aria-label={['bar', 'stacked_bar', 'grouped_bar', 'line', 'area', 'point', 'circle'].includes(values.mark) && ['x', 'y'].includes(role.key) ? role.key === 'x' ? '横轴' : '纵轴' : role.label}
           value={values[role.key]} onChange={(e) => change({ [role.key]: e.target.value })}>
@@ -165,21 +165,22 @@ function TableEditor({ page, context, update, acquire }) {
         <button aria-label="来源信息" aria-describedby="source-information" aria-expanded={info} onClick={() => setInfo(!info)}>ⓘ</button>
         <div id="source-information" role="tooltip" className={'popover' + (info ? ' shown' : '')}>
           <strong>{dataframe ? 'DataFrame 快照' : source.dialect + ' 原生计算'}</strong><p>日期时间保留源时区；文本排序遵循源列规则。支持 count/去重计数/sum/mean/min/max。</p>
+          {dataframe && <p>DataFrame 快照不支持箱线图：分位数不在当前计算范围内。</p>}
           <p>直方图、日/月时间桶和去重均由源库计算。时间桶按源库日历，MySQL/PG 带时区时间遵循会话，ClickHouse 遵循列时区，SQLite 使用 ISO 文本日期部分；不自动转换时区。任意表达式尚不支持。</p>
           {source.fields.map((f) => <div key={f.field_id}>{f.label}：{f.native_type || '动态类型'}（{f.type}）</div>)}
         </div>
       </div>
     </div>
-    {settings && <div className="settings-panel">
+    <FloatingPanel title="更多设置" open={settings} onClose={() => setSettings(false)}><div className="settings-panel">
       <label>过滤字段 <select aria-label="过滤字段" value={values.filter} onChange={(e) => change({ filter: e.target.value })}><option value="">无</option>{fields.filter((f) => f.fid !== countField.fid).map((f) => <option key={f.fid} value={f.fid}>{f.name}</option>)}</select></label>
       <input aria-label="过滤值" value={values.filterValue} onChange={(e) => change({ filterValue: e.target.value })} placeholder="集合中的一个值" />
       <label><input type="checkbox" checked={detail} onChange={(e) => setDetail(e.target.checked)} />受限明细</label>
       {values.timeBucket === 'none' && !['histogram', 'pie', 'heatmap', 'highlight_table'].includes(values.mark) && <label><input aria-label="UTC 时间横轴" type="checkbox" checked={temporal} onChange={(e) => toggleTemporal(e.target.checked)} />UTC 时间横轴</label>}
-    </div>}
-    {recommend && <aside className="recommendations" aria-label="图表推荐">
+    </div></FloatingPanel>
+    <FloatingPanel title="图表推荐" open={recommend} onClose={() => setRecommend(false)}><aside className="recommendations" aria-label="图表推荐">
       <span>根据当前字段调整同一张图表：</span>{Object.entries(marks).map(([mark, label]) => <button key={mark} onClick={() => change({ mark })}>{label}</button>)}
 
-    </aside>}
+    </aside></FloatingPanel>
     {problem && <p className="control-hint" role="status">{problem}</p>}
     <div className="result-status" aria-live="polite">
       {dataframe && <span className="snapshot-bar" aria-label="DataFrame 快照" data-snapshot-id={page.snapshot?.snapshot_id || ''}>
@@ -211,14 +212,14 @@ function TableEditor({ page, context, update, acquire }) {
       {result && <SemanticPanel context={result.semantic_context} title="图表口径说明" fieldLabels={{...fieldLabels,...Object.fromEntries(result.fields.map(field => [field.field_id,field.label]))}} />}
     </aside>
     </div>
-    {precision && result?.numeric_display?.length > 0 && <aside className="precision-info" aria-label="数值精度">
+    {result?.numeric_display?.length > 0 && <FloatingPanel title="数值精度" open={precision} onClose={() => setPrecision(false)}><aside className="precision-info" aria-label="数值精度">
       <p>近似数值仅用于图形展示，过滤、分组与统计仍由源库执行。</p>
       {result.numeric_display.map((d) => <details key={d.field_id}><summary>{d.field_id} · {d.mode === 'approximate' ? '近似' : '精确'}</summary>
         {d.origin === 'native_decimal_mean' ? <p>源库 Decimal 均值原生返回 Float64，未提供精确均值文本。</p> :
           <ol>{d.exact_values.map((value, i) => <li key={i}>{value === null ? 'NULL' : value}</li>)}</ol>}
       </details>)}
-    </aside>}
-    {error && <div role="alert">{error}；请调整字段或设置后重新绘图。</div>}
+    </aside></FloatingPanel>}
+    {error && <ErrorNotice title="绘图或诊断未完成" message={error} retry={() => { client.cancel(); setError(''); setRun(v => v + 1) }} />}
     <div className="plot-area" aria-label="绘图区">
       {!problem && (mode === 'simple' ? <PureRenderer key={run} type="remote" computation={compute} appearance={context.theme} locale={context.language}
         visualState={chart.encodings} visualConfig={chart.config} visualLayout={chart.layout}
@@ -339,10 +340,10 @@ function Explorer({ context }) {
         <button aria-label={'关闭 ' + page.source.label} onClick={() => close(page.source_id)}>×</button>
       </div>)}
     </nav>}
-    {error && <div role="alert">{error}</div>}
-    {checking ? <div className="empty-state">正在核验来源与字段…</div> : page?.invalid ? <div className="empty-state"><div role="alert">{page.invalid}
+    {error && <ErrorNotice title="来源读取未完成" message={error} retry={refresh} />}
+    {checking ? <div className="empty-state">正在核验来源与字段…</div> : page?.invalid ? <div className="empty-state"><ErrorNotice title="来源需要处理" message={page.invalid} retry={refresh} />
       {page.replacement && <button onClick={() => setPages((old) => ({ ...old, [selected]: newWorkspace(page.replacement) }))}>重新选择字段</button>}
-    </div></div> : page && context.visible ? <TableEditor key={selected} page={page} context={context} update={update} acquire={acquire} /> :
+    </div> : page && context.visible ? <TableEditor key={selected} page={page} context={context} update={update} acquire={acquire} /> :
       <div className="empty-state">{!context.visible ? '工作区已隐藏，查询已暂停' : selected ? '正在读取字段…' : '选择数据表或 DataFrame 开始探索'}</div>}
   </>
 }
@@ -371,7 +372,7 @@ function Workspace() {
   }, [])
   return <div className="workspace">
     {!bridge.embedded && <header><strong>FlowSQL · 数据探索</strong><button onClick={() => setContext((c) => ({ ...c, theme: c.theme === 'dark' ? 'light' : 'dark' }))}>切换主题</button></header>}
-    {error ? <div role="alert">{error}<button onClick={() => location.reload()}>重试</button></div> : !ready ? <p>正在加载数据探索…</p> : <>
+    {error ? <ErrorNotice title="数据探索加载未完成" message={error} retry={() => location.reload()} /> : !ready ? <p>正在加载数据探索…</p> : <>
       <Explorer context={context} />
     </>}
   </div>

@@ -1,6 +1,8 @@
 <template>
   <div class="operators">
     <h1 class="page-title">算子管理</h1>
+    <UiFeedback :message="listError" title="算子列表未更新" :retry="() => loadOperators()" />
+    <UiFeedback v-if="!createDialogVisible && !detailDialogVisible" :message="operationError" title="算子操作未完成" />
 
     <el-card>
       <template #header>
@@ -9,7 +11,7 @@
             <el-input
               v-model="searchText"
               placeholder="搜索算子名称"
-              style="width: 300px"
+              style="width: min(300px, 100%)"
               clearable
             >
               <template #prefix>
@@ -22,7 +24,7 @@
               <el-icon><Edit /></el-icon>
               新建算子
             </el-button>
-            <el-button v-if="operatorType !== 'builtin'" type="success" @click="triggerFileInput">
+            <el-button v-if="operatorType !== 'builtin'" @click="triggerFileInput">
                 <el-icon><Upload /></el-icon>
                 上传文件
               </el-button>
@@ -39,30 +41,27 @@
 
       <div class="operator-layout">
         <div class="operator-sidebar">
-          <div
-            class="operator-type-item"
+          <button type="button" class="operator-type-item"
             :class="{ active: operatorType === 'builtin' }"
             @click="switchOperatorType('builtin')"
           >
             <span>内置算子</span>
             <el-tag size="small" effect="plain">{{ operatorCountText('builtin') }}</el-tag>
-          </div>
-          <div
-            class="operator-type-item"
+          </button>
+          <button type="button" class="operator-type-item"
             :class="{ active: operatorType === 'python' }"
             @click="switchOperatorType('python')"
           >
             <span>Python 算子</span>
             <el-tag size="small" effect="plain">{{ operatorCountText('python') }}</el-tag>
-          </div>
-          <div
-            class="operator-type-item"
+          </button>
+          <button type="button" class="operator-type-item"
             :class="{ active: operatorType === 'cpp' }"
             @click="switchOperatorType('cpp')"
           >
             <span>C++ 插件</span>
             <el-tag size="small" effect="plain">{{ operatorCountText('cpp') }}</el-tag>
-          </div>
+          </button>
         </div>
 
         <div class="operator-main">
@@ -75,7 +74,7 @@
             </el-radio-group>
           </div>
 
-          <el-table v-if="operatorType !== 'cpp'" :data="filteredOperators" style="width: 100%" v-loading="loading">
+          <el-table v-if="operatorType !== 'cpp'" :data="filteredOperators" style="width: 100%" :empty-text="listError ? '列表尚未读取' : '暂无数据'" v-loading="loading">
             <el-table-column prop="name" label="名称" width="250" show-overflow-tooltip />
             <el-table-column label="类别" width="150">
               <template #default="scope">
@@ -109,7 +108,7 @@
                   <div class="operator-action-group">
                     <el-button
                       class="operator-action-link"
-                      type="warning"
+
                       size="small"
                       text
                       @click="deactivateOperator(scope.row)"
@@ -118,7 +117,7 @@
                     </el-button>
                     <el-button
                       class="operator-action-link"
-                      type="primary"
+
                       size="small"
                       text
                       @click="viewOperator(scope.row)"
@@ -131,7 +130,7 @@
                   <div class="operator-action-group">
                     <el-button
                       class="operator-action-link"
-                      type="success"
+
                       size="small"
                       text
                       @click="activateOperator(scope.row)"
@@ -140,7 +139,7 @@
                     </el-button>
                     <el-button
                       class="operator-action-link"
-                      type="primary"
+
                       size="small"
                       text
                       @click="editOperator(scope.row)"
@@ -163,7 +162,7 @@
             </el-table-column>
           </el-table>
 
-          <el-table v-else :data="filteredOperators" style="width: 100%" v-loading="loading">
+          <el-table v-else :data="filteredOperators" style="width: 100%" :empty-text="listError ? '列表尚未读取' : '暂无数据'" v-loading="loading">
             <el-table-column prop="plugin.so_file" label="插件名" min-width="180" show-overflow-tooltip />
             <el-table-column prop="plugin.size_bytes" label="大小(bytes)" width="130" />
             <el-table-column label="状态" width="120">
@@ -198,7 +197,7 @@
                   <div class="operator-action-group">
                     <el-button
                       class="operator-action-link"
-                      type="warning"
+
                       size="small"
                       text
                       @click="deactivateOperator(scope.row)"
@@ -207,7 +206,7 @@
                     </el-button>
                     <el-button
                       class="operator-action-link"
-                      type="primary"
+
                       size="small"
                       text
                       @click="viewOperator(scope.row)"
@@ -220,7 +219,7 @@
                   <div class="operator-action-group">
                     <el-button
                       class="operator-action-link"
-                      type="success"
+
                       size="small"
                       text
                       @click="activateOperator(scope.row)"
@@ -229,7 +228,7 @@
                     </el-button>
                     <el-button
                       class="operator-action-link"
-                      type="primary"
+
                       size="small"
                       text
                       @click="viewOperator(scope.row)"
@@ -255,7 +254,7 @@
     </el-card>
 
     <!-- 新建算子对话框 -->
-    <el-dialog
+    <el-dialog @open="operationError = ''"
       v-model="createDialogVisible"
       title="新建 Python 算子"
       :width="createDialogFullscreen ? '100%' : '900px'"
@@ -263,6 +262,7 @@
       :close-on-click-modal="false"
       @closed="onCreateDialogClosed"
     >
+      <UiFeedback :message="operationError" title="算子操作未完成" />
       <el-form :model="operatorForm" :label-width="showCreateMeta ? '100px' : '0px'">
         <el-form-item v-if="showCreateMeta" label="算子名称" required>
           <el-input
@@ -277,10 +277,10 @@
               </el-tooltip>
             </template>
           </el-input>
-          <div class="form-hint">
+          <UiDetails title="填写说明">
             类别: <el-tag size="small">{{ operatorForm.category || '未设置' }}</el-tag>
             名称: <el-tag size="small">{{ operatorForm.name || '未设置' }}</el-tag>
-          </div>
+          </UiDetails>
         </el-form-item>
 
         <el-form-item v-if="showCreateMeta" label="算子描述">
@@ -295,15 +295,15 @@
             v-model="operatorForm.dependencies"
             placeholder="例如: scipy>=1.10.0, scikit-learn>=1.3.0 (可选)"
           />
-          <div class="form-hint">
+          <UiDetails title="填写说明">
             已预装: pandas, numpy, scipy, scikit-learn, statsmodels
-          </div>
+          </UiDetails>
         </el-form-item>
 
         <el-form-item label="静态契约 JSON（可选）">
           <el-input v-model="operatorForm.contract" aria-label="静态契约 JSON" type="textarea" :rows="5"
             placeholder='完整声明或 {"contract_ref":"operator_contract.category.name@1"}' />
-          <p>声明会写入源码的 register_operator(data_contract=...)。已有内嵌声明可直接在代码中编辑；上传 .py 保留相同声明。</p>
+          <UiDetails title="契约填写说明">声明会写入源码的 register_operator(data_contract=...)。已有内嵌声明可直接在代码中编辑；上传 .py 保留相同声明。</UiDetails>
         </el-form-item>
         <el-form-item
           :label="showCreateMeta ? 'Python 代码' : ''"
@@ -363,7 +363,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog
+    <el-dialog @open="operationError = ''"
       v-model="detailDialogVisible"
       :title="isCppDetail ? '查看 C++ 插件详情' : (detailMode === 'view' ? '查看算子' : '编辑算子')"
       :width="detailDialogFullscreen ? '100%' : 'min(900px, calc(100vw - 24px))'"
@@ -371,6 +371,7 @@
       :close-on-click-modal="false"
       @closed="onDetailDialogClosed"
     >
+      <UiFeedback :message="operationError" title="算子操作未完成" />
       <el-form :model="detailForm" :label-width="showDetailMeta ? '100px' : '0px'">
         <template v-if="isCppDetail">
           <el-form-item label="插件文件">
@@ -408,8 +409,8 @@
           <OperatorContractPanel v-if="componentContractName" :key="componentContractName" :full-name="componentContractName" declaration-mode="cpp" @maintain-declaration="triggerFileInput" />
         </template>
         <template v-else>
-          <details v-if="detailMode === 'edit'"><summary>源码保存依据</summary><p data-testid="component-edit-basis">编辑依据：{{ detailForm.component_revision || 'unknown' }}。版本冲突会保留草稿，请核对当前版本后再编辑。</p></details>
-          <p v-if="editError" role="alert" data-testid="operator-edit-error">{{ editError }}</p>
+          <UiDetails v-if="detailMode === 'edit'" title="源码保存依据"><p data-testid="component-edit-basis">编辑依据：{{ detailForm.component_revision || 'unknown' }}。版本冲突会保留草稿，请核对当前版本后再编辑。</p></UiDetails>
+          <UiFeedback :message="editError" title="算子修改未完成" data-testid="operator-edit-error" />
           <el-button v-if="sourceNeedsReview || editError.includes('COMPONENT_CHANGED')" :disabled="sourceReviewBusy" @click="reviewSourceBasis">核对当前版本后保留源码草稿</el-button>
           <el-form-item v-if="showDetailMeta" label="算子名称">
             <el-input v-model="detailForm.fullName" disabled />
@@ -508,6 +509,8 @@ import { computed, nextTick, ref, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import OperatorContractPanel from '../components/OperatorContractPanel.vue'
 import { Upload, Edit, QuestionFilled, Document, Tickets, FullScreen, Search } from '@element-plus/icons-vue'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
 import api from '../api'
 import { ElMessage } from 'element-plus'
 
@@ -521,7 +524,8 @@ const searchText = ref('')
 const operatorType = ref('python')
 const operatorCounts = ref({ builtin: null, python: null, cpp: null })
 const builtinKind = ref('all')
-const loading = ref(false)
+const loading = ref(false), listError = ref(''), operationError = ref('')
+const reportError = message => { operationError.value = message }
 const fileInputRef = ref(null)
 const createDialogVisible = ref(false)
 const createDialogFullscreen = ref(false)
@@ -820,7 +824,7 @@ const resetCodeScroll = () => {
 }
 
 const loadOperators = async (currentType = operatorType.value) => {
-  loading.value = true
+  loading.value = true; listError.value = ''
   try {
     const res = await api.getOperators(currentType)
     const list = extractOperatorList(res)
@@ -844,7 +848,7 @@ const loadOperators = async (currentType = operatorType.value) => {
     }
     operators.value = mappedList
   } catch (error) {
-    ElMessage.error('加载算子列表失败: ' + (error.response?.data?.error || error.message))
+    listError.value = error.response?.data?.error || error.message; operatorCounts.value[currentType] = null
   } finally {
     loading.value = false
   }
@@ -905,7 +909,7 @@ const activateOperator = async (row) => {
     ElMessage.success(`算子 ${label} 已激活`)
     await loadOperators()
   } catch (error) {
-    ElMessage.error('激活失败: ' + (error.response?.data?.error || error.message))
+    reportError('激活失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -920,7 +924,7 @@ const deactivateOperator = async (row) => {
     ElMessage.success(`算子 ${label} 已去激活`)
     await loadOperators()
   } catch (error) {
-    ElMessage.error('去激活失败: ' + (error.response?.data?.error || error.message))
+    reportError('去激活失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -976,7 +980,7 @@ const openDetail = async (fullName, mode) => {
       resetCodeScroll()
     })
   } catch (error) {
-    if (request === detailRequest) ElMessage.error('获取算子详情失败: ' + (error.response?.data?.error || error.message))
+    if (request === detailRequest) reportError('获取算子详情失败: ' + (error.response?.data?.error || error.message))
   } finally {
     if (request === detailRequest) loadingDetail = false
   }
@@ -1016,7 +1020,7 @@ const openCppDetail = async (pluginId) => {
     detailDialogFullscreen.value = false
     detailDialogVisible.value = true
   } catch (error) {
-    ElMessage.error('获取插件详情失败: ' + (error.response?.data?.error || error.message))
+    reportError('获取插件详情失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -1106,7 +1110,6 @@ const saveOperatorEdit = async () => {
     if (request !== detailRequest || !detailDialogVisible.value) return
     const issue = error.response?.data?.error
     editError.value = typeof issue === 'object' ? `${issue.code}: ${issue.message}` : issue || error.message
-    ElMessage.error('更新失败: ' + editError.value)
   } finally {
     uploading.value = false
   }
@@ -1115,7 +1118,7 @@ const saveOperatorEdit = async () => {
 const beforeUpload = (file) => {
   const isPython = file.name.endsWith('.py')
   if (!isPython) {
-    ElMessage.error('只能上传 .py 文件')
+    reportError('只能上传 .py 文件')
   }
   return isPython
 }
@@ -1129,11 +1132,11 @@ const handleFileChange = async (event) => {
   if (!file) return
   const isCpp = operatorType.value === 'cpp'
   if (isCpp && !file.name.endsWith('.so')) {
-    ElMessage.error('当前仅支持上传 .so 文件')
+    reportError('当前仅支持上传 .so 文件')
     return
   }
   if (!isCpp && !file.name.endsWith('.py')) {
-    ElMessage.error('当前仅支持上传 .py 文件')
+    reportError('当前仅支持上传 .py 文件')
     return
   }
   try {
@@ -1146,7 +1149,7 @@ const handleFileChange = async (event) => {
     ElMessage.success('算子上传成功')
     await loadOperators()
   } catch (error) {
-    ElMessage.error('上传失败: ' + (error.response?.data?.error || error.message))
+    reportError('上传失败: ' + (error.response?.data?.error || error.message))
   } finally {
     event.target.value = ''
   }
@@ -1158,7 +1161,7 @@ const handleUploadSuccess = () => {
 }
 
 const handleUploadError = (error) => {
-  ElMessage.error('上传失败: ' + error.message)
+  reportError('上传失败: ' + error.message)
 }
 
 const showCreateDialog = () => {
@@ -1317,7 +1320,7 @@ const saveOperator = async (autoActivate) => {
     sessionStorage.removeItem('flowsql.operator.create')
     await waitOperatorSynced('')
   } catch (error) {
-    ElMessage.error('保存失败: ' + error.message)
+    reportError('保存失败: ' + error.message)
   } finally {
     uploading.value = false
   }
@@ -1329,7 +1332,7 @@ const deleteCppPlugin = async (row) => {
     ElMessage.success('插件已删除')
     await loadOperators()
   } catch (error) {
-    ElMessage.error('删除失败: ' + (error.response?.data?.error || error.message))
+    reportError('删除失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -1340,7 +1343,7 @@ const deletePythonOperator = async (row) => {
     ElMessage.success(`算子 ${fullName} 已删除`)
     await loadOperators()
   } catch (error) {
-    ElMessage.error('删除失败: ' + (error.response?.data?.error || error.message))
+    reportError('删除失败: ' + (error.response?.data?.error || error.message))
   }
 }
 
@@ -1364,7 +1367,7 @@ onMounted(async () => {
     const results = await Promise.allSettled(OPERATOR_TYPES.map(async type => ({ type, items: extractOperatorList(await api.getOperators(type)) })))
     const groups = results.filter(result => result.status === 'fulfilled').map(result => result.value)
     const group = groups.find(g => g.items.some(op => g.type === 'cpp' ? op.plugin?.operators?.includes(name) : `${op.category}.${op.name}` === name))
-    if (!group) { ElMessage.error(groups.length ? '当前算子不存在' : '算子目录读取失败'); return }
+    if (!group) { reportError(groups.length ? '当前算子不存在' : '算子目录读取失败'); return }
     await switchOperatorType(group.type)
     if (group.type === 'cpp') {
       await openCppDetail(group.items.find(op => op.plugin?.operators?.includes(name)).plugin_id)
@@ -1380,12 +1383,6 @@ onMounted(async () => {
 .operators {
 }
 
-.page-title {
-  font-size: 24px;
-  font-weight: 600;
-  margin-bottom: 20px;
-  color: var(--text-primary);
-}
 
 .card-header {
   display: flex;
@@ -1401,7 +1398,8 @@ onMounted(async () => {
 
 .header-buttons {
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
 }
 
@@ -1423,18 +1421,24 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 6px;
   cursor: pointer;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  white-space: nowrap;
   color: var(--text-primary);
   margin-bottom: 8px;
 }
 
 .operator-type-item:hover {
-  background: var(--bg-secondary);
+  background: var(--subtle);
 }
 
 .operator-type-item.active {
-  background: var(--sidebar-active-bg, #dbeafe);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
@@ -1506,7 +1510,7 @@ onMounted(async () => {
 
 .code-editor-header {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
@@ -1535,9 +1539,9 @@ onMounted(async () => {
   width: 100%;
   min-width: 0;
   display: flex;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: #202535;
+  background: var(--bg-card);
   min-height: 420px;
 }
 
@@ -1556,9 +1560,9 @@ onMounted(async () => {
   padding: 12px 8px;
   margin: 0;
   text-align: right;
-  color: #8b95a5;
-  background: #2b3143;
-  border-right: 1px solid #40485d;
+  color: var(--text-secondary);
+  background: var(--subtle);
+  border-right: 1px solid var(--border-color);
   font-family: 'Consolas', 'Courier New', monospace;
   font-size: 13px;
   line-height: 1.6;
@@ -1567,7 +1571,7 @@ onMounted(async () => {
 }
 
 .code-line-numbers-editor {
-  border-right: 1px solid #40485d;
+  border-right: 1px solid var(--border-color);
 }
 
 .code-editor-stage {
@@ -1583,7 +1587,7 @@ onMounted(async () => {
   padding: 12px 16px;
   min-width: max-content;
   white-space: pre;
-  color: #e8edf3;
+  color: var(--text-primary);
   font-family: 'Consolas', 'Courier New', monospace;
   font-size: 13px;
   line-height: 1.6;
@@ -1635,7 +1639,7 @@ onMounted(async () => {
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  caret-color: #e8edf3;
+  caret-color: var(--text-primary);
   font-family: 'Consolas', 'Courier New', monospace;
   font-size: 13px;
   line-height: 1.6;
@@ -1653,24 +1657,24 @@ onMounted(async () => {
 }
 
 :deep(.token-keyword) {
-  color: #ffb454;
+  color: var(--ui-code-number);
   font-weight: 600;
 }
 
 :deep(.token-string) {
-  color: #bae67e;
+  color: var(--ui-code-string);
 }
 
 :deep(.token-number) {
-  color: #73d0ff;
+  color: var(--ui-code-key);
 }
 
 :deep(.token-literal) {
-  color: #d4bfff;
+  color: var(--ui-code-literal);
 }
 
 :deep(.token-comment) {
-  color: #6e7a8f;
+  color: var(--text-secondary);
 }
 
 :deep(.el-dialog.is-fullscreen .el-dialog__body) {
@@ -1680,7 +1684,7 @@ onMounted(async () => {
 .dialog-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
 @media (max-width: 900px) {
@@ -1690,11 +1694,13 @@ onMounted(async () => {
   }
 
   .operator-sidebar {
+    display: flex; flex-wrap: wrap; gap: 8px;
     width: 100%;
     border-right: 0;
     border-bottom: 1px solid var(--border-color);
     padding-right: 0;
     padding-bottom: 8px;
   }
+  .operator-type-item { width: auto; margin: 0; padding: 6px 8px; min-height: 32px; }
 }
 </style>

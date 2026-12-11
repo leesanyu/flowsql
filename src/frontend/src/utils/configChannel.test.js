@@ -142,6 +142,9 @@ test('config page publishes with optimistic revision, keeps draft on 409, and re
     if (name === 'vue') return vue
     if (name === '../api') return mockApi
     if (name === '../utils/configChannel.js') return configChannelUtils
+    if (name === '../utils/semanticJsonDialog.js') return { showJsonReading: () => assert.fail('unexpected JSON reader') }
+    if (name === '../components/UiDetails.vue') return defineComponent({ setup (_, { slots }) { return () => h('details', {}, slots.default?.()) } })
+    if (name === '../components/UiFeedback.vue') return defineComponent({ props: ['message'], setup (props) { return () => h('feedback', {}, props.message || '') } })
     if (name === 'element-plus') {
       return { ElMessage: {
         error: (text) => messages.push(['error', text]),
@@ -159,7 +162,7 @@ test('config page publishes with optimistic revision, keeps draft on 409, and re
     const renderer = createTestRenderer()
     app = renderer.createApp(ConfigChannels, { searchText: '' })
     const container = defineComponent({
-      setup (_, { slots }) { return () => h('div', {}, slots.default?.()) }
+      setup (_, { slots }) { return () => h('div', {}, [slots.default?.(), slots.dropdown?.()]) }
     })
     const table = defineComponent({
       props: ['data'],
@@ -186,7 +189,7 @@ test('config page publishes with optimistic revision, keeps draft on 409, and re
       setup (props, { attrs }) { return () => h('input', { ...attrs, value: props.modelValue }) }
     })
     for (const name of ['el-button', 'el-alert', 'el-form', 'el-form-item', 'el-tag', 'el-radio-group',
-      'el-radio-button', 'el-option']) app.component(name, container)
+      'el-radio-button', 'el-option', 'el-dropdown', 'el-dropdown-menu', 'el-dropdown-item']) app.component(name, container)
     app.component('el-table', table)
     app.component('el-table-column', column)
     app.component('el-dialog', overlay)
@@ -221,7 +224,7 @@ test('config page publishes with optimistic revision, keeps draft on 409, and re
       name: 'alpha', expected_current_revision: 7, format: 'json', schema_id: 'scope-v1',
       content_base64: encodeUtf8Base64('{"changed":true}')
     }])
-    assert.equal(messages.at(-1)[1], '内容已更新，请刷新后重新编辑')
+    assert.ok(nodeText(root).includes('内容已更新，请刷新后重新编辑'))
     assert.ok(findNode(root, (node) => node.tag === 'input' && node.props.value === '{"changed":true}'))
 
     await click('取消')

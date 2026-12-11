@@ -59,6 +59,7 @@ def main():
         for name in ('package.json', 'index.html', 'vite.config.js'):
             shutil.copy2(ROOT / 'src/exploration' / name, project / name)
         shutil.copytree(ROOT / 'src/exploration/src', project / 'src')
+        shutil.copytree(ROOT / 'src/webui', directory / 'src/webui')
         main_source = project / 'src/main.jsx'
         main_source.write_text(main_source.read_text().replace('FlowSQL · 数据探索', 'FlowSQL · 数据探索 0.1.1'))
         (project / 'node_modules').symlink_to(ROOT / 'src/exploration/node_modules', target_is_directory=True)

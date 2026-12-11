@@ -48,11 +48,11 @@ function add() { emit('update:modelValue',[...props.modelValue,Object.fromEntrie
 <style scoped>
 .description-rows { min-width: 0; color-scheme: light; } .dark .description-rows { color-scheme: dark; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
-table { width: 100%; min-width: 590px; table-layout: fixed; border-collapse: collapse; font-size: 13px; } table.parameters { min-width: 700px; }
+table { width: 100%; min-width: 590px; table-layout: fixed; border-collapse: collapse; font-size: 14px; } table.parameters { min-width: 700px; }
 col.name { width: 21%; } col.type { width: 17%; } col.requirement,col.nullable { width: 21%; } col.required { width: 12%; } col.default { width: 19%; } .parameters col.name { width: 18%; } .parameters col.type { width: 15%; }
 th,td { padding: 9px 7px; border-bottom: 1px solid var(--border-color); vertical-align: top; text-align: left; } th { color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
-input,select,textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 4px; font: inherit; font-size: 13px; line-height: 20px; }
+input,select,textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 4px 8px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; font: inherit; font-size: 14px; line-height: 20px; }
 option { color: var(--text-primary); background: var(--bg-card); }
-textarea { resize: vertical; min-height: 38px; } input:focus,select:focus,textarea:focus { outline: 2px solid var(--el-color-primary-light-7); border-color: var(--el-color-primary); }
-.actions { width: 62px; } button { cursor: pointer; white-space: nowrap; padding: 7px 8px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 4px; font: inherit; font-size: 12px; line-height: 20px; } .add { margin-top: 10px; } button:disabled { opacity: .5; cursor: default; }
+textarea { resize: vertical; min-height: 32px; } input:focus,select:focus,textarea:focus { outline: 2px solid var(--el-color-primary-light-7); border-color: var(--el-color-primary); }
+.actions { width: 62px; } button { cursor: pointer; white-space: nowrap; padding: 4px 8px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; font: inherit; font-size: 14px; line-height: 20px; } .add { margin-top: 10px; } button:disabled { opacity: .5; cursor: default; }
 </style>

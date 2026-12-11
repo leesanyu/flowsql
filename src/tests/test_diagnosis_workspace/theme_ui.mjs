@@ -8,6 +8,23 @@ const browser = await new Browser().start();
 const exceptions = [];
 browser.onEvent = (name, payload) => { if (name === 'Runtime.exceptionThrown') exceptions.push(payload.exceptionDetails); };
 const child = 'document.querySelector(".diagnosis-host iframe").contentDocument';
+const matrix = async (mode, root = 'document') => {
+  for (const [width,height] of [[1366,768],[1920,1080],[768,1024]]) for (const theme of ['light','dark']) {
+    await browser.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    if (await browser.evaluate(`(${root}).documentElement.classList.contains('dark')!==${theme==='dark'}`))
+      await browser.click(mode==='embedded'?'[title="切换主题"]':'#theme');
+    await wait(()=>browser.evaluate(`(${root}).documentElement.classList.contains('dark')===${theme==='dark'}`),'matrix theme');
+    assert(await browser.evaluate(`(${root}).documentElement.scrollWidth<=(${root}).defaultView.innerWidth`),`${mode} ${width} overflow`);
+    const before=await browser.evaluate(`(${root}).querySelector('.conversation-scroll').getBoundingClientRect().height`);
+    await browser.screenshot(path.join(evidence,`${mode}-${width}-${theme}.png`));
+    await browser.click('#settings',root);
+    await wait(()=>browser.evaluate(`(${root}).querySelector('#connect-dialog').open`),'connection details');
+    assert.equal(await browser.evaluate(`(${root}).querySelector('.conversation-scroll').getBoundingClientRect().height`),before);
+    await browser.screenshot(path.join(evidence,`${mode}-${width}-${theme}-dialog.png`));
+    await browser.click('#close-connect',root);
+  }
+  await browser.send('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
+};
 try {
   await browser.navigate(settings.direct + '/diagnosis/?embed=1');
   await wait(() => browser.evaluate('document.querySelector("#settings")?.disabled===false'), '独立入口');
@@ -17,6 +34,7 @@ try {
   await browser.navigate(settings.direct + '/diagnosis/');
   await wait(() => browser.evaluate('document.documentElement.classList.contains("dark")'), '独立深色恢复');
   await browser.screenshot(path.join(evidence, 'standalone-dark.png'));
+  await matrix('standalone');
   await browser.navigate(settings.host + '/diagnose');
   await wait(() => browser.evaluate(`${child}.body.dataset.embedded==='true'`), '真实主站嵌入');
   const background = `getComputedStyle(${child}.body).backgroundColor`;
@@ -41,6 +59,7 @@ try {
   await wait(() => browser.evaluate(`!${child}.documentElement.classList.contains('dark')`), '主站切换浅色');
   await wait(() => browser.evaluate('getComputedStyle(document.querySelector(".app-nav")).backgroundColor==="rgb(255, 255, 255)"'), '主站浅色过渡完成');
   await browser.screenshot(path.join(evidence, 'host-light.png'));
+  await matrix('embedded',child);
   await browser.navigate(settings.direct + '/diagnosis/');
   await wait(() => browser.evaluate('document.documentElement.classList.contains("dark")'), '宿主不覆盖独立偏好');
   assert.deepEqual(browser.errors, []);

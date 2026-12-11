@@ -5,7 +5,7 @@ find_package(OpenSSL REQUIRED)
 target_link_libraries(flowsql_diagnosis_workspace OpenSSL::Crypto flowsql_common)
 set_target_properties(flowsql_diagnosis_workspace PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
 
-file(GLOB workspace_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/workspace/*)
+file(GLOB workspace_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/workspace/* ${CMAKE_SOURCE_DIR}/webui/*)
 set(workspace_stamp ${CMAKE_CURRENT_BINARY_DIR}/workspace.stamp)
 set(workspace_npm_stamp ${CMAKE_CURRENT_BINARY_DIR}/workspace-npm.stamp)
 add_custom_command(OUTPUT ${workspace_npm_stamp}

@@ -32,22 +32,17 @@
         placeholder="多SQL采用分号(;)分隔"
         class="sql-textarea"
       />
-      <el-alert
-        v-if="executionPolicy.notice"
-        :title="executionPolicy.notice"
-        type="info"
-        :closable="false"
-        show-icon
-      />
+      <UiDetails v-if="executionPolicy.notice" title="执行方式说明">{{ executionPolicy.notice }}</UiDetails>
 
       <!-- 执行结果 -->
       <div v-if="currentResult" class="result-section">
         <div class="result-heading">
           <h3>执行结果</h3>
-          <span v-if="currentResult.message" class="result-status">{{ currentResult.message }}</span>
+          <span v-if="currentResult.message && !currentResult.error" class="result-status">{{ currentResult.message }}</span>
+          <UiDetails v-if="currentResult.details" title="执行详情"><pre>{{ JSON.stringify(currentResult.details, null, 2) }}</pre></UiDetails>
         </div>
         <div v-if="currentResult.error" class="error-message">
-          <el-alert type="error" :title="currentResult.error" :closable="false" />
+          <UiFeedback :message="currentResult.error" title="SQL 执行未完成" />
         </div>
         <TaskResultView v-if="currentResult.taskId" :task-id="currentResult.taskId" :results="currentResult.results" :result-state="currentResult.resultState" />
       </div>
@@ -58,11 +53,12 @@
       <template #header>
         <div class="card-header">
           <span>任务历史</span>
-          <el-button @click="loadTasks" :icon="Refresh" circle />
+          <el-button @click="loadTasks" :icon="Refresh" circle aria-label="刷新任务历史" />
         </div>
       </template>
 
-      <el-table :data="tasks" style="width: 100%" v-loading="loading">
+      <div class="ui-toolbar"><UiFeedback :message="historyError" title="任务状态读取未完成" :retry="loadTasks" /><UiFeedback :message="operationError" title="任务操作未完成" :retry="retryOperation" /></div>
+      <el-table :empty-text="historyError ? '任务状态尚未读取' : '暂无任务'" :data="tasks" style="width: 100%" v-loading="loading">
         <el-table-column prop="id" label="任务ID" min-width="260" show-overflow-tooltip />
         <el-table-column prop="sql_text" label="SQL" show-overflow-tooltip min-width="300" />
         <el-table-column prop="task_kind" label="任务类型" width="110">
@@ -80,40 +76,33 @@
           </template>
         </el-table-column>
         <el-table-column prop="created_at" label="创建时间" width="180" />
-        <el-table-column label="操作" width="360">
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="scope">
               <el-button
-                type="primary"
+                v-if="isTerminal(scope.row.status)" text
                 size="small"
-                :disabled="!isTerminal(scope.row.status)"
                 :loading="resultLoadingId === (scope.row.id || scope.row.task_id)"
                 @click="viewResult(scope.row)"
               >
                 查看结果
               </el-button>
               <el-button
-                type="warning"
+                v-else text
                 size="small"
-                :disabled="isTerminal(scope.row.status)"
                 @click="cancelTaskAction(scope.row)"
               >
                 取消
               </el-button>
               <el-button
-                size="small"
+                size="small" text
                 :disabled="!canOpenRuntimeGraph(scope.row)"
                 @click="openRuntimeGraph(scope.row)"
               >
                 运行拓扑
               </el-button>
-              <el-button
-                type="danger"
-                size="small"
-                :disabled="!isTerminal(scope.row.status)"
-                @click="deleteTask(scope.row)"
-            >
-              删除
-            </el-button>
+              <el-dropdown trigger="click"><el-button text size="small" aria-label="更多任务操作">更多</el-button><template #dropdown><el-dropdown-menu>
+                <el-dropdown-item :disabled="!isTerminal(scope.row.status)" :title="!isTerminal(scope.row.status) ? '任务结束后可删除' : ''" @click="deleteTask(scope.row)">删除</el-dropdown-item>
+              </el-dropdown-menu></template></el-dropdown>
           </template>
         </el-table-column>
       </el-table>
@@ -123,9 +112,10 @@
     <el-dialog v-model="resultDialogVisible" title="任务结果" width="80%" destroy-on-close>
       <div v-if="dialogResult">
         <div v-if="dialogResult.error" class="error-message">
-          <el-alert type="error" :title="dialogResult.error" :closable="false" />
+          <UiFeedback :message="dialogResult.error" title="任务执行未完成" />
         </div>
-        <p v-if="dialogResult.message" class="result-status">{{ dialogResult.message }}</p>
+        <p v-if="dialogResult.message && !dialogResult.error" class="result-status">{{ dialogResult.message }}</p>
+        <UiDetails v-if="dialogResult.details" title="运行详情"><pre>{{ JSON.stringify(dialogResult.details, null, 2) }}</pre></UiDetails>
         <TaskResultView v-if="dialogResult.taskId" :task-id="dialogResult.taskId" :results="dialogResult.results" :result-state="dialogResult.resultState" />
       </div>
     </el-dialog>
@@ -133,20 +123,22 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
 import { CaretRight, Refresh } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import { semanticsCall } from '../utils/dataSemantics.js'
 import { channelReading, operatorReading } from '../utils/semanticReading.js'
 import { showJsonReading } from '../utils/semanticJsonDialog.js'
+import UiDetails from '../components/UiDetails.vue'
+import UiFeedback from '../components/UiFeedback.vue'
 import TaskResultView from '../components/TaskResultView.vue'
 import { formatTaskResult } from '../utils/taskResult.js'
 import { taskExecutionPolicy } from '../utils/taskExecution.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const router = useRouter()
-const sqlText = ref('')
+const sqlText = ref(''), historyError = ref(''), operationError = ref(''), retryOperation = shallowRef(null)
 const executeMode = ref('sync')
 const executing = ref(false)
 const sqlTaskKind = ref('unknown')
@@ -340,7 +332,7 @@ const analyzeCurrentSql = async ({ silent = false } = {}) => {
     }
     if (!silent) {
       const detail = parseApiError(error)
-      ElMessage.error('SQL 分析失败: ' + detail)
+      currentResult.value = { error: detail }
     }
     throw error
   }
@@ -448,11 +440,10 @@ const executeSQL = async () => {
         currentTaskId.value = taskId
         const nodeCount = submit.node_count || sqls.length
         const groupKindLabel = analysis.task_kind === 'mixed' ? '混合组任务' : '流式组任务'
-        ElMessage.success(`${groupKindLabel}已提交 (ID: ${taskId})`)
         currentResult.value = {
           columns: [],
           rows: [],
-          message: `${groupKindLabel} ${taskId} 已提交，节点数 ${nodeCount}`
+          message: `${groupKindLabel}已提交，正在执行`, details: { task_id: taskId, node_count: nodeCount }
         }
         await loadTasks()
         startPolling()
@@ -464,11 +455,10 @@ const executeSQL = async () => {
         const submit = res.data || {}
         const taskId = submit.task_id
         currentTaskId.value = taskId
-        ElMessage.success(`批任务已提交 (ID: ${taskId})`)
         currentResult.value = {
           columns: [],
           rows: [],
-          message: `批任务 ${taskId} 已提交，正在异步执行`
+          message: '批任务已提交，正在异步执行', details: { task_id: taskId }
         }
         await loadTasks()
         startPolling()
@@ -486,11 +476,10 @@ const executeSQL = async () => {
       const submit = streamRes.data || {}
       const taskId = submit.task_id
       currentTaskId.value = taskId
-      ElMessage.success(`流式任务已提交 (ID: ${taskId})`)
       currentResult.value = {
         columns: [],
         rows: [],
-        message: `流式任务 ${taskId} 已提交，正在异步执行`
+        message: '流式任务已提交，正在异步执行', details: { task_id: taskId }
       }
       await loadTasks()
       startPolling()
@@ -508,21 +497,15 @@ const executeSQL = async () => {
     if (executeMode.value === 'sync') {
       currentTaskId.value = ''
       currentResult.value = formatTaskResult(submit)
-      if (submit.status === 'failed') {
-        ElMessage.error('同步执行失败')
-      } else {
-        ElMessage.success('同步执行完成')
-      }
       await loadTasks()
       return
     }
 
     currentTaskId.value = taskId
-    ElMessage.success(`任务已提交 (ID: ${taskId})`)
     currentResult.value = {
       columns: [],
       rows: [],
-      message: `任务 ${taskId} 已提交，正在异步执行`
+      message: '任务已提交，正在异步执行', details: { task_id: taskId }
     }
 
     // 刷新任务列表
@@ -531,7 +514,6 @@ const executeSQL = async () => {
   } catch (error) {
     if (generation !== executionGeneration) return
     const detail = parseApiError(error)
-    ElMessage.error('执行失败: ' + detail)
     if (generation === executionGeneration) currentResult.value = error.response?.data?.task_id
       ? formatTaskResult(error.response.data) : { error: detail }
   } finally {
@@ -544,7 +526,7 @@ const fillStreamDemoSql = () => {
 }
 
 const loadTasks = async () => {
-  loading.value = true
+  loading.value = true; historyError.value = ''
   try {
     const res = await api.getTasks()
     const payload = res.data || {}
@@ -569,13 +551,10 @@ const loadTasks = async () => {
           const runtimeStatus = statusPayload.runtime_status || statusPayload.status || 'unknown'
           const nodeCount = Array.isArray(statusPayload.nodes) ? statusPayload.nodes.length : 0
           const shareSetCount = Array.isArray(statusPayload.share_sets) ? statusPayload.share_sets.length : 0
-          const suffix = runtimeKind === 'group'
-            ? `，group_mode=${groupMode || 'dag'}，nodes=${nodeCount}，share_sets=${shareSetCount}`
-            : ''
           currentResult.value = {
             columns: [],
             rows: [],
-            message: `流任务已结束（status=${runtimeStatus}${suffix}）`
+            message: `流任务已结束 · ${runtimeStatus}`, details: { task_id: taskId, runtime_kind: runtimeKind, group_mode: groupMode, node_count: nodeCount, share_set_count: shareSetCount }
           }
         } else {
           const resultRes = await api.getTaskResult(currentTaskId.value)
@@ -586,7 +565,7 @@ const loadTasks = async () => {
       }
     }
   } catch (error) {
-    ElMessage.error('加载任务列表失败: ' + (error.message || '未知错误'))
+    historyError.value = parseApiError(error)
   } finally {
     loading.value = false
   }
@@ -601,6 +580,7 @@ const viewResult = async (rowOrTaskId) => {
     ? ((row.task_kind || '') === 'stream')
     : false
 
+  operationError.value = ''; retryOperation.value = null
   resultLoadingId.value = String(taskId || '')
   try {
     if (isStreamTask) {
@@ -644,7 +624,7 @@ const viewResult = async (rowOrTaskId) => {
           : {
               columns: [],
               rows: [],
-              message: `Group 状态：${payload.status || 'unknown'}，group_mode=${payload.group_mode || 'dag'}，share_sets=${shareSetCount}，resolved_sources=${resolvedCount}`
+              message: `组任务状态：${payload.status || 'unknown'}`, details: { task_id: taskId, group_mode: payload.group_mode || 'dag', share_set_count: shareSetCount, resolved_source_count: resolvedCount }
             }
       } else {
         const sharedHubId = typeof payload.shared_hub_id === 'string' ? payload.shared_hub_id : ''
@@ -685,7 +665,7 @@ const viewResult = async (rowOrTaskId) => {
 
     resultDialogVisible.value = true
   } catch (error) {
-    ElMessage.error('加载结果失败: ' + (error.message || '未知错误'))
+    operationError.value = '加载结果失败：' + parseApiError(error); retryOperation.value = () => viewResult(rowOrTaskId)
   } finally {
     resultLoadingId.value = ''
   }
@@ -700,19 +680,21 @@ const deleteTask = async (row) => {
       confirmButtonText: '删除',
       cancelButtonText: '取消'
     })
+    operationError.value = ''; retryOperation.value = null
     await api.deleteTask(taskId)
     ElMessage.success('任务已删除')
     await loadTasks()
   } catch (error) {
-    if (error === 'cancel') return
+    if (error === 'cancel' || error === 'close') return
     const detail = error.response?.data?.error || error.message || '未知错误'
-    ElMessage.error('删除任务失败: ' + detail)
+    operationError.value = '删除任务失败：' + detail; retryOperation.value = null
   }
 }
 
 const cancelTaskAction = async (row) => {
   const taskId = row.id || row.task_id
   if (!taskId) return
+  operationError.value = ''; retryOperation.value = null
   try {
     if ((row.task_kind || '') === 'stream') {
       await api.stopStreamTask(taskId)
@@ -724,7 +706,7 @@ const cancelTaskAction = async (row) => {
     await loadTasks()
   } catch (error) {
     const detail = error.response?.data?.error || error.message || '未知错误'
-    ElMessage.error('取消任务失败: ' + detail)
+    operationError.value = '取消任务失败：' + detail; retryOperation.value = null
   }
 }
 

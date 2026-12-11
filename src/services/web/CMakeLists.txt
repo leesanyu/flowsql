@@ -20,7 +20,7 @@ set_target_properties(flowsql_web PROPERTIES
 # Build the frontend from the lockfile, including frontend-only incremental edits.
 set(frontend ${CMAKE_SOURCE_DIR}/frontend)
 file(GLOB_RECURSE frontend_sources CONFIGURE_DEPENDS
-    ${frontend}/src/* ${frontend}/public/*)
+    ${frontend}/src/* ${frontend}/public/* ${CMAKE_SOURCE_DIR}/webui/*)
 set(npm_stamp ${CMAKE_CURRENT_BINARY_DIR}/npm-ci.stamp)
 add_custom_command(OUTPUT ${npm_stamp}
     COMMAND ${CMAKE_COMMAND} -E env "PATH=${FLOWSQL_NODE_BIN}:$ENV{PATH}"

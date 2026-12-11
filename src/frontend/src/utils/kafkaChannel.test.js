@@ -75,7 +75,13 @@ async function mountPage(api) {
   const { descriptor } = parse(readFileSync(new URL('../views/KafkaChannels.vue', import.meta.url), 'utf8'))
   const output = await transform(compileScript(descriptor, { id: 'kafka-test', inlineTemplate: true }).content, { format: 'cjs' })
   const module = { exports: {} }, messages = []
-  const require = (name) => name === '../components/ChannelDescriptionPanel.vue' ? {} : name === 'vue' ? vue : name === '../api' ? api : name === '../utils/kafkaChannel.js' ? utils : name === 'element-plus'
+  const auxiliary = {
+    '../components/ChannelDescriptionPanel.vue': {},
+    '../components/KafkaVerification.vue': {},
+    '../components/UiDetails.vue': vue.defineComponent({ setup (_, { slots }) { return () => vue.h('details', {}, slots.default?.()) } }),
+    '../components/UiFeedback.vue': vue.defineComponent({ props: ['message'], setup (props) { return () => vue.h('feedback', {}, props.message || '') } })
+  }
+  const require = (name) => Object.hasOwn(auxiliary, name) ? auxiliary[name] : name === 'vue' ? vue : name === '../api' ? api : name === '../utils/kafkaChannel.js' ? utils : name === 'element-plus'
     ? { ElMessage: Object.fromEntries(['error', 'success', 'warning'].map((k) => [k, (v) => messages.push(v)])), ElMessageBox: { confirm: async () => {} } }
     : assert.fail(name)
   new Function('require', 'module', 'exports', output.code)(require, module, module.exports)
@@ -120,7 +126,7 @@ test('Vue page keeps a failed draft, removes sink group, and cancels verificatio
     assert.ok(!find(page.root, (n) => n.props.field === '消费组'))
     await page.click('保存通道')
     assert.equal(calls.at(-1)[2].consumer_group, undefined)
-    assert.ok(page.messages.at(-1).includes('草稿已保留'))
+    assert.ok(text(page.root).includes('草稿已保留'))
     assert.ok(find(page.root, (n) => n.props.field === '通道名称' && n.props.value === 'events'))
     conflict = false; await page.click('保存通道'); await page.click('验证')
     assert.equal(calls.find((c) => c[0] === 'start')[1].expected_revision, 1)
@@ -219,7 +225,7 @@ test('Vue packet both form edits sink independently, keeps revision and preserve
   const page = await mountPage({ kafkaDefinitions: async () => ({ data: definitions }), kafkaQuery: async (kind) => ({ data: { items: kind === 'channels' ? [row] : [{ name: 'auth' }] } }), kafkaSave: async (_kind, payload) => { saved.push(payload); if (conflict) throw { response: { status: 409 } } }, kafkaTestCancel: async () => {} })
   try {
     await page.click('编辑'); await page.change('发布 stream_id', 'edited'); await page.change('发布队列条数上限', 3); await page.click('保存通道')
-    assert.match(page.messages.at(-1), /草稿已保留/); assert.equal(saved[0].expected_revision, 12)
+    assert.match(text(page.root), /草稿已保留/); assert.equal(saved[0].expected_revision, 12)
     assert.equal(saved[0].payload_options.source.stream_id, 'remote'); assert.equal(saved[0].payload_options.sink.stream_id, 'edited')
     conflict = false; await page.click('保存通道'); assert.equal(saved[1].payload_options.sink.queue_max_messages, 3)
   } finally { page.app.unmount() }

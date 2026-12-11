@@ -10,6 +10,7 @@ import { jsonRequest, loadSourceCatalog } from "./client.js";
 import { ActivityProjection, stateLabel, toolLabel } from "./activity.js";
 import { markdown } from "./markdown.js";
 import { InvestigationDrafts } from "./state.js";
+import { setFeedback } from "../webui/details.js";
 const $ = (id) => document.getElementById(id);
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -67,7 +68,7 @@ const evidenceCache = new Map(),
 const active = (s) =>
   ["queued", "running", "pausing", "cancelling"].includes(s?.state);
 const error = (value) => {
-  $("error").textContent = value?.message || value || "";
+  setFeedback($("error"), "操作未完成", value?.message || value || "");
 };
 function editableContext() {
   if (!context) return null;
@@ -799,7 +800,6 @@ function syncTimeline(session) {
         : failed
           ? stateLabel[failed.dataset.state]
           : "已完成");
-    if (failed) group.open = true;
     const body = group.lastChild;
     for (let j = 0; j < steps.length; j++)
       if (body.children[j] !== steps[j])
