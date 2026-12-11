@@ -15,6 +15,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 add_executable(test_scheduler_mutation_guard
     test_scheduler_mutation_guard.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_plugin.cpp
+    ${CMAKE_SOURCE_DIR}/services/scheduler/task_result_store.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_internal_utils.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_channel_admin.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_batch_runtime.cpp
@@ -43,7 +44,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_SOURCE_DIR})
 target_include_directories(test_scheduler_mutation_guard PUBLIC ${CMAKE_SOURCE_DIR})
 
 add_thirddepen(${PROJECT_NAME} arrow rapidjson)
-add_thirddepen(test_scheduler_mutation_guard arrow httplib rapidjson)
+add_thirddepen(test_scheduler_mutation_guard arrow httplib rapidjson sqlite)
 
 add_dependencies(${PROJECT_NAME}
     flowsql_common

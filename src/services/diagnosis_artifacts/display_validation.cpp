@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 #include "display_validation.h"
 #include <cmath>
+#include <map>
 #include <set>
 
 namespace flowsql::artifacts {
@@ -28,6 +29,8 @@ void ValidateDisplay(const Value& block, const Value& evidence) {
     std::set<std::string> numeric;
     if (kind == "line" || kind == "bar" || kind == "scatter") numeric.insert("y");
     if (kind == "scatter") numeric.insert("x");
+    if (kind == "line" && block.HasMember("options") && Get(block["options"], "x_type") == "value") numeric.insert("x");
+    if (kind == "tree") numeric.insert("count");
     if (kind == "pie" || kind == "stack" || kind == "heatmap") numeric.insert("value");
     if (kind == "histogram") numeric.insert({"lower", "upper", "count"});
     if (kind == "box") numeric.insert({"q1", "median", "q3", "lower", "upper", "outlier"});
@@ -47,13 +50,48 @@ void ValidateDisplay(const Value& block, const Value& evidence) {
                 }
         }
     const auto& basis = evidence["basis"];
+    bool operator_view = false;
+    if (basis.HasMember("operator_execution")) {
+        const auto& execution = basis["operator_execution"];
+        if (!execution.IsObject() || Get(execution, "content_sha256").empty() || !execution.HasMember("views"))
+            throw AccessError("INVALID_CHART", "operator execution identity is missing");
+        for (const auto& view : execution["views"].GetArray()) {
+            if (Get(view, "kind") != kind || Get(view, "dataset_id") != Get(basis, "dataset_id")) continue;
+            Json mapped;
+            mapped.CopyFrom(view["mapping"], mapped.GetAllocator());
+            if (kind == "box" && mapped.HasMember("x")) {
+                Set(mapped, "group", Get(mapped, "x"), mapped.GetAllocator());
+                mapped.RemoveMember("x");
+            }
+            if (Canonical(mapped) == Canonical(mapping)) operator_view = true;
+        }
+    }
     const auto calculation = basis.HasMember("calculation") ? Get(basis["calculation"]["parameters"], "kind") : "";
-    if ((kind == "box" && calculation != "box") || (kind == "histogram" && calculation != "histogram") ||
+    if ((kind == "box" && calculation != "box" && !operator_view) ||
+        (kind == "histogram" && calculation != "histogram" && !operator_view) ||
         ((mapping.HasMember("ratio") ||
           (kind == "stack" && block.HasMember("options") && block["options"].HasMember("normalized") &&
            block["options"]["normalized"].GetBool())) &&
          calculation != "ratio" && calculation != "histogram"))
-        throw AccessError("INVALID_CHART", "chart requires a registered F1 calculation and parameters");
+        throw AccessError("INVALID_CHART", "chart requires a registered calculation or a bound operator view");
+    if (kind == "tree") {
+        std::map<std::string, std::string> parents;
+        for (const auto& row : evidence["rows"].GetArray()) {
+            const auto& node = row[index(Get(mapping, "node"))];
+            const auto& parent = row[index(Get(mapping, "parent"))];
+            if (node.IsNull() || !parents.emplace(Canonical(node), parent.IsNull() ? "" : Canonical(parent)).second)
+                throw AccessError("INVALID_CHART", "tree node identity is empty or duplicated");
+        }
+        for (const auto& [node, parent] : parents) {
+            auto current = node;
+            std::set<std::string> visited;
+            while (!current.empty()) {
+                if (!visited.insert(current).second || visited.size() > 128 || !parents.count(current))
+                    throw AccessError("INVALID_CHART", "tree parent is missing, cyclic or exceeds depth budget");
+                current = parents.at(current);
+            }
+        }
+    }
     if (mapping.HasMember("ratio") && !mapping.HasMember("denominator"))
         throw AccessError("INVALID_CHART", "ratio requires explicit denominator mapping");
     if (kind == "stack" && block.HasMember("options") && block["options"].HasMember("normalized") &&

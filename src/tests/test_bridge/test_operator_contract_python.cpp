@@ -6,22 +6,26 @@
 #include <framework/interfaces/ibridge.h>
 #include <framework/interfaces/ichannel_registry.h>
 #include <framework/interfaces/ioperator.h>
+#include <framework/interfaces/ioperator_analysis_output.h>
 #include <framework/interfaces/ioperator_catalog.h>
 #include <framework/interfaces/ioperator_contract_catalog.h>
 #include <framework/interfaces/ioperator_data_contract.h>
 #include <framework/interfaces/ipython_operator_publisher.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/ischeduler_control_service.h>
+#include <framework/interfaces/itask_result_store.h>
 #include <sqlite3.h>
 #include <cassert>
 #include <common/channel_dataset.hpp>
 #include <common/loader.hpp>
+#include <common/task_result_contract.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <thread>
 using namespace flowsql;
 using namespace flowsql::dataset;
+using flowsql::task_results::Parse;
 std::string Read(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     assert(in);
@@ -40,7 +44,9 @@ int main(int argc, char** argv) {
     const auto config = "db_path=" + root + "/config.db";
     const auto catalog_options = "data_dir=" + root + "/frames;operator_db_path=" + root + "/catalog.db";
     const auto bridge_options = "worker_host=127.0.0.1;worker_port=" + port;
-    const char* options[]{config.c_str(), nullptr, catalog_options.c_str(), bridge_options.c_str(), nullptr};
+    const auto scheduler_options = "result_dir=" + root + "/results";
+    const char* options[]{config.c_str(), nullptr, catalog_options.c_str(), bridge_options.c_str(),
+                          scheduler_options.c_str()};
     assert(loader->Load(".", libs, options, 5) == 0 && loader->StartAll() == 0);
     auto* contracts = static_cast<IOperatorContractCatalog*>(loader->First(IID_OPERATOR_CONTRACT_CATALOG));
     auto* publisher = static_cast<IPythonOperatorPublisher*>(loader->First(IID_PYTHON_OPERATOR_PUBLISHER));
@@ -144,6 +150,13 @@ int main(int argc, char** argv) {
     auto values_b = std::static_pointer_cast<arrow::Int64Array>(result_b.ToArrow()->column(0));
     assert(values_a->length() == 2 && values_a->Value(0) == 6 && values_a->Value(1) == 12);
     assert(values_b->length() == 2 && values_b->Value(0) == 14 && values_b->Value(1) == 28);
+    AnalysisOutput analysis_a, analysis_b;
+    assert(dynamic_cast<IOperatorAnalysisOutput*>(held.get())->CollectAnalysisOutput(&analysis_a, nullptr) == 0);
+    assert(dynamic_cast<IOperatorAnalysisOutput*>(parallel.get())->CollectAnalysisOutput(&analysis_b, nullptr) == 0);
+    assert(analysis_a.auxiliary.size() == 2 && analysis_b.auxiliary.size() == 2);
+    assert(analysis_a.auxiliary[1].table->num_rows() == 0 && analysis_a.auxiliary[1].table->num_columns() == 1);
+    assert(Parse(analysis_a.basis_json)["parameters"]["factor"].GetInt() == 3);
+    assert(Parse(analysis_b.basis_json)["parameters"]["factor"].GetInt() == 7);
     auto updated = bridge->FindOperator("py", "demo");
     assert(updated->Work(&input_channel, &output_a) == 0);
     assert(output_a.Read(&result_a) == 0);
@@ -169,13 +182,25 @@ int main(int argc, char** argv) {
     assert(registered_input->Open() == 0 && registered_input->Write(&input) == 0 &&
            channels->Register("input", registered_input) == 0);
     const auto sql =
-        R"({"sql":"SELECT * FROM dataframe.input USING py.demo WITH factor='2' THEN py.demo WITH factor='3' INTO dataframe.then_result"})";
+        R"({"execution_id":"python-results","statement_index":0,"sql":"SELECT * FROM dataframe.input USING py.demo WITH factor='2' THEN py.demo WITH factor='3' INTO dataframe.then_result"})";
     const auto execute_rc = scheduler->ExecuteBatch(sql, &response);
     if (execute_rc) std::cerr << response << '\n';
     assert(execute_rc == 0);
     decoded.Parse(response.c_str());
     assert(decoded["contract_checks"].Size() == 2 && decoded["contract_checks"][0]["state"] == "compatible" &&
            decoded["contract_checks"][1]["state"] == "compatible");
+    assert(decoded["results"].Size() == 3);
+    auto* results = static_cast<ITaskResultStore*>(loader->First(IID_TASK_RESULT_STORE));
+    assert(results);
+    auto request = Parse("{}");
+    Set(request, "execution_id", "python-results", request.GetAllocator());
+    Set(request, "result_id", Get(decoded["results"][0], "result_id"), request.GetAllocator());
+    assert(results->Query("describe", Encode(request).c_str(), &response) == 0);
+    auto manifest = Parse(response);
+    assert(manifest["datasets"].Size() == 3 && manifest["views"].Size() == 1);
+    Set(request, "dataset_id", "explained", request.GetAllocator());
+    assert(results->Query("read", Encode(request).c_str(), &response) == 0);
+    assert(Get(Parse(response)["rows"][0][0], "value") == "1004");
     auto result_channel = channels->Get("then_result");
     assert(result_channel && dynamic_cast<IDataFrameChannel*>(result_channel.get())->Read(&result_a) == 0);
     values_a = std::static_pointer_cast<arrow::Int64Array>(result_a.ToArrow()->column(0));

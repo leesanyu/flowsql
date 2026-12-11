@@ -16,13 +16,14 @@ namespace scheduler {
 
 namespace {
 thread_local std::shared_ptr<BlockTransformRunControl> current_control;
+thread_local std::string current_execution;
+thread_local uint32_t current_statement = 0;
 
 BatchRuntimeStatus ParseExecuteTerminalStatus(const std::string& rsp) {
     if (rsp.empty()) return BatchRuntimeStatus::kCompleted;
     rapidjson::Document d;
     d.Parse(rsp.c_str());
-    if (d.HasParseError() || !d.IsObject() ||
-        !d.HasMember("status") || !d["status"].IsString()) {
+    if (d.HasParseError() || !d.IsObject() || !d.HasMember("status") || !d["status"].IsString()) {
         return BatchRuntimeStatus::kCompleted;
     }
     const std::string status = d["status"].GetString();
@@ -35,31 +36,38 @@ BatchRuntimeStatus ParseExecuteTerminalStatus(const std::string& rsp) {
 
 const char* BatchRuntimeStatusName(BatchRuntimeStatus status) {
     switch (status) {
-        case BatchRuntimeStatus::kPending: return "pending";
-        case BatchRuntimeStatus::kRunning: return "running";
-        case BatchRuntimeStatus::kStopping: return "stopping";
-        case BatchRuntimeStatus::kStopped: return "stopped";
-        case BatchRuntimeStatus::kCancelled: return "cancelled";
-        case BatchRuntimeStatus::kCompleted: return "completed";
-        case BatchRuntimeStatus::kFailed: return "failed";
-        case BatchRuntimeStatus::kTimeout: return "timeout";
-        default: return "failed";
+        case BatchRuntimeStatus::kPending:
+            return "pending";
+        case BatchRuntimeStatus::kRunning:
+            return "running";
+        case BatchRuntimeStatus::kStopping:
+            return "stopping";
+        case BatchRuntimeStatus::kStopped:
+            return "stopped";
+        case BatchRuntimeStatus::kCancelled:
+            return "cancelled";
+        case BatchRuntimeStatus::kCompleted:
+            return "completed";
+        case BatchRuntimeStatus::kFailed:
+            return "failed";
+        case BatchRuntimeStatus::kTimeout:
+            return "timeout";
+        default:
+            return "failed";
     }
 }
 
 bool IsTerminalBatchRuntimeStatus(BatchRuntimeStatus status) {
-    return status == BatchRuntimeStatus::kStopped ||
-           status == BatchRuntimeStatus::kCancelled ||
-           status == BatchRuntimeStatus::kCompleted ||
-           status == BatchRuntimeStatus::kFailed ||
+    return status == BatchRuntimeStatus::kStopped || status == BatchRuntimeStatus::kCancelled ||
+           status == BatchRuntimeStatus::kCompleted || status == BatchRuntimeStatus::kFailed ||
            status == BatchRuntimeStatus::kTimeout;
 }
 
 std::shared_ptr<BlockTransformRunControl> SchedulerBatchRuntime::CurrentControl() { return current_control; }
+std::string SchedulerBatchRuntime::CurrentExecutionId() { return current_execution; }
+uint32_t SchedulerBatchRuntime::CurrentStatementIndex() { return current_statement; }
 
-SchedulerBatchRuntime::~SchedulerBatchRuntime() {
-    Stop();
-}
+SchedulerBatchRuntime::~SchedulerBatchRuntime() { Stop(); }
 
 int SchedulerBatchRuntime::Start(size_t worker_count, ExecuteSqlFn exec_fn) {
     if (!exec_fn) return EINVAL;
@@ -97,9 +105,7 @@ void SchedulerBatchRuntime::Stop() {
     workers_.clear();
 }
 
-int SchedulerBatchRuntime::Submit(const std::string& runtime_task_id,
-                                  std::vector<std::string> sqls,
-                                  int timeout_s,
+int SchedulerBatchRuntime::Submit(const std::string& runtime_task_id, std::vector<std::string> sqls, int timeout_s,
                                   std::string* err_msg) {
     if (runtime_task_id.empty()) {
         if (err_msg) *err_msg = "runtime_task_id is empty";
@@ -201,9 +207,8 @@ void SchedulerBatchRuntime::SweepFinished(int64_t now_ms, int retention_s, size_
         }
     } else {
         for (const auto& task : terminal) {
-            const int64_t finished = task->snapshot.finished_ms > 0
-                                         ? task->snapshot.finished_ms
-                                         : task->snapshot.last_active_ms;
+            const int64_t finished =
+                task->snapshot.finished_ms > 0 ? task->snapshot.finished_ms : task->snapshot.last_active_ms;
             if (finished > 0 && now - finished >= retention_ms) {
                 remove_ids.push_back(task->runtime_task_id);
             }
@@ -216,11 +221,10 @@ void SchedulerBatchRuntime::SweepFinished(int64_t now_ms, int retention_s, size_
         for (const auto& task : terminal) {
             keep.push_back({task->runtime_task_id, task->snapshot.last_active_ms});
         }
-        std::sort(keep.begin(), keep.end(),
-                  [](const auto& a, const auto& b) {
-                      if (a.second != b.second) return a.second < b.second;
-                      return a.first < b.first;
-                  });
+        std::sort(keep.begin(), keep.end(), [](const auto& a, const auto& b) {
+            if (a.second != b.second) return a.second < b.second;
+            return a.first < b.first;
+        });
         const size_t over = keep.size() - max_count;
         for (size_t i = 0; i < over; ++i) {
             remove_ids.push_back(keep[i].first);
@@ -242,9 +246,7 @@ void SchedulerBatchRuntime::WorkerLoop() {
         std::shared_ptr<BatchRuntimeTask> task;
         {
             std::unique_lock<std::mutex> lock(mu_);
-            cv_.wait(lock, [this]() {
-                return !running_ || !queue_.empty();
-            });
+            cv_.wait(lock, [this]() { return !running_ || !queue_.empty(); });
             if (!running_ && queue_.empty()) return;
             if (queue_.empty()) continue;
             const std::string runtime_task_id = queue_.front();
@@ -281,8 +283,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
                 task->snapshot.last_active_ms = task->snapshot.finished_ms;
                 return;
             }
-            if (task->timeout_s > 0 &&
-                task->snapshot.started_ms > 0 &&
+            if (task->timeout_s > 0 && task->snapshot.started_ms > 0 &&
                 CurrentTimeMs() - task->snapshot.started_ms >= static_cast<int64_t>(task->timeout_s) * 1000) {
                 task->snapshot.status = BatchRuntimeStatus::kTimeout;
                 task->snapshot.error_code = "TIMEOUT";
@@ -298,8 +299,11 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
 
         std::string exec_rsp;
         current_control = task->control;
+        current_execution = task->runtime_task_id;
+        current_statement = i;
         const int32_t rc = exec_fn_(task->sqls[i], &exec_rsp);
         current_control.reset();
+        current_execution.clear();
         rapidjson::Document execution;
         execution.Parse(exec_rsp.c_str());
         if (!execution.HasParseError() && execution.IsObject() && execution.HasMember("contract_checks") &&
@@ -337,13 +341,16 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
             if (err_message.empty()) err_message = "batch SQL execute failed";
 
             std::lock_guard<std::mutex> lock(mu_);
-            task->snapshot.status =
-                task->control->cancel_requested.load() ? BatchRuntimeStatus::kCancelled : BatchRuntimeStatus::kFailed;
+            const bool cancelled = task->control->cancel_requested.load();
+            const bool stopped = task->control->stop_requested.load();
+            task->snapshot.status = cancelled ? BatchRuntimeStatus::kCancelled
+                                    : stopped ? BatchRuntimeStatus::kStopped
+                                              : BatchRuntimeStatus::kFailed;
             ParseExecuteResult(exec_rsp, &task->snapshot.result_row_count, &task->snapshot.result_col_count,
                                &task->snapshot.result_target);
-            task->snapshot.error_code = err_code;
+            task->snapshot.error_code = cancelled ? "CANCELLED" : stopped ? "" : err_code;
             task->snapshot.error_message = err_message;
-            task->snapshot.error_stage = err_stage;
+            task->snapshot.error_stage = cancelled ? "cancel" : stopped ? "stop" : err_stage;
             task->snapshot.finished_ms = CurrentTimeMs();
             task->snapshot.last_active_ms = task->snapshot.finished_ms;
             return;
@@ -360,8 +367,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
             task->snapshot.result_col_count = cols;
             task->snapshot.result_target = target;
             task->snapshot.last_active_ms = CurrentTimeMs();
-            if (task->timeout_s > 0 &&
-                task->snapshot.started_ms > 0 &&
+            if (task->timeout_s > 0 && task->snapshot.started_ms > 0 &&
                 CurrentTimeMs() - task->snapshot.started_ms >= static_cast<int64_t>(task->timeout_s) * 1000) {
                 task->snapshot.status = BatchRuntimeStatus::kTimeout;
                 task->snapshot.error_code = "TIMEOUT";
@@ -371,8 +377,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
                 task->snapshot.last_active_ms = task->snapshot.finished_ms;
                 return;
             }
-            if (execute_status == BatchRuntimeStatus::kStopped ||
-                execute_status == BatchRuntimeStatus::kCancelled) {
+            if (execute_status == BatchRuntimeStatus::kStopped || execute_status == BatchRuntimeStatus::kCancelled) {
                 task->snapshot.status = execute_status;
                 task->snapshot.finished_ms = CurrentTimeMs();
                 task->snapshot.last_active_ms = task->snapshot.finished_ms;
@@ -382,8 +387,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    if (task->timeout_s > 0 &&
-        task->snapshot.started_ms > 0 &&
+    if (task->timeout_s > 0 && task->snapshot.started_ms > 0 &&
         CurrentTimeMs() - task->snapshot.started_ms >= static_cast<int64_t>(task->timeout_s) * 1000) {
         task->snapshot.status = BatchRuntimeStatus::kTimeout;
         task->snapshot.error_code = "TIMEOUT";
@@ -402,9 +406,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
     task->snapshot.last_active_ms = task->snapshot.finished_ms;
 }
 
-void SchedulerBatchRuntime::ParseExecuteResult(const std::string& rsp,
-                                               int64_t* rows,
-                                               int64_t* cols,
+void SchedulerBatchRuntime::ParseExecuteResult(const std::string& rsp, int64_t* rows, int64_t* cols,
                                                std::string* result_target) {
     if (rows) *rows = 0;
     if (cols) *cols = 0;
@@ -418,6 +420,8 @@ void SchedulerBatchRuntime::ParseExecuteResult(const std::string& rsp,
             *rows = d["result_row_count"].GetInt64();
         } else if (d.HasMember("rows") && d["rows"].IsInt64()) {
             *rows = d["rows"].GetInt64();
+        } else if (d.HasMember("rows_affected") && d["rows_affected"].IsInt64()) {
+            *rows = d["rows_affected"].GetInt64();
         }
     }
     if (cols) {
@@ -432,10 +436,8 @@ void SchedulerBatchRuntime::ParseExecuteResult(const std::string& rsp,
     }
 }
 
-void SchedulerBatchRuntime::ParseExecuteError(const std::string& rsp,
-                                              std::string* error_code,
-                                              std::string* error_message,
-                                              std::string* error_stage) {
+void SchedulerBatchRuntime::ParseExecuteError(const std::string& rsp, std::string* error_code,
+                                              std::string* error_message, std::string* error_stage) {
     if (error_code) error_code->clear();
     if (error_message) error_message->clear();
     if (error_stage) error_stage->clear();
@@ -455,8 +457,8 @@ void SchedulerBatchRuntime::ParseExecuteError(const std::string& rsp,
 }
 
 int64_t SchedulerBatchRuntime::CurrentTimeMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 }  // namespace scheduler

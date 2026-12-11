@@ -405,3 +405,30 @@ test("chart theme leaves saved values, axes, and interaction state unchanged", (
     undefined,
   );
 });
+
+test('task numeric x and reference lines use supplied coordinates', () => {
+  const n = value => ({ type: 'float64', value: String(value) })
+  const evidence = { evidence_kind: 'data', fields: ['f0', 'f1'].map(field_id => ({ field_id })),
+    rows: [[n(1.5), n(3)], [n(9), n(7)]], basis: { scope: 'stage_output_before_filter' } }
+  const model = buildModel({ kind: 'line', mapping: { x: 'f0', y: 'f1' }, options: {
+    x_type: 'value', reference_lines: [{ axis: 'y', value: 4, label: '阈值 Threshold' }] } }, evidence)
+  assert.equal(model.option.xAxis.type, 'value')
+  assert.deepEqual(model.option.series[0].data.map(d => d.value), [[1.5, 3], [9, 7]])
+  assert.equal(model.option.series[0].markLine.data[0].yAxis, 4)
+  assert.match(renderSvg({ kind: 'line', mapping: { x: 'f0', y: 'f1' }, options: {
+    x_type: 'value', reference_lines: [{ axis: 'y', value: 4, label: '阈值 Threshold' }] } }, evidence), /Threshold/)
+})
+test('task tree uses saved node identities counts and summaries and rejects cycles', () => {
+  const s = value => value === null ? null : ({ type: 'string', value })
+  const n = value => ({ type: 'int64', value: String(value) })
+  const block = { kind: 'tree', mapping: { node: 'f0', parent: 'f1', label: 'f2', count: 'f3', summary: 'f4' } }
+  const evidence = { evidence_kind: 'data', fields: Array.from({ length: 5 }, (_, i) => ({ field_id: 'f' + i })),
+    rows: [[s('root'), null, s('根 Root'), n(20), s('x < 3')], [s('leaf'), s('root'), s('叶 Leaf'), n(7), s('mean=2')]],
+    basis: { scope: 'complete' } }
+  const tree = buildModel(block, evidence).option.series[0].data[0]
+  assert.equal(tree.value, 20); assert.equal(tree.children[0].value, 7)
+  assert.equal(tree.children[0].rowIndex, 1); assert.match(tree.children[0].name, /mean=2/)
+  assert.match(renderSvg(block, evidence), /mean=2/)
+  evidence.rows[0][1] = s('leaf')
+  assert.throws(() => buildModel(block, evidence), /循环/)
+})

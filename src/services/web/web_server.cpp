@@ -11,6 +11,9 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -20,9 +23,6 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include <unistd.h>
-#include <sys/stat.h>
-#include <sys/types.h>
 
 #include <common/error_code.h>
 #include <common/log.h>
@@ -41,9 +41,7 @@ constexpr size_t kMaxConfigRequestBytes = 12 * 1024 * 1024;
 constexpr size_t kMaxConfigContentBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxConfigBase64Bytes = ((kMaxConfigContentBytes + 2) / 3) * 4;
 
-std::string ConfigError(const char* detail) {
-    return std::string(R"({"error":")") + detail + R"("})";
-}
+std::string ConfigError(const char* detail) { return std::string(R"({"error":")") + detail + R"("})"; }
 
 bool ConfigUtf8(const std::string& content) {
     for (size_t i = 0; i < content.size();) {
@@ -52,14 +50,15 @@ bool ConfigUtf8(const std::string& content) {
             ++i;
             continue;
         }
-        const size_t width = first >= 0xc2 && first <= 0xdf ? 2 :
-                             first >= 0xe0 && first <= 0xef ? 3 :
-                             first >= 0xf0 && first <= 0xf4 ? 4 : 0;
+        const size_t width = first >= 0xc2 && first <= 0xdf   ? 2
+                             : first >= 0xe0 && first <= 0xef ? 3
+                             : first >= 0xf0 && first <= 0xf4 ? 4
+                                                              : 0;
         if (!width || width > content.size() - i) return false;
         const auto second = static_cast<unsigned char>(content[i + 1]);
-        if (second < 0x80 || second > 0xbf ||
-            (first == 0xe0 && second < 0xa0) || (first == 0xed && second > 0x9f) ||
-            (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f)) return false;
+        if (second < 0x80 || second > 0xbf || (first == 0xe0 && second < 0xa0) || (first == 0xed && second > 0x9f) ||
+            (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f))
+            return false;
         for (size_t j = 2; j < width; ++j) {
             const auto next = static_cast<unsigned char>(content[i + j]);
             if (next < 0x80 || next > 0xbf) return false;
@@ -120,8 +119,7 @@ int32_t CheckConfigPublish(const std::string& request, std::string* response) {
         const bool pad4 = encoded[i + 3] == '=';
         const int c = pad3 ? 0 : ConfigBase64Value(encoded[i + 2]);
         const int d = pad4 ? 0 : ConfigBase64Value(encoded[i + 3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0 || (pad3 && !pad4) ||
-            ((pad3 || pad4) && i + 4 != encoded.size()) ||
+        if (a < 0 || b < 0 || c < 0 || d < 0 || (pad3 && !pad4) || ((pad3 || pad4) && i + 4 != encoded.size()) ||
             (pad3 && (b & 0x0f) != 0) || (pad4 && !pad3 && (c & 0x03) != 0)) {
             *response = ConfigError("invalid Base64 content");
             return error::BAD_REQUEST;
@@ -141,8 +139,8 @@ int32_t CheckConfigPublish(const std::string& request, std::string* response) {
     return error::OK;
 }
 
-int32_t ProxyConfigPost(const std::string& host, int port, const std::string& path,
-                        const std::string& request, std::string* response) {
+int32_t ProxyConfigPost(const std::string& host, int port, const std::string& path, const std::string& request,
+                        std::string* response) {
     if (request.size() > kMaxConfigRequestBytes) {
         *response = ConfigError("control request exceeds 12 MiB");
         return error::PAYLOAD_TOO_LARGE;
@@ -175,20 +173,28 @@ int32_t ProxyConfigPost(const std::string& host, int port, const std::string& pa
     }
     *response = result->body;
     switch (result->status) {
-        case 200: return error::OK;
+        case 200:
+            return error::OK;
         case 202:
             return error::ACCEPTED;
         case 429:
             return error::TOO_MANY_REQUESTS;
-        case 400: return error::BAD_REQUEST;
-        case 404: return error::NOT_FOUND;
-        case 409: return error::CONFLICT;
-        case 413: return error::PAYLOAD_TOO_LARGE;
-        case 422: return error::UNPROCESSABLE_ENTITY;
-        case 503: return error::UNAVAILABLE;
+        case 400:
+            return error::BAD_REQUEST;
+        case 404:
+            return error::NOT_FOUND;
+        case 409:
+            return error::CONFLICT;
+        case 413:
+            return error::PAYLOAD_TOO_LARGE;
+        case 422:
+            return error::UNPROCESSABLE_ENTITY;
+        case 503:
+            return error::UNAVAILABLE;
         case 504:
             return error::TIMEOUT;
-        default: return error::INTERNAL_ERROR;
+        default:
+            return error::INTERNAL_ERROR;
     }
 }
 
@@ -216,20 +222,28 @@ const char* SemanticsContract(const std::string& name) {
 
 int ConfigHttpStatus(int32_t code) {
     switch (code) {
-        case error::OK: return 200;
+        case error::OK:
+            return 200;
         case error::ACCEPTED:
             return 202;
         case error::TOO_MANY_REQUESTS:
             return 429;
-        case error::BAD_REQUEST: return 400;
-        case error::NOT_FOUND: return 404;
-        case error::CONFLICT: return 409;
-        case error::PAYLOAD_TOO_LARGE: return 413;
-        case error::UNPROCESSABLE_ENTITY: return 422;
-        case error::UNAVAILABLE: return 503;
+        case error::BAD_REQUEST:
+            return 400;
+        case error::NOT_FOUND:
+            return 404;
+        case error::CONFLICT:
+            return 409;
+        case error::PAYLOAD_TOO_LARGE:
+            return 413;
+        case error::UNPROCESSABLE_ENTITY:
+            return 422;
+        case error::UNAVAILABLE:
+            return 503;
         case error::TIMEOUT:
             return 504;
-        default: return 500;
+        default:
+            return 500;
     }
 }
 
@@ -257,6 +271,7 @@ int32_t ProxyPostJson(const std::string& host, int port, const std::string& path
     if (result->status == 409) return error::CONFLICT;
     if (result->status == 422) return error::UNPROCESSABLE_ENTITY;
     if (result->status == 503) return error::UNAVAILABLE;
+    if (path.rfind("/tasks/results/", 0) == 0 && result->status >= 400 && result->status <= 599) return result->status;
     return error::INTERNAL_ERROR;
 }
 
@@ -331,15 +346,11 @@ int32_t RedactPublicStreamQueryResponse(std::string* response) {
     return error::OK;
 }
 
-void SetPcapUploadResponse(PcapUploadError error_code,
-                           const std::string& success_json,
-                           httplib::Response* response) {
+void SetPcapUploadResponse(PcapUploadError error_code, const std::string& success_json, httplib::Response* response) {
     if (!response) return;
     const PcapUploadErrorInfo error_info = MapPcapUploadError(error_code);
     response->status = error_info.http_status;
-    response->set_content(error_code == PcapUploadError::kOk
-                              ? success_json
-                              : BuildPcapUploadErrorJson(error_code),
+    response->set_content(error_code == PcapUploadError::kOk ? success_json : BuildPcapUploadErrorJson(error_code),
                           "application/json");
 }
 
@@ -457,9 +468,7 @@ int WebServer::Init(const std::string& db_path) {
                  [this](const auto& req, auto& res) { ProxyExploration(visualization_upstream_, req, res); });
     server_.Post(R"(/(agent|workspace|data-access)/.*)",
                  [this](const auto& req, auto& res) { ProxyWorkspace(workspace_upstream_, req, res); });
-    server_.Options(".*", [](const httplib::Request&, httplib::Response& res) {
-        res.status = 204;
-    });
+    server_.Options(".*", [](const httplib::Request&, httplib::Response& res) { res.status = 204; });
 
     // SPA 历史路由回退：
     // 非 /api 的 GET（且不是静态资源文件）返回 index.html，支持直接访问 /channels、/tasks 等路径。
@@ -473,15 +482,15 @@ int WebServer::Init(const std::string& db_path) {
 
         std::ifstream ifs(index_html, std::ios::binary);
         if (!ifs.good()) return;
-        std::string html((std::istreambuf_iterator<char>(ifs)),
-                         std::istreambuf_iterator<char>());
+        std::string html((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         res.status = 200;
         res.set_content(html, "text/html; charset=utf-8");
     });
 
     // 注册 /api/* 路由（通过 IRouterHandle 机制声明，此处直接绑定到 httplib）
     server_.Get("/api/health", [this](const httplib::Request&, httplib::Response& res) {
-        std::string rsp; HandleHealth("", "", rsp);
+        std::string rsp;
+        HandleHealth("", "", rsp);
         res.set_content(rsp, "application/json");
     });
     server_.Get("/api/version", [this](const httplib::Request&, httplib::Response& res) {
@@ -492,7 +501,8 @@ int WebServer::Init(const std::string& db_path) {
     });
     // 当前列表路由。
     server_.Get("/api/channels/list", [this](const httplib::Request&, httplib::Response& res) {
-        std::string rsp; HandleGetChannels("", "", rsp);
+        std::string rsp;
+        HandleGetChannels("", "", rsp);
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/channels/stream/query", [this](const httplib::Request& req, httplib::Response& res) {
@@ -534,34 +544,34 @@ int WebServer::Init(const std::string& db_path) {
     server_.Post("/api/channels/stream/add", [this](const httplib::Request& req, httplib::Response& res) {
         std::string rsp;
         int32_t rc = HandleAddStreamChannel("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 :
-                     (rc == error::CONFLICT ? 409 :
-                     (rc == error::NOT_FOUND ? 404 :
-                     (rc == error::UNAVAILABLE ? 503 : 400)));
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/channels/pcapfile/upload",
-                 [this](const httplib::Request& req,
-                        httplib::Response& res,
-                        const httplib::ContentReader& content_reader) {
-                     HandlePcapUpload(req, res, content_reader);
-                 });
+                 [this](const httplib::Request& req, httplib::Response& res,
+                        const httplib::ContentReader& content_reader) { HandlePcapUpload(req, res, content_reader); });
     server_.Post("/api/channels/stream/modify", [this](const httplib::Request& req, httplib::Response& res) {
         std::string rsp;
         int32_t rc = HandleModifyStreamChannel("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 :
-                     (rc == error::CONFLICT ? 409 :
-                     (rc == error::NOT_FOUND ? 404 :
-                     (rc == error::UNAVAILABLE ? 503 : 400)));
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/channels/stream/reset", [this](const httplib::Request& req, httplib::Response& res) {
         std::string rsp;
         int32_t rc = HandleResetStreamChannel("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 :
-                     (rc == error::CONFLICT ? 409 :
-                     (rc == error::NOT_FOUND ? 404 :
-                     (rc == error::UNAVAILABLE ? 503 : 400)));
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/channels/stream/remove", [this](const httplib::Request& req, httplib::Response& res) {
@@ -595,14 +605,15 @@ int WebServer::Init(const std::string& db_path) {
         std::string managed_tmp_path;
         if (req.has_file("file")) {
             const auto file = req.get_file_value("file");
-            const std::string type = req.has_param("type")
-                                         ? req.get_param_value("type")
-                                         : ((file.filename.size() >= 3 && file.filename.substr(file.filename.size() - 3) == ".so")
-                                                ? "cpp"
-                                                : "python");
-            std::filesystem::path tmp_path = std::filesystem::path(upload_dir_) /
-                                             (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                                              "_" + file.filename);
+            const std::string type =
+                req.has_param("type")
+                    ? req.get_param_value("type")
+                    : ((file.filename.size() >= 3 && file.filename.substr(file.filename.size() - 3) == ".so")
+                           ? "cpp"
+                           : "python");
+            std::filesystem::path tmp_path =
+                std::filesystem::path(upload_dir_) /
+                (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + file.filename);
             FILE* fp = fopen(tmp_path.string().c_str(), "wb");
             if (!fp) {
                 res.status = 500;
@@ -636,90 +647,159 @@ int WebServer::Init(const std::string& db_path) {
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/operators/activate", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleActivateOperator("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleActivateOperator("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : 400));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/operators/deactivate", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleDeactivateOperator("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleDeactivateOperator("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : 400));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/operators/delete", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleDeleteOperator("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleDeleteOperator("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : 400));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/operators/detail", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleGetOperatorDetail("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleGetOperatorDetail("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : 400;
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/operators/update", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleUpdateOperator("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleUpdateOperator("", req.body, rsp);
         res.status = ConfigHttpStatus(rc);
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/batch/execute", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleBatchExecuteTask("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleBatchExecuteTask("", req.body, rsp);
         res.status = ConfigHttpStatus(rc);
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/sql/classify", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleSqlClassifyTask("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleSqlClassifyTask("", req.body, rsp);
         res.status = (rc == 0) ? 200 : 400;
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/sql/analyze", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleSqlAnalyzeTask("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleSqlAnalyzeTask("", req.body, rsp);
         res.status = (rc == 0) ? 200 : 400;
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/list", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; HandleGetTasks("", req.body, rsp);
+        std::string rsp;
+        HandleGetTasks("", req.body, rsp);
         res.set_content(rsp, "application/json");
     });
+    server_.Post("/api/tasks/results/save-report", [this](const auto& request, auto& response) {
+        rapidjson::Document arguments;
+        if (request.body.size() <= 8192) arguments.Parse(request.body.c_str());
+        if (!arguments.IsObject()) {
+            response.status = 400;
+            response.set_content(R"({"error":"expected a bounded report request"})", "application/json");
+            return;
+        }
+        rapidjson::Document body(rapidjson::kObjectType);
+        body.AddMember("name", "save_task_report", body.GetAllocator());
+        body.AddMember("arguments", rapidjson::Value(arguments, body.GetAllocator()), body.GetAllocator());
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        body.Accept(writer);
+        auto forwarded = request;
+        forwarded.path = forwarded.target = "/data-access/call";
+        forwarded.body = buffer.GetString();
+        ProxyWorkspace(workspace_upstream_, forwarded, response);
+    });
+    for (const std::string operation : {"describe", "read", "lease", "select"}) {
+        const auto path = "/api/tasks/results/" + operation;
+        server_.Post(path, [this, operation](const auto& request, auto& response) {
+            std::string body;
+            const auto rc =
+                ProxyPostJson(scheduler_host_, scheduler_port_, "/tasks/results/" + operation, request.body, &body);
+            response.status = rc == 0                    ? 200
+                              : rc > 0                   ? rc
+                              : rc == error::UNAVAILABLE ? 503
+                              : rc == error::NOT_FOUND   ? 404
+                              : rc == error::CONFLICT    ? 409
+                              : rc == error::BAD_REQUEST ? 400
+                                                         : 500;
+            response.set_content(body, "application/json");
+        });
+    }
     server_.Post("/api/tasks/result", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; HandleGetTaskResult("", req.body, rsp);
+        std::string rsp;
+        HandleGetTaskResult("", req.body, rsp);
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/delete", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleDeleteTask("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleDeleteTask("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : 400));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/cancel", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleCancelTask("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleCancelTask("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : 400));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/diagnostics", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleTaskDiagnostics("", req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleTaskDiagnostics("", req.body, rsp);
         res.status = (rc == error::OK) ? 200 : (rc == error::NOT_FOUND ? 404 : 400);
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/stream/execute", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleStreamExecuteTask("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
+        std::string rsp;
+        int32_t rc = HandleStreamExecuteTask("", req.body, rsp);
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/stream/stop", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleStreamStopTask("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
+        std::string rsp;
+        int32_t rc = HandleStreamStopTask("", req.body, rsp);
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/stream/status", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleStreamStatusTask("", req.body, rsp);
-        res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
+        std::string rsp;
+        int32_t rc = HandleStreamStatusTask("", req.body, rsp);
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/stream/list", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleStreamListTask("", req.body.empty() ? "{}" : req.body, rsp);
-        res.status = (rc == error::OK) ? 200 : (rc == error::CONFLICT ? 409 : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
+        std::string rsp;
+        int32_t rc = HandleStreamListTask("", req.body.empty() ? "{}" : req.body, rsp);
+        res.status =
+            (rc == error::OK)
+                ? 200
+                : (rc == error::CONFLICT ? 409
+                                         : (rc == error::NOT_FOUND ? 404 : (rc == error::UNAVAILABLE ? 503 : 400)));
         res.set_content(rsp, "application/json");
     });
     server_.Post("/api/tasks/runtime/graph/query", [this](const httplib::Request& req, httplib::Response& res) {
-        std::string rsp; int32_t rc = HandleTaskRuntimeGraph("", req.body.empty() ? "{}" : req.body, rsp);
+        std::string rsp;
+        int32_t rc = HandleTaskRuntimeGraph("", req.body.empty() ? "{}" : req.body, rsp);
         if (rc == error::OK) {
             res.status = 200;
         } else if (rc == error::BAD_REQUEST) {
@@ -815,7 +895,11 @@ int WebServer::Init(const std::string& db_path) {
         client.set_connection_timeout(5);
         client.set_read_timeout(10);
         auto result = client.Get("/channels/dataframe");
-        if (!result) { res.status = 503; res.set_content(R"({"error":"service unreachable"})", "application/json"); return; }
+        if (!result) {
+            res.status = 503;
+            res.set_content(R"({"error":"service unreachable"})", "application/json");
+            return;
+        }
         res.status = result->status;
         res.set_content(result->body, "application/json");
     });
@@ -832,8 +916,9 @@ int WebServer::Init(const std::string& db_path) {
             return;
         }
 
-        std::filesystem::path tmp_path = std::filesystem::path(upload_dir_) /
-                                         (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".csv");
+        std::filesystem::path tmp_path =
+            std::filesystem::path(upload_dir_) /
+            (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".csv");
         FILE* fp = fopen(tmp_path.string().c_str(), "wb");
         if (!fp) {
             res.status = 500;
@@ -846,8 +931,10 @@ int WebServer::Init(const std::string& db_path) {
         rapidjson::StringBuffer buf;
         rapidjson::Writer<rapidjson::StringBuffer> w(buf);
         w.StartObject();
-        w.Key("filename"); w.String(file.filename.c_str());
-        w.Key("tmp_path"); w.String(tmp_path.string().c_str());
+        w.Key("filename");
+        w.String(file.filename.c_str());
+        w.Key("tmp_path");
+        w.String(tmp_path.string().c_str());
         w.EndObject();
 
         httplib::Client client(scheduler_host_, scheduler_port_);
@@ -871,7 +958,11 @@ int WebServer::Init(const std::string& db_path) {
         client.set_connection_timeout(5);
         client.set_read_timeout(10);
         auto result = client.Post("/channels/dataframe/preview", req.body, "application/json");
-        if (!result) { res.status = 503; res.set_content(R"({"error":"service unreachable"})", "application/json"); return; }
+        if (!result) {
+            res.status = 503;
+            res.set_content(R"({"error":"service unreachable"})", "application/json");
+            return;
+        }
         res.status = result->status;
         res.set_content(result->body, "application/json");
     });
@@ -880,7 +971,11 @@ int WebServer::Init(const std::string& db_path) {
         client.set_connection_timeout(5);
         client.set_read_timeout(10);
         auto result = client.Post("/channels/dataframe/rename", req.body, "application/json");
-        if (!result) { res.status = 503; res.set_content(R"({"error":"service unreachable"})", "application/json"); return; }
+        if (!result) {
+            res.status = 503;
+            res.set_content(R"({"error":"service unreachable"})", "application/json");
+            return;
+        }
         res.status = result->status;
         res.set_content(result->body, "application/json");
     });
@@ -889,7 +984,11 @@ int WebServer::Init(const std::string& db_path) {
         client.set_connection_timeout(5);
         client.set_read_timeout(10);
         auto result = client.Post("/channels/dataframe/delete", req.body, "application/json");
-        if (!result) { res.status = 503; res.set_content(R"({"error":"service unreachable"})", "application/json"); return; }
+        if (!result) {
+            res.status = 503;
+            res.set_content(R"({"error":"service unreachable"})", "application/json");
+            return;
+        }
         res.status = result->status;
         res.set_content(result->body, "application/json");
     });
@@ -898,8 +997,7 @@ int WebServer::Init(const std::string& db_path) {
     return 0;
 }
 
-void WebServer::HandlePcapUpload(const httplib::Request& req,
-                                 httplib::Response& res,
+void WebServer::HandlePcapUpload(const httplib::Request& req, httplib::Response& res,
                                  const httplib::ContentReader& content_reader) {
     if (!req.is_multipart_form_data()) {
         SetPcapUploadResponse(PcapUploadError::kInvalidRequest, "", &res);
@@ -953,16 +1051,11 @@ void WebServer::HandlePcapUpload(const httplib::Request& req,
             upload_error = ParsePcapUploadFields(fields, part.filename, &upload_request, &error_message);
             if (upload_error != PcapUploadError::kOk) return false;
             transaction = std::make_unique<PcapUploadTransaction>(
-                &managed_capture_store_,
-                std::move(upload_request),
-                pcap_upload_max_bytes_,
+                &managed_capture_store_, std::move(upload_request), pcap_upload_max_bytes_,
                 [this](const std::string& scheduler_request, std::string* message) {
                     std::string scheduler_response;
-                    const int32_t rc = ProxyPostJson(scheduler_host_,
-                                                     scheduler_port_,
-                                                     "/channels/stream/add",
-                                                     scheduler_request,
-                                                     &scheduler_response);
+                    const int32_t rc = ProxyPostJson(scheduler_host_, scheduler_port_, "/channels/stream/add",
+                                                     scheduler_request, &scheduler_response);
                     if (rc != error::OK && message) *message = std::move(scheduler_response);
                     return MapPcapSchedulerError(rc);
                 });
@@ -1012,9 +1105,7 @@ int WebServer::Start(const std::string& host, int port) {
     return 0;
 }
 
-void WebServer::Stop() {
-    server_.stop();
-}
+void WebServer::Stop() { server_.stop(); }
 
 int32_t WebServer::HandleVersion(const std::string&, const std::string&, std::string& rsp) {
     rsp = ProductBuildInfoJson();
@@ -1029,112 +1120,92 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
     // 1) 声明 Web 插件本地处理的管理面 API；
     // 2) 对通道、任务、算子接口进行统一路由注册；
     // 3) 对需后端处理的接口封装 HTTP 代理，保持 Web 层轻量转发职责。
-    cb({"GET",  "/api/health",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
-            return HandleHealth(u, req, rsp);
-        }});
-    cb({"GET",  "/api/channels/list",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"GET", "/api/health",
+        [this](const std::string& u, const std::string& req, std::string& rsp) { return HandleHealth(u, req, rsp); }});
+    cb({"GET", "/api/channels/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleGetChannels(u, req, rsp);
         }});
-    cb({"POST", "/api/channels/stream/query",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/stream/query", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleQueryStreamChannels(u, req, rsp);
         }});
     cb({"POST", "/api/channels/stream/definitions/query",
         [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleQueryStreamChannelDefinitions(u, req, rsp);
         }});
-    cb({"POST", "/api/channels/stream/add",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/stream/add", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleAddStreamChannel(u, req, rsp);
         }});
-    cb({"POST", "/api/channels/stream/modify",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/stream/modify", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleModifyStreamChannel(u, req, rsp);
         }});
-    cb({"POST", "/api/channels/stream/reset",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/stream/reset", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleResetStreamChannel(u, req, rsp);
         }});
-    cb({"POST", "/api/channels/stream/remove",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/stream/remove", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleRemoveStreamChannel(u, req, rsp);
         }});
-    cb({"GET",  "/api/operators/list",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"GET", "/api/operators/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleGetOperators(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/upload",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/upload", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleUploadOperator(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/activate",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/activate", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleActivateOperator(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/deactivate",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/deactivate", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleDeactivateOperator(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/delete",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/delete", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleDeleteOperator(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/detail",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/detail", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleGetOperatorDetail(u, req, rsp);
         }});
-    cb({"POST", "/api/operators/update",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/operators/update", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleUpdateOperator(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/batch/execute",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/batch/execute", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleBatchExecuteTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/sql/classify",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/sql/classify", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleSqlClassifyTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/sql/analyze",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/sql/analyze", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleSqlAnalyzeTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/list",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleGetTasks(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/result",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    for (const std::string operation : {"describe", "read", "lease", "select"}) {
+        cb({"POST", "/api/tasks/results/" + operation,
+            [this, operation](const auto&, const auto& request, auto& response) {
+                return ProxyPostJson(scheduler_host_, scheduler_port_, "/tasks/results/" + operation, request,
+                                     &response);
+            }});
+    }
+    cb({"POST", "/api/tasks/result", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleGetTaskResult(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/delete",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/delete", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleDeleteTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/cancel",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/cancel", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleCancelTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/diagnostics",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/diagnostics", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleTaskDiagnostics(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/stream/execute",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/stream/execute", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleStreamExecuteTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/stream/stop",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/stream/stop", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleStreamStopTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/stream/status",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/stream/status", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleStreamStatusTask(u, req, rsp);
         }});
-    cb({"POST", "/api/tasks/stream/list",
-        [this](const std::string& u, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/tasks/stream/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleStreamListTask(u, req, rsp);
         }});
     cb({"POST", "/api/tasks/runtime/graph/query",
@@ -1155,24 +1226,19 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
         rsp = result->body;
         return (result->status == 200) ? error::OK : error::INTERNAL_ERROR;
     };
-    cb({"POST", "/api/channels/database/add",
-        [proxy](const std::string&, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/database/add", [proxy](const std::string&, const std::string& req, std::string& rsp) {
             return proxy("/channels/database/add", req, rsp);
         }});
-    cb({"POST", "/api/channels/database/remove",
-        [proxy](const std::string&, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/database/remove", [proxy](const std::string&, const std::string& req, std::string& rsp) {
             return proxy("/channels/database/remove", req, rsp);
         }});
-    cb({"POST", "/api/channels/database/query",
-        [proxy](const std::string&, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/database/query", [proxy](const std::string&, const std::string& req, std::string& rsp) {
             return proxy("/channels/database/query", req, rsp);
         }});
-    cb({"POST", "/api/channels/database/modify",
-        [proxy](const std::string&, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/database/modify", [proxy](const std::string&, const std::string& req, std::string& rsp) {
             return proxy("/channels/database/modify", req, rsp);
         }});
-    cb({"POST", "/api/channels/database/tables",
-        [proxy](const std::string&, const std::string& req, std::string& rsp) {
+    cb({"POST", "/api/channels/database/tables", [proxy](const std::string&, const std::string& req, std::string& rsp) {
             return proxy("/channels/database/tables", req, rsp);
         }});
     cb({"POST", "/api/channels/database/describe",
@@ -1209,8 +1275,7 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
     }
     for (const char* operation : {"list", "publish", "history", "resolve"}) {
         const std::string target = std::string("/channels/config/") + operation;
-        cb({"POST", "/api" + target,
-            [this, target](const std::string&, const std::string& req, std::string& rsp) {
+        cb({"POST", "/api" + target, [this, target](const std::string&, const std::string& req, std::string& rsp) {
                 return ProxyConfigPost(scheduler_host_, scheduler_port_, target, req, &rsp);
             }});
     }
@@ -1220,7 +1285,10 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
             client.set_connection_timeout(5);
             client.set_read_timeout(10);
             auto result = client.Post("/channels/dataframe/preview", req, "application/json");
-            if (!result) { rsp = R"({"error":"service unreachable"})"; return error::UNAVAILABLE; }
+            if (!result) {
+                rsp = R"({"error":"service unreachable"})";
+                return error::UNAVAILABLE;
+            }
             rsp = result->body;
             if (result->status == 200) return error::OK;
             if (result->status == 404) return error::NOT_FOUND;
@@ -1228,13 +1296,15 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
             if (result->status == 400) return error::BAD_REQUEST;
             return error::INTERNAL_ERROR;
         }});
-    cb({"GET", "/api/channels/dataframe",
-        [this](const std::string&, const std::string&, std::string& rsp) -> int32_t {
+    cb({"GET", "/api/channels/dataframe", [this](const std::string&, const std::string&, std::string& rsp) -> int32_t {
             httplib::Client client(scheduler_host_, scheduler_port_);
             client.set_connection_timeout(5);
             client.set_read_timeout(10);
             auto result = client.Get("/channels/dataframe");
-            if (!result) { rsp = R"({"error":"service unreachable"})"; return error::UNAVAILABLE; }
+            if (!result) {
+                rsp = R"({"error":"service unreachable"})";
+                return error::UNAVAILABLE;
+            }
             rsp = result->body;
             if (result->status == 200) return error::OK;
             if (result->status == 404) return error::NOT_FOUND;
@@ -1246,7 +1316,10 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
             client.set_connection_timeout(5);
             client.set_read_timeout(10);
             auto result = client.Post("/channels/dataframe/rename", req, "application/json");
-            if (!result) { rsp = R"({"error":"service unreachable"})"; return error::UNAVAILABLE; }
+            if (!result) {
+                rsp = R"({"error":"service unreachable"})";
+                return error::UNAVAILABLE;
+            }
             rsp = result->body;
             if (result->status == 200) return error::OK;
             if (result->status == 404) return error::NOT_FOUND;
@@ -1260,7 +1333,10 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
             client.set_connection_timeout(5);
             client.set_read_timeout(10);
             auto result = client.Post("/channels/dataframe/delete", req, "application/json");
-            if (!result) { rsp = R"({"error":"service unreachable"})"; return error::UNAVAILABLE; }
+            if (!result) {
+                rsp = R"({"error":"service unreachable"})";
+                return error::UNAVAILABLE;
+            }
             rsp = result->body;
             if (result->status == 200) return error::OK;
             if (result->status == 404) return error::NOT_FOUND;
@@ -1316,9 +1392,7 @@ int32_t WebServer::HandleQueryStreamChannels(const std::string&, const std::stri
     return rc == error::OK ? RedactPublicStreamQueryResponse(&rsp) : rc;
 }
 
-int32_t WebServer::HandleQueryStreamChannelDefinitions(const std::string&,
-                                                       const std::string& req,
-                                                       std::string& rsp) {
+int32_t WebServer::HandleQueryStreamChannelDefinitions(const std::string&, const std::string& req, std::string& rsp) {
     const std::string body = req.empty() ? "{}" : req;
     return ProxyPostJson(scheduler_host_, scheduler_port_, "/channels/stream/definitions/query", body, &rsp);
 }
@@ -1338,9 +1412,9 @@ int32_t WebServer::HandleResetStreamChannel(const std::string&, const std::strin
 int32_t WebServer::HandleRemoveStreamChannel(const std::string&, const std::string& req, std::string& rsp) {
     rapidjson::Document request;
     request.Parse(req.c_str());
-    if (request.HasParseError() || !request.IsObject() ||
-        !request.HasMember("type") || !request["type"].IsString() || request["type"].GetStringLength() == 0 ||
-        !request.HasMember("name") || !request["name"].IsString() || request["name"].GetStringLength() == 0) {
+    if (request.HasParseError() || !request.IsObject() || !request.HasMember("type") || !request["type"].IsString() ||
+        request["type"].GetStringLength() == 0 || !request.HasMember("name") || !request["name"].IsString() ||
+        request["name"].GetStringLength() == 0) {
         rsp = R"({"error":"invalid_request"})";
         return error::BAD_REQUEST;
     }
@@ -1361,8 +1435,7 @@ int32_t WebServer::HandleRemoveStreamChannel(const std::string&, const std::stri
 
     rapidjson::Document query;
     query.Parse(query_response.c_str());
-    if (query.HasParseError() || !query.IsObject() ||
-        !query.HasMember("channels") || !query["channels"].IsArray()) {
+    if (query.HasParseError() || !query.IsObject() || !query.HasMember("channels") || !query["channels"].IsArray()) {
         rsp = R"({"error":"invalid_scheduler_response"})";
         return error::INTERNAL_ERROR;
     }
@@ -1398,10 +1471,8 @@ int32_t WebServer::HandleRemoveStreamChannel(const std::string&, const std::stri
         return error::INTERNAL_ERROR;
     }
 
-    const int32_t remove_rc =
-        ProxyPostJson(scheduler_host_, scheduler_port_, "/channels/stream/remove", req, &rsp);
-    if (remove_rc != error::OK || capture_path.empty() ||
-        !managed_capture_store_.IsManagedPath(capture_path)) {
+    const int32_t remove_rc = ProxyPostJson(scheduler_host_, scheduler_port_, "/channels/stream/remove", req, &rsp);
+    if (remove_rc != error::OK || capture_path.empty() || !managed_capture_store_.IsManagedPath(capture_path)) {
         return remove_rc;
     }
 
@@ -1419,16 +1490,16 @@ int32_t WebServer::HandleGetOperators(const std::string&, const std::string& req
 }
 
 int32_t WebServer::HandleUploadOperator(const std::string&, const std::string& req, std::string& rsp) {
-    // Body(兼容): {"type":"python|cpp","filename":"...","content":"..."} 或 {"type":"...","filename":"...","tmp_path":"..."}
+    // Body(兼容): {"type":"python|cpp","filename":"...","content":"..."} 或
+    // {"type":"...","filename":"...","tmp_path":"..."}
     rapidjson::Document doc;
     doc.Parse(req.c_str());
-    if (doc.HasParseError() || !doc.IsObject() ||
-        !doc.HasMember("filename") || !doc["filename"].IsString()) {
-        rsp = R"({"error":"invalid request, expected {\"filename\":\"...\",\"content\":\"...\"} or {\"filename\":\"...\",\"tmp_path\":\"...\"}"})";
+    if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("filename") || !doc["filename"].IsString()) {
+        rsp =
+            R"({"error":"invalid request, expected {\"filename\":\"...\",\"content\":\"...\"} or {\"filename\":\"...\",\"tmp_path\":\"...\"}"})";
         return error::BAD_REQUEST;
     }
-    const std::string type =
-        (doc.HasMember("type") && doc["type"].IsString()) ? doc["type"].GetString() : "python";
+    const std::string type = (doc.HasMember("type") && doc["type"].IsString()) ? doc["type"].GetString() : "python";
     const std::string filename = doc["filename"].GetString();
 
     if (filename.find('/') != std::string::npos || filename.find("..") != std::string::npos) {
@@ -1446,9 +1517,9 @@ int32_t WebServer::HandleUploadOperator(const std::string&, const std::string& r
             return error::BAD_REQUEST;
         }
         const std::string content = doc["content"].GetString();
-        std::filesystem::path tmp = std::filesystem::path(upload_dir_) /
-                                    (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                                     "_" + filename);
+        std::filesystem::path tmp =
+            std::filesystem::path(upload_dir_) /
+            (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + filename);
         FILE* fp = fopen(tmp.string().c_str(), "wb");
         if (!fp) {
             rsp = R"({"error":"failed to persist upload temp file"})";
@@ -1530,12 +1601,14 @@ int32_t WebServer::HandleGetTaskResult(const std::string&, const std::string& re
     rapidjson::Document doc;
     doc.Parse(req.c_str());
     if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("task_id")) {
-        rsp = R"({"error":"invalid request, expected {\"task_id\":123}"})" ;
+        rsp = R"({"error":"invalid request, expected {\"task_id\":123}"})";
         return error::BAD_REQUEST;
     }
     std::string task_id;
-    if (doc["task_id"].IsString()) task_id = doc["task_id"].GetString();
-    else if (doc["task_id"].IsInt64()) task_id = std::to_string(doc["task_id"].GetInt64());
+    if (doc["task_id"].IsString())
+        task_id = doc["task_id"].GetString();
+    else if (doc["task_id"].IsInt64())
+        task_id = std::to_string(doc["task_id"].GetInt64());
     else {
         rsp = R"({"error":"task_id must be string or int"})";
         return error::BAD_REQUEST;
@@ -1565,10 +1638,11 @@ int32_t WebServer::HandleGetTaskResult(const std::string&, const std::string& re
     rapidjson::StringBuffer buf;
     rapidjson::Writer<rapidjson::StringBuffer> w(buf);
     w.StartObject();
-    w.Key("status"); w.String(status.c_str());
+    w.Key("status");
+    w.String(status.c_str());
     w.Key("task_id");
     w.String(task_id.c_str());
-    for (const char* key : {"semantic_context", "result_columns"}) {
+    for (const char* key : {"semantic_context", "result_columns", "results", "result_state"}) {
         if (detail.HasMember(key)) {
             w.Key(key);
             detail[key].Accept(w);
@@ -1595,29 +1669,36 @@ int32_t WebServer::HandleGetTaskResult(const std::string&, const std::string& re
     }
     if (status == "failed" || status == "timeout") {
         w.Key("error");
-        if (detail.HasMember("error_message") && detail["error_message"].IsString()) w.String(detail["error_message"].GetString());
-        else w.String("execution failed");
+        if (detail.HasMember("error_message") && detail["error_message"].IsString())
+            w.String(detail["error_message"].GetString());
+        else
+            w.String("execution failed");
         w.Key("error_code");
-        if (detail.HasMember("error_code") && detail["error_code"].IsString()) w.String(detail["error_code"].GetString());
-        else w.String("");
+        if (detail.HasMember("error_code") && detail["error_code"].IsString())
+            w.String(detail["error_code"].GetString());
+        else
+            w.String("");
         w.Key("error_stage");
-        if (detail.HasMember("error_stage") && detail["error_stage"].IsString()) w.String(detail["error_stage"].GetString());
-        else w.String("");
+        if (detail.HasMember("error_stage") && detail["error_stage"].IsString())
+            w.String(detail["error_stage"].GetString());
+        else
+            w.String("");
     } else if (status == "completed") {
         int64_t rows = 0;
         int64_t cols = 0;
-        if (detail.HasMember("result_row_count") && detail["result_row_count"].IsInt64()) rows = detail["result_row_count"].GetInt64();
-        if (detail.HasMember("result_col_count") && detail["result_col_count"].IsInt64()) cols = detail["result_col_count"].GetInt64();
+        if (detail.HasMember("result_row_count") && detail["result_row_count"].IsInt64())
+            rows = detail["result_row_count"].GetInt64();
+        if (detail.HasMember("result_col_count") && detail["result_col_count"].IsInt64())
+            cols = detail["result_col_count"].GetInt64();
         w.Key("rows");
         w.Int64(rows);
         w.Key("cols");
         w.Int64(cols);
         w.Key("result_target");
-        if (detail.HasMember("result_target") && detail["result_target"].IsString()) w.String(detail["result_target"].GetString());
-        else w.String("");
-        w.Key("data");
-        w.StartArray();
-        w.EndArray();
+        if (detail.HasMember("result_target") && detail["result_target"].IsString())
+            w.String(detail["result_target"].GetString());
+        else
+            w.String("");
     }
     w.EndObject();
     rsp = buf.GetString();

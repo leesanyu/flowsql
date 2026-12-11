@@ -937,6 +937,73 @@
           }
         ]
       }
+    },
+    {
+      "name": "save_task_report",
+      "description": "Copy a verified SQL task result and its complete datasets into an owned immutable report using the authenticated artifact subject.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,80}$"
+          },
+          "result_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,80}$"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,80}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "task_id",
+          "result_id",
+          "request_id",
+          "title"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/definitions/artifact_operation"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "message"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "error"
+            ]
+          }
+        ]
+      }
     }
   ],
   "limits": {
@@ -1267,6 +1334,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -1407,6 +1551,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -1547,6 +1768,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -1694,6 +1992,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -1835,6 +2210,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -1976,6 +2428,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -2144,6 +2673,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -2291,6 +2897,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -2415,6 +3098,83 @@
                 "selection_limitation": {
                   "type": "string",
                   "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -2463,6 +3223,213 @@
             "kind",
             "text",
             "evidence_ids"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "block_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "tree"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "evidence_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "mapping": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "pattern": "^[A-Za-z0-9_.:-]+$"
+                },
+                "parent": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "pattern": "^[A-Za-z0-9_.:-]+$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "pattern": "^[A-Za-z0-9_.:-]+$"
+                },
+                "count": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "pattern": "^[A-Za-z0-9_.:-]+$"
+                },
+                "summary": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024,
+                  "pattern": "^[A-Za-z0-9_.:-]+$"
+                }
+              },
+              "required": [
+                "node",
+                "parent",
+                "label",
+                "count"
+              ],
+              "additionalProperties": false
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[A-Za-z0-9_.:-]+$"
+              },
+              "maxItems": 128
+            },
+            "formats": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/format"
+              }
+            },
+            "options": {
+              "type": "object",
+              "properties": {
+                "orientation": {
+                  "type": "string",
+                  "enum": [
+                    "horizontal",
+                    "vertical"
+                  ]
+                },
+                "normalized": {
+                  "type": "boolean"
+                },
+                "timezone": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "nulls": {
+                  "type": "string",
+                  "enum": [
+                    "gap",
+                    "show"
+                  ]
+                },
+                "lower_inclusive": {
+                  "type": "boolean"
+                },
+                "upper_inclusive": {
+                  "type": "boolean"
+                },
+                "selection_limitation": {
+                  "type": "string",
+                  "maxLength": 3900
+                },
+                "x_type": {
+                  "enum": [
+                    "value",
+                    "category"
+                  ]
+                },
+                "x_label": {
+                  "type": "string"
+                },
+                "y_label": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "color_min": {
+                  "type": "number"
+                },
+                "color_max": {
+                  "type": "number"
+                },
+                "reference_lines": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "diagonal": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ]
+                  }
+                },
+                "sample": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "displayed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "seed",
+                    "total",
+                    "displayed"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "block_id",
+            "kind",
+            "evidence_id",
+            "mapping"
           ],
           "additionalProperties": false
         }

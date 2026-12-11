@@ -1,10 +1,5 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #ifndef _FLOWSQL_BRIDGE_SHARED_MEMORY_GUARD_H_
 #define _FLOWSQL_BRIDGE_SHARED_MEMORY_GUARD_H_
@@ -31,6 +26,10 @@ class SharedMemoryGuard {
         if (!out_path_.empty()) {
             if (std::remove(out_path_.c_str()) == 0) {
                 printf("SharedMemoryGuard: cleaned up %s\n", out_path_.c_str());
+            }
+            for (size_t index = 0; index < 32; ++index) {
+                const auto path = out_path_ + "_" + std::to_string(index);
+                std::remove(path.c_str());
             }
         }
     }

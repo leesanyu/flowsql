@@ -1,16 +1,11 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #ifndef _FLOWSQL_FRAMEWORK_INTERFACES_ISCHEDULER_CONTROL_SERVICE_H_
 #define _FLOWSQL_FRAMEWORK_INTERFACES_ISCHEDULER_CONTROL_SERVICE_H_
 
-#include <common/guid.h>
 #include <common/error_code.h>
+#include <common/guid.h>
 #include <common/typedef.h>
 
 #include <string>
@@ -26,6 +21,7 @@ const Guid IID_SCHEDULER_CONTROL_SERVICE = {
  */
 interface ISchedulerControlService {
     virtual ~ISchedulerControlService() = default;
+    virtual int32_t QueryTaskResults(const std::string& req_json, std::string* rsp_json) = 0;
 
     /**
      * @brief 对 SQL 请求进行分类，判断应走 batch 还是 stream 执行。

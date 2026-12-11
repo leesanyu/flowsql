@@ -46,7 +46,7 @@ Json File(const std::string& path) {
     return Parse(std::string(std::istreambuf_iterator<char>(file), {}));
 }
 bool WriteTool(const std::string& name) {
-    return name == "save_evidence" || name == "save_report" || name == "save_selection";
+    return name == "save_evidence" || name == "save_report" || name == "save_selection" || name == "save_task_report";
 }
 void CollectDefinitions(const Value& value, const Value& available, Value& selected, Json::AllocatorType& allocator) {
     if (value.IsArray()) {
@@ -125,7 +125,11 @@ int ArtifactPlugin::Option(const char* text) {
         if (argument.rfind(prefix, 0) != 0 || argument.size() <= prefix.size() || argument[prefix.size()] != '/')
             throw AccessError("CONFIGURATION_ERROR", "artifact plugin requires config_file=<absolute JSON path>");
         const auto options = File(argument.substr(prefix.size()));
-        Keys(options, {"state_path", "contract_file", "subjects", "web_root", "chromium_executable"});
+        Keys(options, {"state_path", "contract_file", "subjects", "web_root", "chromium_executable", "task_upstream"});
+        task_upstream_ = Get(options, "task_upstream");
+        if (!task_upstream_.empty() &&
+            !std::regex_match(task_upstream_, std::regex("https?://[A-Za-z0-9.\\-]+:[0-9]+")))
+            throw AccessError("CONFIGURATION_ERROR", "task_upstream requires a configured HTTP origin");
         chromium_executable_ =
             options.HasMember("chromium_executable") ? Required(options, "chromium_executable") : "chromium";
         if (options.HasMember("chromium_executable") && chromium_executable_[0] != '/')
@@ -355,6 +359,7 @@ Json ArtifactPlugin::Invoke(const std::string& principal, const std::string& too
         std::lock_guard<std::mutex> lock(save_mutex_);
         auto retry = store_->Retry(principal, Get(args, "request_id"), Hash(Canonical(args)));
         if (!retry.IsNull()) return retry;
+        if (tool == "save_task_report") return SaveTaskReport(principal, args, grant->second.quota);
         if (tool == "save_selection") return store_->SaveSelection(principal, args, grant->second.quota);
         if (tool == "save_report") return store_->SaveReport(principal, args, grant->second.quota);
         auto snapshot = Capture(principal, Get(args, "result_ref"));

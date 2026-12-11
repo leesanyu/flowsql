@@ -17,7 +17,9 @@ from fastapi.responses import JSONResponse
 import httpx
 import uvicorn
 
-from .arrow_codec import decode_arrow_ipc, encode_arrow_ipc, decode_arrow_ipc_file, encode_arrow_ipc_file
+from .arrow_codec import decode_arrow_ipc, encode_arrow_ipc, decode_arrow_ipc_file, encode_arrow_ipc_file, _ensure_arrow_table
+from .operator_base import execute_analysis
+from starlette.concurrency import run_in_threadpool
 from .config import WorkerConfig
 from .operator_registry import OperatorRegistry, ComponentChanged
 
@@ -115,18 +117,33 @@ async def work(category: str, name: str, request: Request):
         raise HTTPException(status_code=400, detail=f"Failed to decode Arrow IPC file: {e}")
 
     try:
-        df_out = op.work(df_in)
+        df_out, analysis = await run_in_threadpool(execute_analysis, op, df_in)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Operator error: {e}")
 
-    output_path = input_path.replace("_in", "_out")
-
+    output_path = input_path.removesuffix('_in') + '_out'
+    paths = []
     try:
-        encode_arrow_ipc_file(df_out, output_path)
+        tables = [('primary', _ensure_arrow_table(df_out))] + [
+            (identity, _ensure_arrow_table(frame)) for identity, frame in analysis.get('auxiliary', {}).items()]
+        if sum(table.nbytes for _, table in tables) > 67108864:
+            raise ValueError('analysis tables exceed 64 MiB')
+        datasets = []
+        for index, (identity, table) in enumerate(tables):
+            if not os.path.isfile(input_path):
+                raise ValueError('invocation input released or cancelled')
+            path = output_path if index == 0 else output_path + '_' + str(index - 1)
+            paths.append(path)
+            encode_arrow_ipc_file(table, path)
+            datasets.append(dict(dataset_id=identity, path=path))
     except Exception as e:
+        for path in paths:
+            if os.path.isfile(path):
+                os.unlink(path)
         raise HTTPException(status_code=500, detail=f"Failed to encode Arrow IPC file: {e}")
 
-    return JSONResponse(content={"output": output_path})
+    return JSONResponse(content={"datasets": datasets, "basis": analysis.get('basis', {}),
+                                 "views": analysis.get('views', [])})
 
 
 @app.post("/operators/python/invocations/prepare/{category}/{name}")

@@ -1,16 +1,19 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #include "framework/core/scheduler_control_client.h"
 
 #include "framework/core/json_error_builder.h"
 
 namespace flowsql {
+
+int32_t SchedulerControlClient::QueryTaskResults(const std::string& req, std::string* rsp) const {
+    auto* control = Acquire(rsp);
+    return control ? control->QueryTaskResults(req, rsp) : error::UNAVAILABLE;
+}
+int32_t RouterBackedSchedulerControlService::QueryTaskResults(const std::string& req, std::string* rsp) {
+    return Dispatch("/scheduler/results/query", req, rsp);
+}
 
 ISchedulerControlService* SchedulerControlClient::Acquire(std::string* err_rsp) const {
     if (!querier_) {
@@ -88,8 +91,7 @@ int32_t SchedulerControlClient::QueryRuntimeGraph(const std::string& req_json, s
     return control->QueryRuntimeGraph(req_json, rsp_json);
 }
 
-int32_t RouterBackedSchedulerControlService::Dispatch(const char* uri,
-                                                      const std::string& req_json,
+int32_t RouterBackedSchedulerControlService::Dispatch(const char* uri, const std::string& req_json,
                                                       std::string* rsp_json) const {
     if (!rsp_json) return error::INTERNAL_ERROR;
     if (!router_) {
@@ -122,8 +124,7 @@ int32_t RouterBackedSchedulerControlService::SubmitBatch(const std::string& req_
     return Dispatch("/scheduler/batch/submit", req_json, rsp_json);
 }
 
-int32_t RouterBackedSchedulerControlService::QueryBatchStatus(const std::string& req_json,
-                                                              std::string* rsp_json) {
+int32_t RouterBackedSchedulerControlService::QueryBatchStatus(const std::string& req_json, std::string* rsp_json) {
     return Dispatch("/scheduler/batch/status", req_json, rsp_json);
 }
 
@@ -143,8 +144,7 @@ int32_t RouterBackedSchedulerControlService::QueryStreamStatus(const std::string
     return Dispatch("/scheduler/stream/status", req_json, rsp_json);
 }
 
-int32_t RouterBackedSchedulerControlService::QueryRuntimeGraph(const std::string& req_json,
-                                                               std::string* rsp_json) {
+int32_t RouterBackedSchedulerControlService::QueryRuntimeGraph(const std::string& req_json, std::string* rsp_json) {
     return Dispatch("/scheduler/runtime/graph/query", req_json, rsp_json);
 }
 

@@ -8,12 +8,14 @@
 #include <framework/core/scheduler_control_client.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/itask_store.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include <atomic>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
-#include <set>
 #include <vector>
 
 namespace flowsql {
@@ -35,43 +37,25 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     void EnumRoutes(std::function<void(const RouteItem&)> callback) override;
 
     int CreateTask(const std::string& request_sql, std::string* task_id) override;
-    int UpdateStatus(const std::string& task_id,
-                     TaskStatus new_status,
-                     const std::string& error_code,
-                     const std::string& error_message,
-                     const std::string& error_stage,
-                     int64_t result_row_count,
-                     int64_t result_col_count,
-                     const std::string& result_target) override;
+    int UpdateStatus(const std::string& task_id, TaskStatus new_status, const std::string& error_code,
+                     const std::string& error_message, const std::string& error_stage, int64_t result_row_count,
+                     int64_t result_col_count, const std::string& result_target) override;
     int GetTask(const std::string& task_id, TaskRecord* out) override;
-    int ListTasks(int page,
-                  int page_size,
-                  const std::string& status_filter,
-                  std::vector<TaskRecord>* items,
+    int ListTasks(int page, int page_size, const std::string& status_filter, std::vector<TaskRecord>* items,
                   int64_t* total) override;
     int DeleteTask(const std::string& task_id) override;
 
  private:
     int EnsureDb();
     int CleanupOrphans();
-    int WriteTaskEvent(const std::string& task_id, const std::string& from_status,
-                       const std::string& to_status, const std::string& message);
-    int WriteDiagnostic(const std::string& task_id,
-                        int sql_index,
-                        const std::string& sql_text,
-                        int64_t duration_ms,
-                        int64_t source_rows,
-                        int64_t sink_rows,
-                        const std::string& operator_chain);
+    int WriteTaskEvent(const std::string& task_id, const std::string& from_status, const std::string& to_status,
+                       const std::string& message);
+    int WriteDiagnostic(const std::string& task_id, int sql_index, const std::string& sql_text, int64_t duration_ms,
+                        int64_t source_rows, int64_t sink_rows, const std::string& operator_chain);
     int RunRetentionCleanup();
-    int CreateTaskInternal(const std::string& request_sql,
-                           const std::string& raw_sql_text,
-                           const std::string& sqls_json,
-                           int sql_count,
-                           int timeout_s,
-                           std::string* task_id,
-                           const std::string& task_kind = "batch",
-                           const std::string& runtime_task_id = "");
+    int CreateTaskInternal(const std::string& request_sql, const std::string& raw_sql_text,
+                           const std::string& sqls_json, int sql_count, int timeout_s, std::string* task_id,
+                           const std::string& task_kind = "batch", const std::string& runtime_task_id = "");
     void CleanupIntermediateChannels(const std::set<std::string>& channels);
     static const char* StatusName(TaskStatus s);
     static TaskStatus ParseStatus(const std::string& s);
@@ -81,15 +65,10 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     static bool IsTerminal(TaskStatus s);
     static std::string MakeNowTaskId(uint64_t seq);
     int UpdateRuntimeTaskId(const std::string& task_id, const std::string& runtime_task_id);
-    int UpdateTaskKindAndRuntimeId(const std::string& task_id,
-                                   const std::string& task_kind,
+    int UpdateTaskKindAndRuntimeId(const std::string& task_id, const std::string& task_kind,
                                    const std::string& runtime_task_id);
-    int ListTasksByKind(const std::string& task_kind,
-                        int page,
-                        int page_size,
-                        const std::string& status_filter,
-                        std::vector<TaskRecord>* items,
-                        int64_t* total);
+    int ListTasksByKind(const std::string& task_kind, int page, int page_size, const std::string& status_filter,
+                        std::vector<TaskRecord>* items, int64_t* total);
     void TimeoutLoop();
     int ExecuteOneTask(const std::string& task_id, std::string* execute_rsp = nullptr);
     int32_t HandleBatchExecute(const std::string& uri, const std::string& req, std::string& rsp);
@@ -108,6 +87,8 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     int32_t ClassifySqlTaskKindViaScheduler(const std::string& sql, std::string* task_kind_out, std::string* err_rsp,
                                             bool* requires_async = nullptr);
     int SyncBatchRuntimeTask(TaskRecord* rec);
+    void WriteResults(const std::string&, rapidjson::Writer<rapidjson::StringBuffer>&);
+    int32_t HandleResultQuery(const std::string&, const std::string&, std::string&);
 
     IQuerier* querier_ = nullptr;
     SchedulerControlClient scheduler_client_;

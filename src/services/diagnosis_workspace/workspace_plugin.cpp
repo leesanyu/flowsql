@@ -177,9 +177,10 @@ void WorkspacePlugin::Proxy(const httplib::Request& original, httplib::Response&
             try {
                 const auto body = Parse(req.body);
                 const std::set<std::string> allowed = {
-                    "save_evidence",      "get_evidence",           "list_artifacts",         "save_report",
-                    "get_report",         "get_artifact_operation", "save_selection",         "get_selection",
-                    "get_artifact_image", "export_report",          "cancel_artifact_export", "read_artifact_export"};
+                    "save_evidence",       "get_evidence",       "list_artifacts",         "save_report",
+                    "save_task_report",    "get_report",         "get_artifact_operation", "save_selection",
+                    "get_selection",       "get_artifact_image", "export_report",          "cancel_artifact_export",
+                    "read_artifact_export"};
                 if (!allowed.count(Get(body, "name")))
                     throw AccessError("FORBIDDEN", "工作台不开放通用数据执行入口", 403);
             } catch (const AccessError& e) {

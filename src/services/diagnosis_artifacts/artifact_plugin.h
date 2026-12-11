@@ -32,12 +32,15 @@ class __attribute__((visibility("default"))) ArtifactPlugin : public IPlugin,
 
  private:
     dataset::Json Capture(const std::string& principal, const std::string& result);
+    dataset::Json TaskCall(const std::string& operation, const dataset::Value& arguments);
+    dataset::Json SaveTaskReport(const std::string& principal, const dataset::Value& arguments, const Quota& quota);
     void ExportLoop();
     void StartExports();
     void StopExports();
     IQuerier* querier_ = nullptr;
     IAccessGateway* gateway_ = nullptr;
     std::string state_path_, web_root_, chromium_executable_;
+    std::string task_upstream_;
     dataset::Json contract_;
     std::map<std::string, Grant> grants_;
     std::unique_ptr<ArtifactStore> store_;

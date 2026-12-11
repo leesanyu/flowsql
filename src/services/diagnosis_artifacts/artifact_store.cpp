@@ -537,11 +537,15 @@ void ArtifactStore::ValidateReport(const std::string& owner, const Value& report
     }
 }
 Json ArtifactStore::SaveReport(const std::string& owner, const Value& args, const Quota& quota) {
+    return SaveCapturedReport(owner, args, args["report"], quota);
+}
+Json ArtifactStore::SaveCapturedReport(const std::string& owner, const Value& args, const Value& report,
+                                       const Quota& quota) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction transaction(db_);
     auto retry = RetryLocked(owner, Get(args, "request_id"), Hash(Canonical(args)));
     if (!retry.IsNull()) return retry;
-    const uint64_t expected = args["expected_revision"].GetUint64();
+    const uint64_t expected = args.HasMember("expected_revision") ? args["expected_revision"].GetUint64() : 0;
     auto id = Get(args, "report_id");
     if (id.empty()) {
         if (expected) throw AccessError("REVISION_CONFLICT", "new reports require expected_revision=0", 409);
@@ -551,7 +555,6 @@ Json ArtifactStore::SaveReport(const std::string& owner, const Value& args, cons
         if (current["revision"].GetUint64() != expected)
             throw AccessError("REVISION_CONFLICT", "report changed; saved revision is retained", 409);
     }
-    const auto& report = args["report"];
     if (Encode(report).size() > 524288) throw AccessError("REPORT_LIMIT", "report exceeds 512 KiB", 413);
     ValidateReport(owner, report);
     Json document;

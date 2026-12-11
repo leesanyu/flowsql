@@ -18,6 +18,7 @@
 #include <common/channel_dataset.hpp>
 #include <common/operator_contract_observation.hpp>
 #include <common/semantic_capture.hpp>
+#include <common/task_result_contract.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -279,6 +280,8 @@ static std::shared_ptr<IStreamChannel> MakeStreamOwner(IStreamChannel* stream_ch
 }
 
 void SchedulerPlugin::EnumRoutes(std::function<void(const RouteItem&)> cb) {
+    cb({"POST", "/scheduler/results/query",
+        [this](const auto&, const auto& req, auto& rsp) { return QueryTaskResults(req, &rsp); }});
     cb({"POST", "/semantics/operators/check",
         [this](const auto& u, const auto& req, auto& rsp) { return HandleOperatorContractCheck(u, req, rsp); }});
     // 任务执行
@@ -952,6 +955,28 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         return error::BAD_REQUEST;
     }
 
+    const auto execution_id = dataset::Get(doc, "execution_id");
+    const bool capture_result = !execution_id.empty();
+    if ((doc.HasMember("execution_id") && !task_results::Identifier(execution_id)) ||
+        (doc.HasMember("statement_index") && !doc["statement_index"].IsUint())) {
+        rsp = BuildErrorJson("invalid result execution identity");
+        return error::BAD_REQUEST;
+    }
+    const uint32_t statement_index = doc.HasMember("statement_index") ? doc["statement_index"].GetUint() : 0;
+    const auto attach_results = [&](std::string* response) {
+        if (!capture_result) return;
+        dataset::Json result, query(rapidjson::kObjectType), listing;
+        result.Parse(response->c_str());
+        dataset::Set(query, "execution_id", execution_id, query.GetAllocator());
+        std::string saved;
+        if (Query("list", dataset::Encode(query), &saved) == 0 && result.IsObject()) {
+            listing.Parse(saved.c_str());
+            dataset::Set(result, "results", dataset::Copy(listing["results"], result.GetAllocator()),
+                         result.GetAllocator());
+            *response = dataset::Encode(result);
+        }
+    };
+
     SqlParser parser;
     auto stmt = parser.Parse(sql_text);
     if (!stmt.error.empty()) {
@@ -1551,6 +1576,52 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         std::string exec_error;
         std::string contract_checks;
         std::string sink_type(sink->Type());
+        DataFrame captured_final;
+        const auto capture_stage = [&](size_t stage, IOperator* op, std::shared_ptr<arrow::Table> table,
+                                       const std::string& check, std::string* issue) {
+            try {
+                if (!capture_result) return 0;
+                if (!op) {
+                    const auto batch = table->CombineChunksToBatch();
+                    if (!batch.ok()) {
+                        *issue = batch.status().ToString();
+                        return -1;
+                    }
+                    captured_final.FromArrow(*batch);
+                    return 0;
+                }
+                TaskResultPublish publish;
+                publish.execution_id = execution_id;
+                publish.statement_index = statement_index;
+                publish.stage_index = stage;
+                publish.producer = op->Category() + "." + op->Name();
+                if (auto* analysis = dynamic_cast<IOperatorAnalysisOutput*>(op)) {
+                    if (analysis->CollectAnalysisOutput(&publish.analysis, issue)) {
+                        *issue = "RESULT_CAPTURE_FAILED: " + *issue;
+                        return -1;
+                    }
+                }
+                publish.analysis.lifetime =
+                    std::make_shared<std::pair<std::shared_ptr<void>, std::shared_ptr<IOperator>>>(
+                        publish.analysis.lifetime, op_holders.at(stage));
+                auto basis = task_results::Parse(publish.analysis.basis_json);
+                dataset::Set(basis, "scope", "stage_output_before_filter", basis.GetAllocator());
+                auto contract = task_results::Parse(check);
+                dataset::Set(basis, "contract_check", dataset::Copy(contract, basis.GetAllocator()),
+                             basis.GetAllocator());
+                publish.analysis.basis_json = dataset::Encode(basis);
+                publish.primary = std::move(table);
+                std::string manifest;
+                if (Publish(publish, &manifest, issue)) {
+                    *issue = "RESULT_CAPTURE_FAILED: " + *issue;
+                    return -1;
+                }
+                return 0;
+            } catch (const std::invalid_argument& error) {
+                *issue = "RESULT_CAPTURE_FAILED: " + std::string(error.what());
+                return -1;
+            }
+        };
 
         if (input_channels.size() > 1 && op_chain.empty()) {
             rsp = BuildErrorJson("multi-source FROM requires USING operator");
@@ -1576,22 +1647,55 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             }
             IChannel* source = input_channels[0];
             std::string source_type(source->Type());
-            rc = ExecuteTransfer(source, sink, source_type, sink_type, stmt, block_source_residual, &affected_rows,
-                                 &exec_error);
+            if (capture_result && sink_type == ChannelType::kDatabase &&
+                (source_type == ChannelType::kDataFrame || source_type == ChannelType::kDatabase)) {
+                DataFrameChannel buffer("_result", "transfer");
+                buffer.Open();
+                rc = ExecuteTransfer(source, &buffer, source_type, ChannelType::kDataFrame, stmt, block_source_residual,
+                                     &affected_rows, &exec_error);
+                if (!rc) rc = buffer.Read(&captured_final);
+                if (!rc) {
+                    std::string category, name, table;
+                    if (!ParseDatabaseDestination(stmt.dest, &category, &name, &table)) return error::BAD_REQUEST;
+                    affected_rows = ChannelAdapter::WriteFromDataFrame(&buffer, dynamic_cast<IDatabaseChannel*>(sink),
+                                                                       table.c_str(), &exec_error);
+                    if (affected_rows < 0) rc = -1;
+                }
+            } else {
+                rc = ExecuteTransfer(source, sink, source_type, sink_type, stmt, block_source_residual, &affected_rows,
+                                     &exec_error);
+            }
         } else {
             rc = ExecuteWithOperatorChain(Span<IChannel*>(input_channels), sink, op_chain, sink_type, stmt,
-                                          &affected_rows, &exec_error, &contract_checks);
+                                          &affected_rows, &exec_error, &contract_checks,
+                                          capture_result
+                                              ? capture_stage
+                                              : std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>,
+                                                                  const std::string&, std::string*)>{});
         }
 
         if (rc != 0) {
             std::string err = exec_error;
             if (err.empty() && !op_chain.empty()) err = op_chain.back()->LastError();
             if (err.empty()) err = "execution failed";
+            if (err.rfind("RESULT_CAPTURE_FAILED:", 0) == 0) {
+                dataset::Json failure(rapidjson::kObjectType);
+                dataset::Set(failure, "error", err, failure.GetAllocator());
+                dataset::Set(failure, "error_code", "RESULT_CAPTURE_FAILED", failure.GetAllocator());
+                dataset::Set(failure, "error_stage", "result_capture", failure.GetAllocator());
+                rsp = dataset::Encode(failure);
+                attach_results(&rsp);
+                return error::INTERNAL_ERROR;
+            }
             const int contract_rc = ContractExecutionError(err, contract_checks, &rsp);
-            if (contract_rc) return contract_rc;
+            if (contract_rc) {
+                attach_results(&rsp);
+                return contract_rc;
+            }
             std::string stage = ExtractStageFromExecutionError(err);
             if (stage.empty()) stage = "execute";
             rsp = BuildExecutionErrorJson(err, ErrorCodeId::kOpExecFail, stage);
+            attach_results(&rsp);
             return error::INTERNAL_ERROR;
         }
 
@@ -1630,9 +1734,10 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         const bool named_dataframe_result = !stmt.dest.empty() && IsDataframeRefName(stmt.dest);
         if (df_sink && df_sink->Read(&result) == 0) {
             row_count = result.RowCount();
-            if (!named_dataframe_result) result_json = result.ToJson();
+            if (!capture_result && !named_dataframe_result) result_json = result.ToJson();
         } else if (sink_type == ChannelType::kDatabase) {
             row_count = affected_rows;
+            if (captured_final.ToArrow()) result.FromArrow(captured_final.ToArrow());
         }
 
         std::vector<std::string> result_names;
@@ -1650,6 +1755,28 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             semantic_context = output_capture.Context(semantic_subject, result_names,
                                                       {{"*", "identity", "", "{}", "", true}}, stmt.sql_part);
         }
+        if (capture_result && result.ToArrow()) {
+            TaskResultPublish publish;
+            publish.execution_id = execution_id;
+            publish.statement_index = statement_index;
+            publish.stage_index = op_chain.size();
+            publish.producer = "sql.final";
+            publish.context_json = dataset::Encode(semantic_context);
+            publish.analysis.basis_json = R"({"scope":"final_output","description":"SQL 最终输出，阶段过滤后"})";
+            const auto table = arrow::Table::FromRecordBatches({result.ToArrow()});
+            std::string manifest, issue;
+            if (!table.ok() || (publish.primary = *table, Publish(publish, &manifest, &issue))) {
+                dataset::Json failure(rapidjson::kObjectType);
+                dataset::Set(failure, "error", issue, failure.GetAllocator());
+                dataset::Set(failure, "error_code", "RESULT_CAPTURE_FAILED", failure.GetAllocator());
+                dataset::Set(failure, "error_stage", "result_capture", failure.GetAllocator());
+                dataset::Set(failure, "result_target", stmt.dest, failure.GetAllocator());
+                failure.AddMember("rows_affected", affected_rows, failure.GetAllocator());
+                rsp = dataset::Encode(failure);
+                attach_results(&rsp);
+                return error::INTERNAL_ERROR;
+            }
+        }
         dataset::Json result_table;
         if (!named_dataframe_result) result_table.Parse(result_json.c_str());
         rapidjson::StringBuffer buf;
@@ -1661,7 +1788,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         w.StartArray();
         for (const auto& name : result_names) w.String(name.c_str());
         w.EndArray();
-        if (result_table.IsObject()) {
+        if (!capture_result && result_table.IsObject()) {
             w.Key("result_values");
             result_table["data"].Accept(w);
         }
@@ -1679,12 +1806,13 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             w.Key("contract_checks");
             w.RawValue(contract_checks.c_str(), contract_checks.size(), rapidjson::kArrayType);
         }
-        if (!named_dataframe_result) {
+        if (!capture_result && !named_dataframe_result) {
             w.Key("data");
             w.RawValue(result_json.c_str(), result_json.size(), rapidjson::kArrayType);
         }
         w.EndObject();
         rsp = buf.GetString();
+        attach_results(&rsp);
         return error::OK;
 
     } catch (const std::exception& e) {

@@ -214,6 +214,7 @@ void RouterAgencyPlugin::Dispatch(const httplib::Request& req, httplib::Response
 }
 
 int RouterAgencyPlugin::HttpStatus(int32_t rc) {
+    if (rc >= 400 && rc <= 599) return rc;
     switch (rc) {
         case error::OK:
             return 200;

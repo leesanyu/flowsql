@@ -1,0 +1,323 @@
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
+#include <arrow/io/api.h>
+#include <arrow/ipc/api.h>
+#include <framework/core/dataframe.h>
+#include <framework/core/dataframe_channel.h>
+#include <framework/interfaces/ichannel_registry.h>
+#include <framework/interfaces/idatabase_factory.h>
+#include <framework/interfaces/ioperator_catalog.h>
+#include <framework/interfaces/ioperator_registry.h>
+#include <framework/interfaces/irouter_handle.h>
+#include <unistd.h>
+#include <atomic>
+#include <cassert>
+#include <common/loader.hpp>
+#include <common/task_result_contract.hpp>
+#include <filesystem>
+#include <iostream>
+#include <thread>
+
+using namespace flowsql;
+using namespace flowsql::dataset;
+
+class AnalysisFixture : public IOperator, public IOperatorAnalysisOutput {
+ public:
+    std::string Category() override { return "resulttest"; }
+    std::string Name() override { return "analysis"; }
+    std::string Description() override { return "controlled three-table analysis"; }
+    OperatorPosition Position() override { return OperatorPosition::DATA; }
+    int Configure(const char*, const char*) override { return 0; }
+    int Work(IChannel* input, IChannel* output) override {
+        DataFrame frame;
+        if (dynamic_cast<IDataFrameChannel*>(input)->Read(&frame)) return -1;
+        const auto table = arrow::Table::FromRecordBatches({frame.ToArrow()}).ValueOrDie();
+        analysis_.auxiliary = {{"explained", table->Slice(0, 2)}, {"loadings", table->Slice(0, 0)}};
+        analysis_.basis_json = R"({"parameters":{"components":2},"n":3,"description":"受控测试结果"})";
+        analysis_.views_json =
+            R"([{"view_id":"scores","kind":"scatter","dataset_id":"primary","title":"得分","mapping":{"x":"f0","y":"f1"},"options":{"reference_lines":[{"axis":"y","value":0}]}}])";
+        return dynamic_cast<IDataFrameChannel*>(output)->Write(&frame);
+    }
+    int CollectAnalysisOutput(AnalysisOutput* output, std::string*) override {
+        *output = std::move(analysis_);
+        return 0;
+    }
+
+ private:
+    AnalysisOutput analysis_;
+};
+
+class FailureFixture : public AnalysisFixture {
+ public:
+    std::string Name() override { return "failure"; }
+    int Work(IChannel*, IChannel*) override { return -1; }
+    std::string LastError() override { return "controlled downstream failure"; }
+};
+std::atomic<bool> slow_started{false}, slow_release{false};
+class CancellationFixture : public AnalysisFixture {
+ public:
+    std::string Name() override { return "slow"; }
+    int Work(IChannel* input, IChannel* output) override {
+        slow_started = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!slow_release && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(slow_release);
+        return AnalysisFixture::Work(input, output);
+    }
+};
+
+Json Call(PluginLoader* loader, const std::string& path, Json request, int expected = 0) {
+    fnRouterHandler handler;
+    loader->Traverse(IID_ROUTER_HANDLE, [&](void* p) {
+        static_cast<IRouterHandle*>(p)->EnumRoutes([&](const auto& route) {
+            if (route.uri == path) handler = route.handler;
+        });
+        return 0;
+    });
+    assert(handler);
+    std::string response;
+    const auto rc = handler(path, Encode(request), response);
+    if (rc != expected) std::cerr << path << " " << rc << " " << response << '\n';
+    assert(rc == expected);
+    return task_results::Parse(response);
+}
+Json Object(std::initializer_list<std::pair<const char*, std::string>> fields) {
+    Json result(rapidjson::kObjectType);
+    for (const auto& [key, value] : fields) Set(result, key, value, result.GetAllocator());
+    return result;
+}
+void AssertWritten(IDatabaseChannel* database, const char* table) {
+    IBatchReader* raw = nullptr;
+    const auto query = "SELECT COUNT(*),SUM(x),SUM(y) FROM " + std::string(table);
+    assert(database->CreateReader(query.c_str(), &raw) == 0);
+    const auto close = [](IBatchReader* reader) {
+        reader->Close();
+        reader->Release();
+    };
+    std::unique_ptr<IBatchReader, decltype(close)> reader(raw, close);
+    const uint8_t* bytes = nullptr;
+    size_t size = 0;
+    assert(reader->Next(&bytes, &size) == 0);
+    auto buffer = arrow::Buffer::FromString(std::string(reinterpret_cast<const char*>(bytes), size));
+    const auto stream =
+        arrow::ipc::RecordBatchStreamReader::Open(std::make_shared<arrow::io::BufferReader>(buffer)).ValueOrDie();
+    const auto result = stream->ToTable().ValueOrDie();
+    assert(result->num_rows() == 1 && result->column(0)->GetScalar(0).ValueOrDie()->ToString() == "3");
+    assert(result->column(1)->GetScalar(0).ValueOrDie()->ToString() == "6");
+    assert(std::stod(result->column(2)->GetScalar(0).ValueOrDie()->ToString()) == 12.0);
+    assert(reader->Next(&bytes, &size) == 1);
+}
+struct Runtime {
+    PluginLoader* loader;
+    ~Runtime() {
+        auto* channels = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));
+        if (channels) {
+            std::vector<std::string> names;
+            channels->List([&](const auto* name, auto) { names.emplace_back(name); });
+            for (const auto& name : names) channels->Unregister(name.c_str());
+        }
+        loader->StopAll();
+        assert(loader->Unload() == 0);
+    }
+};
+int main() {
+    char directory[] = "/tmp/flowsql_result_execution_XXXXXX";
+    assert(mkdtemp(directory));
+    const std::string root = directory;
+    auto* loader = PluginLoader::Single();
+    const char* libraries[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH,
+                            SCHEDULER_PLUGIN_PATH,      TASK_PLUGIN_PATH,    DATABASE_PLUGIN_PATH};
+    const auto semantics = "db_path=" + root + "/semantics.db";
+    const auto catalog = "data_dir=" + root + "/frames;operator_db_path=" + root + "/catalog.db";
+    const auto scheduler = "batch_workers=2;stream_workers=1;result_dir=" + root + "/results";
+    const auto task = "db_path=" + root + "/tasks.db";
+    const auto database = "config_file=" + root + "/databases.yml";
+    const char* options[]{semantics.c_str(), nullptr,      catalog.c_str(),
+                          scheduler.c_str(), task.c_str(), database.c_str()};
+    std::string task_id, result_id;
+    {
+        Runtime runtime{loader};
+        assert(loader->Load(".", libraries, options, 6) == 0 && loader->StartAll() == 0);
+        auto* channels = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));
+        auto* registry = static_cast<IOperatorRegistry*>(loader->First(IID_OPERATOR_REGISTRY));
+        auto* catalog_service = static_cast<IOperatorCatalog*>(loader->First(IID_OPERATOR_CATALOG));
+        assert(channels && registry && catalog_service);
+        assert(registry->Register("resulttest.analysis", [] { return new AnalysisFixture; }) == 0);
+        assert(registry->Register("resulttest.failure", [] { return new FailureFixture; }) == 0);
+        assert(registry->Register("resulttest.slow", [] { return new CancellationFixture; }) == 0);
+        assert(catalog_service->UpsertBatch({{"resulttest", "analysis", "cpp", "test", "test analysis", "data"}})
+                   .failed_count == 0);
+        assert(catalog_service->SetActive("resulttest", "analysis", true) == 0);
+        assert(catalog_service->UpsertBatch({{"resulttest", "failure", "cpp", "test", "failure fixture", "data"}})
+                   .failed_count == 0);
+        assert(catalog_service->SetActive("resulttest", "failure", true) == 0);
+        assert(catalog_service->UpsertBatch({{"resulttest", "slow", "cpp", "test", "controlled pause", "data"}})
+                   .failed_count == 0);
+        assert(catalog_service->SetActive("resulttest", "slow", true) == 0);
+        assert(catalog_service->SetActive("builtin", "passthrough", true) == 0);
+        auto source = std::make_shared<DataFrameChannel>("dataframe", "metrics");
+        source->Open();
+        DataFrame frame;
+        frame.SetSchema({{"x", DataType::INT64, 0, ""}, {"y", DataType::DOUBLE, 0, ""}});
+        for (int64_t i = 1; i <= 3; ++i) frame.AppendRow({i, double(i * 2)});
+        assert(source->Write(&frame) == 0 && channels->Register("metrics", source) == 0);
+        const auto sql =
+            "SELECT * FROM dataframe.metrics USING resulttest.analysis WHERE x > 1 THEN builtin.passthrough INTO "
+            "dataframe.output";
+        auto submitted = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "sync"}}));
+        task_id = Get(submitted, "task_id");
+        assert(Get(submitted, "status") == "completed" && submitted["results"].Size() == 3 &&
+               !submitted.HasMember("data"));
+        result_id = Get(submitted["results"][0], "result_id");
+        auto manifest =
+            Call(loader, "/tasks/results/describe", Object({{"task_id", task_id}, {"result_id", result_id}}));
+        assert(manifest["datasets"].Size() == 3 && manifest["views"].Size() == 1);
+        auto page = Call(loader, "/tasks/results/read",
+                         Object({{"task_id", task_id}, {"result_id", result_id}, {"dataset_id", "primary"}}));
+        assert(page["total_rows"].GetUint64() == 3 && Get(page["rows"][0][0], "value") == "1");
+        DataFrame output;
+        assert(dynamic_cast<IDataFrameChannel*>(channels->Get("output").get())->Read(&output) == 0 &&
+               output.RowCount() == 2);
+        const auto final = Get(submitted["results"][2], "result_id");
+        assert(Call(loader, "/tasks/results/read",
+                    Object({{"task_id", task_id}, {"result_id", final}, {"dataset_id", "primary"}}))["total_rows"]
+                   .GetUint64() == 2);
+        auto failed = Call(
+            loader, "/tasks/batch/execute",
+            Object({{"sql_text", "SELECT * FROM dataframe.metrics USING resulttest.analysis THEN resulttest.failure"},
+                    {"mode", "sync"}}));
+        assert(Get(failed, "status") == "failed" && failed["results"].Size() == 1);
+        assert(Call(loader, "/tasks/results/read",
+                    Object({{"task_id", Get(failed, "task_id")},
+                            {"result_id", Get(failed["results"][0], "result_id")},
+                            {"dataset_id", "explained"}}))["rows"]
+                   .Size() == 2);
+        auto asynchronous = Call(
+            loader, "/tasks/batch/execute",
+            Object({{"sql_text", "SELECT * FROM dataframe.metrics USING resulttest.analysis"}, {"mode", "async"}}));
+        const auto async_id = Get(asynchronous, "task_id");
+        Json detail;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            detail = Call(loader, "/tasks/detail", Object({{"task_id", async_id}}));
+            if (Get(detail, "status") == "completed") break;
+            assert(Get(detail, "status") != "failed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } while (std::chrono::steady_clock::now() < deadline);
+        assert(Get(detail, "status") == "completed" && detail["results"].Size() == 2);
+        const auto cancelled =
+            Call(loader, "/tasks/batch/execute",
+                 Object({{"sql_text", "SELECT * FROM dataframe.metrics USING resulttest.analysis THEN resulttest.slow"},
+                         {"mode", "async"}}));
+        const auto cancelled_id = Get(cancelled, "task_id");
+        const auto cancel_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!slow_started && std::chrono::steady_clock::now() < cancel_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(slow_started);
+        Call(loader, "/tasks/cancel", Object({{"task_id", cancelled_id}}));
+        slow_release = true;
+        do {
+            detail = Call(loader, "/tasks/detail", Object({{"task_id", cancelled_id}}));
+            if (Get(detail, "status") == "cancelled") break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (std::chrono::steady_clock::now() < cancel_deadline);
+        assert(Get(detail, "status") == "cancelled" && detail["results"].Size() == 1);
+        Call(loader, "/tasks/results/read",
+             Object({{"task_id", async_id}, {"result_id", result_id}, {"dataset_id", "primary"}}), 404);
+        auto* databases = static_cast<IDatabaseFactory*>(loader->First(IID_DATABASE_FACTORY));
+        assert(databases && databases->AddChannel(("type=sqlite;name=test;path=" + root + "/source.db").c_str()) == 0);
+        auto* db = databases->Get("sqlite", "test");
+        assert(db->ExecuteSql("CREATE TABLE input(x INTEGER,y REAL)") == 0);
+        assert(db->ExecuteSql("INSERT INTO input VALUES(1,2),(2,4),(3,6)") >= 0);
+        auto sqlite = Call(
+            loader, "/tasks/batch/execute",
+            Object({{"sql_text", "SELECT * FROM sqlite.test.input USING resulttest.analysis INTO sqlite.test.saved"},
+                    {"mode", "sync"}}));
+        assert(Get(sqlite, "status") == "completed" && sqlite["results"].Size() == 2);
+        assert(Call(loader, "/tasks/results/read",
+                    Object({{"task_id", Get(sqlite, "task_id")},
+                            {"result_id", Get(sqlite["results"][1], "result_id")},
+                            {"dataset_id", "primary"}}))["total_rows"]
+                   .GetUint64() == 3);
+        const auto plain =
+            Call(loader, "/tasks/batch/execute",
+                 Object({{"sql_text", "SELECT * FROM sqlite.test.input INTO sqlite.test.plain"}, {"mode", "sync"}}));
+        assert(Get(plain, "status") == "completed" && plain["results"].Size() == 1);
+        assert(channels->Unregister("metrics") == 0 && channels->Unregister("output") == 0);
+        assert(catalog_service->SetActive("resulttest", "analysis", false) == 0);
+        assert(Call(loader, "/tasks/results/read",
+                    Object({{"task_id", task_id}, {"result_id", result_id}, {"dataset_id", "primary"}}))["total_rows"]
+                   .GetUint64() == 3);
+        registry->RemoveFactory("resulttest.analysis");
+        registry->RemoveFactory("resulttest.failure");
+        registry->RemoveFactory("resulttest.slow");
+    }
+    {
+        Runtime runtime{loader};
+        assert(loader->Load(".", libraries, options, 6) == 0 && loader->StartAll() == 0);
+        const auto history = Call(loader, "/tasks/detail", Object({{"task_id", task_id}}));
+        assert(history["results"].Size() == 3);
+        assert(Call(loader, "/tasks/results/read",
+                    Object({{"task_id", task_id}, {"result_id", result_id}, {"dataset_id", "primary"}}))["rows"]
+                   .Size() == 3);
+    }
+    {
+        const auto constrained = scheduler + ";result_task_bytes=1";
+        const char* constrained_options[]{semantics.c_str(),   nullptr,      catalog.c_str(),
+                                          constrained.c_str(), task.c_str(), database.c_str()};
+        Runtime runtime{loader};
+        assert(loader->Load(".", libraries, constrained_options, 6) == 0 && loader->StartAll() == 0);
+        auto* databases = static_cast<IDatabaseFactory*>(loader->First(IID_DATABASE_FACTORY));
+        auto* db = databases->Get("sqlite", "test");
+        assert(db);
+        const auto failed =
+            Call(loader, "/tasks/batch/execute",
+                 Object({{"sql_text", "SELECT * FROM sqlite.test.input INTO sqlite.test.capture_failed"},
+                         {"mode", "sync"}}));
+        const auto detail = Call(loader, "/tasks/detail", Object({{"task_id", Get(failed, "task_id")}}));
+        assert(Get(detail, "status") == "failed" && Get(detail, "error_code") == "RESULT_CAPTURE_FAILED");
+        assert(Get(detail, "error_stage") == "result_capture" && detail["result_row_count"].GetInt64() == 3);
+        assert(Get(detail, "result_target") == "sqlite.test.capture_failed" && detail["results"].Empty());
+        AssertWritten(db, "capture_failed");
+        const auto async_failed =
+            Call(loader, "/tasks/batch/execute",
+                 Object({{"sql_text", "SELECT * FROM sqlite.test.input INTO sqlite.test.capture_failed_async"},
+                         {"mode", "async"}}));
+        Json async_detail;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do {
+            async_detail = Call(loader, "/tasks/detail", Object({{"task_id", Get(async_failed, "task_id")}}));
+            if (Get(async_detail, "status") == "failed") break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        } while (std::chrono::steady_clock::now() < deadline);
+        assert(Get(async_detail, "status") == "failed" && Get(async_detail, "error_code") == "RESULT_CAPTURE_FAILED");
+        assert(async_detail["result_row_count"].GetInt64() == 3 && async_detail["results"].Empty());
+        assert(Get(async_detail, "result_target") == "sqlite.test.capture_failed_async");
+        AssertWritten(db, "capture_failed_async");
+    }
+    {
+        const auto expiring =
+            "batch_workers=1;stream_workers=1;result_task_bytes=67108864;result_retention_ms=200;result_dir=" + root +
+            "/expiry";
+        const char* expiring_options[]{semantics.c_str(), nullptr,      catalog.c_str(),
+                                       expiring.c_str(),  task.c_str(), database.c_str()};
+        Runtime runtime{loader};
+        assert(loader->Load(".", libraries, expiring_options, 6) == 0 && loader->StartAll() == 0);
+        const auto completed = Call(loader, "/tasks/batch/execute",
+                                    Object({{"sql_text", "SELECT * FROM sqlite.test.input"}, {"mode", "sync"}}));
+        assert(Get(completed, "status") == "completed" && completed["results"].Size() == 1);
+        const auto result = Get(completed["results"][0], "result_id");
+        const auto path = root + "/expiry/" + result + "_primary.arrow";
+        assert(std::filesystem::exists(path));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::filesystem::exists(path) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(!std::filesystem::exists(path));  // Timer cleanup, without a read triggering it.
+        Call(loader, "/tasks/results/read",
+             Object({{"task_id", Get(completed, "task_id")}, {"result_id", result}, {"dataset_id", "primary"}}), 410);
+    }
+    std::filesystem::remove_all(root);
+    std::cout << "PASS: actual Scheduler/Task, C++ analysis, sync/async, stage filters, SQLite, retired producer and "
+                 "restart\n";
+}

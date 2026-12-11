@@ -42,37 +42,14 @@
 
       <!-- 执行结果 -->
       <div v-if="currentResult" class="result-section">
-        <el-divider content-position="left">执行结果</el-divider>
+        <div class="result-heading">
+          <h3>执行结果</h3>
+          <span v-if="currentResult.message" class="result-status">{{ currentResult.message }}</span>
+        </div>
         <div v-if="currentResult.error" class="error-message">
           <el-alert type="error" :title="currentResult.error" :closable="false" />
         </div>
-        <div v-if="currentResult.message">
-          <el-alert type="success" :title="currentResult.message" :closable="false" />
-        </div>
-        <div v-if="!currentResult.error && (currentResult.columns?.length || currentResult.semanticContext)">
-          <div class="result-meta">
-            <el-tag>{{ currentResult.rows?.length || 0 }} 行</el-tag>
-            <el-tag type="info">{{ currentResult.columns?.length || 0 }} 列</el-tag>
-          </div>
-          <el-table
-            :data="currentResult.rows"
-            style="width: 100%; margin-top: 10px"
-            max-height="400"
-            border
-          >
-            <el-table-column
-              v-for="(col,index) in currentResult.columns"
-              :key="index"
-              :prop="currentResult.columnKeys?.[index] || col"
-              :label="col"
-              min-width="120"
-              show-overflow-tooltip
-            >
-              <template #header>{{ col }} <button v-if="currentResult.semanticContext" type="button" :aria-label="col + ' 第' + (index + 1) + '列说明'" @click="currentSemanticRef.open(index)">说明</button></template>
-            </el-table-column>
-          </el-table>
-          <ResultSemanticPanel v-if="currentResult.semanticContext" ref="currentSemanticRef" :context="currentResult.semanticContext" />
-        </div>
+        <TaskResultView v-if="currentResult.taskId" :task-id="currentResult.taskId" :results="currentResult.results" :result-state="currentResult.resultState" />
       </div>
     </el-card>
 
@@ -127,7 +104,7 @@
                 :disabled="!canOpenRuntimeGraph(scope.row)"
                 @click="openRuntimeGraph(scope.row)"
               >
-                可视化
+                运行拓扑
               </el-button>
               <el-button
                 type="danger"
@@ -143,38 +120,13 @@
     </el-card>
 
     <!-- 结果查看对话框 -->
-    <el-dialog v-model="resultDialogVisible" title="任务结果" width="80%">
+    <el-dialog v-model="resultDialogVisible" title="任务结果" width="80%" destroy-on-close>
       <div v-if="dialogResult">
         <div v-if="dialogResult.error" class="error-message">
           <el-alert type="error" :title="dialogResult.error" :closable="false" />
         </div>
-        <div v-if="dialogResult.message">
-          <el-alert type="success" :title="dialogResult.message" :closable="false" />
-        </div>
-        <div v-if="!dialogResult.error && (dialogResult.columns?.length || dialogResult.semanticContext)">
-          <div class="result-meta">
-            <el-tag>{{ dialogResult.rows?.length || 0 }} 行</el-tag>
-            <el-tag type="info">{{ dialogResult.columns?.length || 0 }} 列</el-tag>
-          </div>
-          <el-table
-            :data="dialogResult.rows"
-            style="width: 100%; margin-top: 10px"
-            max-height="500"
-            border
-          >
-            <el-table-column
-              v-for="(col,index) in dialogResult.columns"
-              :key="index"
-              :prop="dialogResult.columnKeys?.[index] || col"
-              :label="col"
-              min-width="120"
-              show-overflow-tooltip
-            >
-              <template #header>{{ col }} <button v-if="dialogResult.semanticContext" type="button" :aria-label="col + ' 第' + (index + 1) + '列说明'" @click="historySemanticRef.open(index)">说明</button></template>
-            </el-table-column>
-          </el-table>
-          <ResultSemanticPanel v-if="dialogResult.semanticContext" ref="historySemanticRef" :context="dialogResult.semanticContext" />
-        </div>
+        <p v-if="dialogResult.message" class="result-status">{{ dialogResult.message }}</p>
+        <TaskResultView v-if="dialogResult.taskId" :task-id="dialogResult.taskId" :results="dialogResult.results" :result-state="dialogResult.resultState" />
       </div>
     </el-dialog>
   </div>
@@ -185,10 +137,10 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { CaretRight, Refresh } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
-import ResultSemanticPanel from '../components/ResultSemanticPanel.vue'
 import { semanticsCall } from '../utils/dataSemantics.js'
 import { channelReading, operatorReading } from '../utils/semanticReading.js'
 import { showJsonReading } from '../utils/semanticJsonDialog.js'
+import TaskResultView from '../components/TaskResultView.vue'
 import { formatTaskResult } from '../utils/taskResult.js'
 import { taskExecutionPolicy } from '../utils/taskExecution.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -199,7 +151,6 @@ const executeMode = ref('sync')
 const executing = ref(false)
 const sqlTaskKind = ref('unknown')
 const currentResult = ref(null)
-const currentSemanticRef = ref(null), historySemanticRef = ref(null)
 let descriptionReader = null
 function openDescription(observed) {
   const channel = observed.subject.kind === 'channel'
@@ -215,7 +166,6 @@ const tasks = ref([])
 const loading = ref(false)
 const resultDialogVisible = ref(false)
 const dialogResult = ref(null)
-watch(resultDialogVisible, visible => { if (!visible) historySemanticRef.value?.close() })
 const resultLoadingId = ref('')
 const currentTaskId = ref('')
 let pollTimer = null
@@ -582,7 +532,8 @@ const executeSQL = async () => {
     if (generation !== executionGeneration) return
     const detail = parseApiError(error)
     ElMessage.error('执行失败: ' + detail)
-    if (generation === executionGeneration) currentResult.value = { error: detail }
+    if (generation === executionGeneration) currentResult.value = error.response?.data?.task_id
+      ? formatTaskResult(error.response.data) : { error: detail }
   } finally {
     if (generation === executionGeneration) executing.value = false
   }
@@ -833,10 +784,24 @@ onUnmounted(() => {
   margin-top: 20px;
 }
 
-.result-meta {
+.result-heading {
   display: flex;
-  gap: 10px;
-  margin-bottom: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 4px;
+}
+
+.result-heading h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.result-status {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 
 .error-message {

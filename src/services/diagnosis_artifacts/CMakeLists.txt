@@ -4,9 +4,9 @@ add_thirddepen(flowsql_artifact_store arrow rapidjson sqlite)
 target_link_libraries(flowsql_artifact_store flowsql_common OpenSSL::Crypto)
 set_target_properties(flowsql_artifact_store PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(flowsql_diagnosis_artifacts SHARED artifact_plugin.cpp artifact_renderer.cpp artifact_exports.cpp)
+add_library(flowsql_diagnosis_artifacts SHARED artifact_plugin.cpp artifact_renderer.cpp artifact_exports.cpp task_report.cpp)
 target_include_directories(flowsql_diagnosis_artifacts PUBLIC ${CMAKE_SOURCE_DIR})
-add_thirddepen(flowsql_diagnosis_artifacts arrow rapidjson sqlite)
+add_thirddepen(flowsql_diagnosis_artifacts arrow rapidjson sqlite httplib)
 target_link_libraries(flowsql_diagnosis_artifacts flowsql_artifact_store flowsql_common OpenSSL::Crypto)
 set_target_properties(flowsql_diagnosis_artifacts PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
 

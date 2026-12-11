@@ -3,6 +3,7 @@
 #ifndef _FLOWSQL_BRIDGE_PYTHON_OPERATOR_BRIDGE_H_
 #define _FLOWSQL_BRIDGE_PYTHON_OPERATOR_BRIDGE_H_
 
+#include <framework/interfaces/ioperator_analysis_output.h>
 #include <framework/interfaces/ioperator_contract_catalog.h>
 #include <framework/interfaces/ioperator_data_contract.h>
 #include <httplib.h>
@@ -27,7 +28,10 @@ struct OperatorMeta {
 
 // PythonOperatorBridge — 实现 IOperator，将 Work() 转发给 Python Worker
 // Work() 内部 dynamic_cast 到 IDataFrameChannel，完成 Read/Write + Arrow IPC 序列化
-class PythonOperatorBridge : public IOperator, public IOperatorContractIdentity, public IOperatorConfigAdapter {
+class PythonOperatorBridge : public IOperator,
+                             public IOperatorContractIdentity,
+                             public IOperatorConfigAdapter,
+                             public IOperatorAnalysisOutput {
  public:
     PythonOperatorBridge(const OperatorMeta& meta, const std::string& host, int port);
     ~PythonOperatorBridge() override;
@@ -47,6 +51,10 @@ class PythonOperatorBridge : public IOperator, public IOperatorContractIdentity,
 
     // 核心：从 in 通道读取 DataFrame → Arrow IPC → Python Worker → 写入 out 通道
     int Work(IChannel* in, IChannel* out) override;
+    int CollectAnalysisOutput(AnalysisOutput* output, std::string*) override {
+        *output = std::move(analysis_);
+        return 0;
+    }
 
     // 配置转发
     int Configure(const char* key, const char* value) override;
@@ -62,6 +70,7 @@ class PythonOperatorBridge : public IOperator, public IOperatorContractIdentity,
     std::string last_error_;
     std::unordered_map<std::string, std::string> parameters_;
     std::string invocation_token_;
+    AnalysisOutput analysis_;
     void ReleaseInvocation();
 };
 

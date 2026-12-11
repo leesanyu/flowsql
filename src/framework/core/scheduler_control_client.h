@@ -1,18 +1,13 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #ifndef _FLOWSQL_FRAMEWORK_CORE_SCHEDULER_CONTROL_CLIENT_H_
 #define _FLOWSQL_FRAMEWORK_CORE_SCHEDULER_CONTROL_CLIENT_H_
 
 #include <common/error_code.h>
-#include <common/iquerier.hpp>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/ischeduler_control_service.h>
+#include <common/iquerier.hpp>
 
 #include <string>
 
@@ -24,6 +19,7 @@ class SchedulerControlClient {
     explicit SchedulerControlClient(IQuerier* querier) : querier_(querier) {}
 
     void ResetQuerier(IQuerier* querier) { querier_ = querier; }
+    int32_t QueryTaskResults(const std::string& req_json, std::string* rsp_json) const;
 
     int32_t ClassifySql(const std::string& req_json, std::string* rsp_json) const;
     int32_t ExecuteBatch(const std::string& req_json, std::string* rsp_json) const;
@@ -47,6 +43,7 @@ class RouterBackedSchedulerControlService : public ISchedulerControlService {
     explicit RouterBackedSchedulerControlService(IRouterHandle* router) : router_(router) {}
 
     void ResetRouter(IRouterHandle* router) { router_ = router; }
+    int32_t QueryTaskResults(const std::string& req_json, std::string* rsp_json) override;
 
     int32_t ClassifySql(const std::string& req_json, std::string* rsp_json) override;
     int32_t ExecuteBatch(const std::string& req_json, std::string* rsp_json) override;

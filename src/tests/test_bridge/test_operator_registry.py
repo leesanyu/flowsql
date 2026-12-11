@@ -18,7 +18,7 @@ from flowsql.operator_registry import OperatorRegistry, ComponentChanged
 
 
 def source(declaration, name='demo', suffix=''):
-    return ('import json\nimport polars as pl\nfrom flowsql import OperatorBase, register_operator\n'
+    return ('import json\nimport polars as pl\nfrom flowsql import OperatorBase, register_operator, publish_analysis\n'
             f'@register_operator(category="py", name="{name}", data_contract=json.loads({json.dumps(declaration)!r}))\n'
             'class Example(OperatorBase):\n'
             '    def __init__(self):\n        super().__init__()\n        self.factor = 1\n'
@@ -26,7 +26,12 @@ def source(declaration, name='demo', suffix=''):
             '        if key == "factor":\n            self.factor = int(value)\n'
             '    def resolve_invocation(self, inputs, execution_context):\n'
             '        return dict(effective_parameters=dict(self._config, factor=str(self.factor)), config_refs=[], inputs=inputs)\n'
-            '    def work(self, df_in):\n        return df_in.with_columns((pl.col("x") * self.factor).alias("x"))\n' + suffix)
+            '    def work(self, df_in):\n'
+            '        out = df_in.with_columns((pl.col("x") * self.factor).alias("x"))\n'
+            '        publish_analysis(auxiliary={"explained": out.head(1), "loadings": out.head(0)},\n'
+            '            basis={"parameters": {"factor": self.factor}}, views=[{"view_id":"scores","kind":"scatter",\n'
+            '            "dataset_id":"primary","mapping":{"x":"f0","y":"f0"}}])\n'
+            '        return out\n' + suffix)
 
 
 def contract():
@@ -82,7 +87,19 @@ def unit():
         frame = pl.DataFrame({'x': [2]})
         a = registry.take_invocation('py', 'demo', revision, prepared_a['invocation_token'])
         b = registry.take_invocation('py', 'demo', revision, prepared_b['invocation_token'])
-        assert a is not b and a.work(frame)['x'].to_list() == [6] and b.work(frame)['x'].to_list() == [14]
+        assert a is not b
+        from flowsql.operator_base import execute_analysis, publish_analysis
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda op: execute_analysis(op, frame), [a, b]))
+        assert [r[0]['x'].to_list() for r in results] == [[6], [14]]
+        assert [r[1]['basis']['parameters']['factor'] for r in results] == [3, 7]
+        assert all(r[1]['auxiliary']['loadings'].schema == frame.schema for r in results)
+        try:
+            publish_analysis()
+            raise AssertionError('analysis escaped invocation')
+        except RuntimeError:
+            pass
         try:
             registry.take_invocation('py', 'demo', revision, prepared_a['invocation_token'])
             raise AssertionError('consumed invocation replayed')
@@ -156,7 +173,7 @@ def integration(executable):
                 result = httpx.post(f'http://127.0.0.1:{port}/operators/python/work/py/legacy',
                                     json={'input': str(input_path)}, timeout=5)
                 assert result.status_code == 200, result.text
-                with pa.memory_map(result.json()['output']) as mapped:
+                with pa.memory_map(result.json()['datasets'][0]['path']) as mapped:
                     assert pa.ipc.open_stream(mapped).read_all().schema == pa.schema([('x', pa.int64())])
             finally:
                 worker.terminate()

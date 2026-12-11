@@ -7,10 +7,12 @@
 #include <framework/interfaces/ipacket_sink.h>
 #include <framework/interfaces/iresult_sink.h>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -38,6 +40,7 @@
 #include "stream_execution_plan.h"
 #include "stream_runtime.h"
 #include "stream_task_group.h"
+#include "task_result_store.h"
 
 namespace flowsql {
 
@@ -59,7 +62,7 @@ struct GroupNodeResolvedSourceMeta {
 
 // SchedulerPlugin — SQL 执行调度插件
 // 通过 IRouterHandle 声明路由，对 HTTP 完全无感知
-class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerControlService {
+class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerControlService, public ITaskResultStore {
  public:
     SchedulerPlugin() = default;
     ~SchedulerPlugin() override = default;
@@ -70,6 +73,9 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     int Unload() override;
     int Start() override;
     int Stop() override;
+    int Publish(const TaskResultPublish&, std::string*, std::string*) override;
+    int32_t Query(const std::string&, const std::string&, std::string*) override;
+    int32_t QueryTaskResults(const std::string&, std::string*) override;
 
     // IRouterHandle — 声明路由
     void EnumRoutes(std::function<void(const RouteItem&)> callback) override;
@@ -87,6 +93,12 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
 
  private:
     friend struct SchedulerPluginTestAccessor;
+    TaskResultStorageOptions result_options_;
+    std::unique_ptr<TaskResultStore> result_store_;
+    std::thread result_cleanup_;
+    std::mutex result_cleanup_mutex_;
+    std::condition_variable result_cleanup_ready_;
+    bool result_cleanup_stop_ = true;
 
     // 路由处理（fnRouterHandler 签名）
     int32_t HandleExecute(const std::string& uri, const std::string& req, std::string& rsp);
@@ -194,7 +206,9 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     int ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* sink, const std::vector<IOperator*>& ops,
                                  const std::string& sink_type, const SqlStatement& stmt,
                                  int64_t* rows_affected = nullptr, std::string* error = nullptr,
-                                 std::string* contract_checks = nullptr);
+                                 std::string* contract_checks = nullptr,
+                                 const std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>,
+                                                         const std::string&, std::string*)>& capture = {});
 
     int32_t ExecuteStreamTask(const SqlStatement& stmt, std::string& rsp, const std::string& lease_owner_id = "",
                               bool skip_lease_acquire = false);

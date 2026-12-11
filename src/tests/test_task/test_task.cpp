@@ -1,8 +1,9 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 
-#include <cassert>
+#include <unistd.h>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -10,44 +11,43 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
-#include <thread>
-#include <unistd.h>
 
 #include <common/error_code.h>
-#include <common/iquerier.hpp>
 #include <framework/core/scheduler_control_client.h>
 #include <framework/interfaces/ichannel_registry.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/ischeduler_control_service.h>
-#include <services/task/task_plugin.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <services/task/task_plugin.h>
 #include <sqlite3.h>
+#include <common/iquerier.hpp>
 
 using namespace flowsql;
 using namespace flowsql::task;
 
-#define ASSERT_TRUE(expr)                                                                   \
-    do {                                                                                    \
-        if (!(expr)) {                                                                      \
-            std::printf("[FAIL] %s:%d %s\n", __FILE__, __LINE__, #expr);                   \
-            std::fflush(stdout);                                                            \
-            assert(false);                                                                  \
-        }                                                                                   \
+#define ASSERT_TRUE(expr)                                                \
+    do {                                                                 \
+        if (!(expr)) {                                                   \
+            std::printf("[FAIL] %s:%d %s\n", __FILE__, __LINE__, #expr); \
+            std::fflush(stdout);                                         \
+            assert(false);                                               \
+        }                                                                \
     } while (0)
 
-#define ASSERT_EQ(a, b)                                                                     \
-    do {                                                                                    \
-        auto _a = (a);                                                                      \
-        auto _b = (b);                                                                      \
-        if (!(_a == _b)) {                                                                  \
-            std::printf("[FAIL] %s:%d %s != %s\n", __FILE__, __LINE__, #a, #b);            \
-            std::fflush(stdout);                                                            \
-            assert(false);                                                                  \
-        }                                                                                   \
+#define ASSERT_EQ(a, b)                                                         \
+    do {                                                                        \
+        auto _a = (a);                                                          \
+        auto _b = (b);                                                          \
+        if (!(_a == _b)) {                                                      \
+            std::printf("[FAIL] %s:%d %s != %s\n", __FILE__, __LINE__, #a, #b); \
+            std::fflush(stdout);                                                \
+            assert(false);                                                      \
+        }                                                                       \
     } while (0)
 
 static std::string MakeTempDir(const char* suffix) {
@@ -64,8 +64,7 @@ static std::string MakeTaskIdReq(const std::string& task_id) {
 }
 
 static RouteItem MakeSqlClassifyRoute() {
-    return {"POST", "/scheduler/sql/classify",
-            [](const std::string&, const std::string& req, std::string& rsp) {
+    return {"POST", "/scheduler/sql/classify", [](const std::string&, const std::string& req, std::string& rsp) {
                 rapidjson::Document d;
                 d.Parse(req.c_str());
                 if (d.HasParseError() || !d.IsObject() || !d.HasMember("sql") || !d["sql"].IsString()) {
@@ -183,9 +182,7 @@ static bool WaitUntil(Fn&& pred, int timeout_ms, int interval_ms = 50) {
 static std::unordered_map<std::string, fnRouterHandler> CollectRoutes(IRouterHandle* router) {
     std::unordered_map<std::string, fnRouterHandler> routes;
     if (!router) return routes;
-    router->EnumRoutes([&](const RouteItem& item) {
-        routes[item.method + ":" + item.uri] = item.handler;
-    });
+    router->EnumRoutes([&](const RouteItem& item) { routes[item.method + ":" + item.uri] = item.handler; });
     return routes;
 }
 
@@ -228,13 +225,11 @@ class MockRouterHandle : public IRouterHandle {
 
     static int64_t NowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
     }
 
-    static void ParseExecuteResult(const std::string& rsp,
-                                   int64_t* rows,
-                                   int64_t* cols,
-                                   std::string* result_target) {
+    static void ParseExecuteResult(const std::string& rsp, int64_t* rows, int64_t* cols, std::string* result_target) {
         if (rows) *rows = 0;
         if (cols) *cols = 0;
         if (result_target) result_target->clear();
@@ -260,9 +255,7 @@ class MockRouterHandle : public IRouterHandle {
         }
     }
 
-    static void ParseExecuteError(const std::string& rsp,
-                                  std::string* error_code,
-                                  std::string* error_message,
+    static void ParseExecuteError(const std::string& rsp, std::string* error_code, std::string* error_message,
                                   std::string* error_stage) {
         if (error_code) error_code->clear();
         if (error_message) error_message->clear();
@@ -448,76 +441,75 @@ class MockRouterHandle : public IRouterHandle {
         auto state = batch_runtime_state_;
 
         if (!has_submit) {
-            items_.push_back({"POST", "/scheduler/batch/submit",
-                              [state](const std::string&, const std::string& req, std::string& rsp) {
-                                  rapidjson::Document d;
-                                  d.Parse(req.c_str());
-                                  if (d.HasParseError() || !d.IsObject()) {
-                                      rsp = R"({"error":"invalid request body"})";
-                                      return error::BAD_REQUEST;
-                                  }
+            items_.push_back(
+                {"POST", "/scheduler/batch/submit",
+                 [state](const std::string&, const std::string& req, std::string& rsp) {
+                     rapidjson::Document d;
+                     d.Parse(req.c_str());
+                     if (d.HasParseError() || !d.IsObject()) {
+                         rsp = R"({"error":"invalid request body"})";
+                         return error::BAD_REQUEST;
+                     }
 
-                                  std::string runtime_task_id;
-                                  if (d.HasMember("runtime_task_id") && d["runtime_task_id"].IsString()) {
-                                      runtime_task_id = d["runtime_task_id"].GetString();
-                                  }
-                                  if (runtime_task_id.empty()) {
-                                      const uint64_t seq = state->seq.fetch_add(1) + 1;
-                                      runtime_task_id = "batch_rt_" + std::to_string(seq);
-                                  }
+                     std::string runtime_task_id;
+                     if (d.HasMember("runtime_task_id") && d["runtime_task_id"].IsString()) {
+                         runtime_task_id = d["runtime_task_id"].GetString();
+                     }
+                     if (runtime_task_id.empty()) {
+                         const uint64_t seq = state->seq.fetch_add(1) + 1;
+                         runtime_task_id = "batch_rt_" + std::to_string(seq);
+                     }
 
-                                  int timeout_s = 0;
-                                  if (d.HasMember("timeout_s") && d["timeout_s"].IsInt()) {
-                                      timeout_s = d["timeout_s"].GetInt();
-                                  }
+                     int timeout_s = 0;
+                     if (d.HasMember("timeout_s") && d["timeout_s"].IsInt()) {
+                         timeout_s = d["timeout_s"].GetInt();
+                     }
 
-                                  std::vector<std::string> sqls;
-                                  if (!d.HasMember("sqls") || !d["sqls"].IsArray() || d["sqls"].Empty()) {
-                                      rsp = R"({"error":"sqls must be non-empty string array"})";
-                                      return error::BAD_REQUEST;
-                                  }
-                                  for (const auto& v : d["sqls"].GetArray()) {
-                                      if (!v.IsString()) {
-                                          rsp = R"({"error":"sqls must be non-empty string array"})";
-                                          return error::BAD_REQUEST;
-                                      }
-                                      sqls.emplace_back(v.GetString());
-                                  }
+                     std::vector<std::string> sqls;
+                     if (!d.HasMember("sqls") || !d["sqls"].IsArray() || d["sqls"].Empty()) {
+                         rsp = R"({"error":"sqls must be non-empty string array"})";
+                         return error::BAD_REQUEST;
+                     }
+                     for (const auto& v : d["sqls"].GetArray()) {
+                         if (!v.IsString()) {
+                             rsp = R"({"error":"sqls must be non-empty string array"})";
+                             return error::BAD_REQUEST;
+                         }
+                         sqls.emplace_back(v.GetString());
+                     }
 
-                                  {
-                                      std::lock_guard<std::mutex> lock(state->mu);
-                                      if (state->tasks.find(runtime_task_id) != state->tasks.end()) {
-                                          rsp = R"({"error":"runtime_task_id already exists"})";
-                                          return error::CONFLICT;
-                                      }
-                                      BatchCompatTask task;
-                                      task.runtime_task_id = runtime_task_id;
-                                      task.sqls = std::move(sqls);
-                                      task.timeout_s = timeout_s;
-                                      task.sql_count = static_cast<int>(task.sqls.size());
-                                      task.current_sql_index = 0;
-                                      task.created_ms = NowMs();
-                                      task.last_active_ms = task.created_ms;
-                                      state->tasks[runtime_task_id] = std::move(task);
-                                  }
+                     {
+                         std::lock_guard<std::mutex> lock(state->mu);
+                         if (state->tasks.find(runtime_task_id) != state->tasks.end()) {
+                             rsp = R"({"error":"runtime_task_id already exists"})";
+                             return error::CONFLICT;
+                         }
+                         BatchCompatTask task;
+                         task.runtime_task_id = runtime_task_id;
+                         task.sqls = std::move(sqls);
+                         task.timeout_s = timeout_s;
+                         task.sql_count = static_cast<int>(task.sqls.size());
+                         task.current_sql_index = 0;
+                         task.created_ms = NowMs();
+                         task.last_active_ms = task.created_ms;
+                         state->tasks[runtime_task_id] = std::move(task);
+                     }
 
-                                  std::thread([state, runtime_task_id]() {
-                                      RunBatchCompatTask(state, runtime_task_id);
-                                  }).detach();
+                     std::thread([state, runtime_task_id]() { RunBatchCompatTask(state, runtime_task_id); }).detach();
 
-                                  rapidjson::StringBuffer out;
-                                  rapidjson::Writer<rapidjson::StringBuffer> w(out);
-                                  w.StartObject();
-                                  w.Key("status");
-                                  w.String("submitted");
-                                  w.Key("runtime_task_id");
-                                  w.String(runtime_task_id.c_str());
-                                  w.Key("runtime_kind");
-                                  w.String("batch");
-                                  w.EndObject();
-                                  rsp = out.GetString();
-                                  return error::OK;
-                              }});
+                     rapidjson::StringBuffer out;
+                     rapidjson::Writer<rapidjson::StringBuffer> w(out);
+                     w.StartObject();
+                     w.Key("status");
+                     w.String("submitted");
+                     w.Key("runtime_task_id");
+                     w.String(runtime_task_id.c_str());
+                     w.Key("runtime_kind");
+                     w.String("batch");
+                     w.EndObject();
+                     rsp = out.GetString();
+                     return error::OK;
+                 }});
         }
 
         if (!has_status) {
@@ -659,6 +651,10 @@ class MockQuerier : public IQuerier {
 
 class MockSchedulerControlService : public ISchedulerControlService {
  public:
+    int32_t QueryTaskResults(const std::string&, std::string* response) override {
+        *response = R"({"results":[]})";
+        return 0;
+    }
     int32_t ClassifySql(const std::string& req_json, std::string* rsp_json) override {
         ++classify_calls;
         if (!rsp_json) return error::INTERNAL_ERROR;
@@ -681,7 +677,8 @@ class MockSchedulerControlService : public ISchedulerControlService {
             *rsp_json = R"({"error":"invalid request, expected {\"sql\":\"...\"}"})";
             return error::BAD_REQUEST;
         }
-        *rsp_json = R"({"status":"completed","result_row_count":9,"result_col_count":1,"result_target":"dataframe.iface","data":[]})";
+        *rsp_json =
+            R"({"status":"completed","result_row_count":9,"result_col_count":1,"result_target":"dataframe.iface","data":[]})";
         return error::OK;
     }
 
@@ -886,10 +883,8 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"sql_text":"SELECT 123","mode":"sync"})",
-                      rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 123","mode":"sync"})", rsp),
                   error::OK);
         rapidjson::Document d;
         d.Parse(rsp.c_str());
@@ -910,7 +905,8 @@ int main() {
             {"POST", "/scheduler/batch/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
                  std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-                 rsp = R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pending","data":[]})";
+                 rsp =
+                     R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pending","data":[]})";
                  return error::OK;
              }},
         });
@@ -937,7 +933,9 @@ int main() {
         ASSERT_TRUE(p.CreateTask("SELECT 1; DESC OPERATOR npm.basic", &rejected_id) != 0);
         ASSERT_TRUE(rejected_id.empty());
         std::string rsp;
-        ASSERT_EQ(routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"async"})", rsp), error::OK);
+        ASSERT_EQ(routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                      R"({"sql_text":"SELECT 1","mode":"async"})", rsp),
+                  error::OK);
         rapidjson::Document d;
         d.Parse(rsp.c_str());
         ASSERT_TRUE(!d.HasParseError());
@@ -954,10 +952,7 @@ int main() {
         ASSERT_TRUE(list["items"][0].HasMember("task_id") && list["items"][0]["task_id"].IsString());
         ASSERT_EQ(std::string(list["items"][0]["task_id"].GetString()), task_id);
 
-        ASSERT_EQ(routes["POST:/tasks/delete"]("/tasks/delete",
-                                               MakeTaskIdReq(task_id),
-                                               rsp),
-                  error::CONFLICT);
+        ASSERT_EQ(routes["POST:/tasks/delete"]("/tasks/delete", MakeTaskIdReq(task_id), rsp), error::CONFLICT);
 
         ASSERT_EQ(p.Stop(), 0);
     }
@@ -971,10 +966,7 @@ int main() {
         routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(routes["POST:/tasks/detail"]("/tasks/detail",
-                                               MakeTaskIdReq(task_id),
-                                               rsp),
-                  error::OK);
+        ASSERT_EQ(routes["POST:/tasks/detail"]("/tasks/detail", MakeTaskIdReq(task_id), rsp), error::OK);
         rapidjson::Document d;
         d.Parse(rsp.c_str());
         ASSERT_TRUE(!d.HasParseError());
@@ -983,10 +975,7 @@ int main() {
         ASSERT_EQ(std::string(d["error_stage"].GetString()), "bootstrap");
         ASSERT_TRUE(CountTaskEvents(db_path, task_id) >= 1);
 
-        ASSERT_EQ(routes["POST:/tasks/delete"]("/tasks/delete",
-                                               MakeTaskIdReq(task_id),
-                                               rsp),
-                  error::OK);
+        ASSERT_EQ(routes["POST:/tasks/delete"]("/tasks/delete", MakeTaskIdReq(task_id), rsp), error::OK);
         ASSERT_EQ(CountTaskEvents(db_path, task_id), 0);
         ASSERT_EQ(p.Stop(), 0);
     }
@@ -1006,7 +995,9 @@ int main() {
 
         auto local_routes = CollectRoutes(&p);
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"sync"})", rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
+                  error::OK);
         ASSERT_TRUE(std::filesystem::exists(db_path));
         ASSERT_EQ(p.Stop(), 0);
     }
@@ -1020,7 +1011,8 @@ int main() {
             {"POST", "/scheduler/batch/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
                  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-                 rsp = R"({"status":"completed","result_row_count":7,"result_col_count":2,"result_target":"dataframe.async_out","data":[]})";
+                 rsp =
+                     R"({"status":"completed","result_row_count":7,"result_col_count":2,"result_target":"dataframe.async_out","data":[]})";
                  return error::OK;
              }},
         });
@@ -1039,7 +1031,9 @@ int main() {
         ASSERT_TRUE(local_routes.count("POST:/tasks/delete") == 1);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 42","mode":"async"})", rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 42","mode":"async"})", rsp),
+                  error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1051,7 +1045,8 @@ int main() {
         bool done = false;
         bool saw_running = false;
         for (int i = 0; i < 80; ++i) {
-            ASSERT_EQ(local_routes["POST:/tasks/detail"]("/tasks/detail", MakeTaskIdReq(async_task_id), rsp), error::OK);
+            ASSERT_EQ(local_routes["POST:/tasks/detail"]("/tasks/detail", MakeTaskIdReq(async_task_id), rsp),
+                      error::OK);
             rapidjson::Document detail;
             detail.Parse(rsp.c_str());
             ASSERT_TRUE(!detail.HasParseError() && detail.IsObject());
@@ -1090,7 +1085,8 @@ int main() {
             {"POST", "/scheduler/batch/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
                  std::this_thread::sleep_for(std::chrono::milliseconds(80));
-                 rsp = R"({"error":"operator builtin.mock execution failed","error_code":"OP_EXEC_FAIL","error_stage":"mock"})";
+                 rsp =
+                     R"({"error":"operator builtin.mock execution failed","error_code":"OP_EXEC_FAIL","error_stage":"mock"})";
                  return error::INTERNAL_ERROR;
              }},
         });
@@ -1106,7 +1102,9 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 99","mode":"async"})", rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 99","mode":"async"})", rsp),
+                  error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1151,9 +1149,11 @@ int main() {
                  const std::string sql = d["sql"].GetString();
                  captured_sqls.push_back(sql);
                  if (captured_sqls.size() == 1) {
-                     rsp = R"({"status":"completed","result_row_count":2,"result_col_count":3,"result_target":"dataframe.tmp","data":[]})";
+                     rsp =
+                         R"({"status":"completed","result_row_count":2,"result_col_count":3,"result_target":"dataframe.tmp","data":[]})";
                  } else {
-                     rsp = R"({"status":"completed","result_row_count":5,"result_col_count":4,"result_target":"dataframe.final","data":[]})";
+                     rsp =
+                         R"({"status":"completed","result_row_count":5,"result_col_count":4,"result_target":"dataframe.final","data":[]})";
                  }
                  return error::OK;
              }},
@@ -1172,11 +1172,12 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"mode":"sync","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp USING builtin.passthrough INTO dataframe.final;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/batch/execute"](
+                "/tasks/batch/execute",
+                R"({"mode":"sync","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp USING builtin.passthrough INTO dataframe.final;"})",
+                rsp),
+            error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1228,9 +1229,11 @@ int main() {
              [&call_no](const std::string&, const std::string&, std::string& rsp) {
                  int n = call_no.fetch_add(1);
                  if (n == 0) {
-                     rsp = R"({"status":"completed","result_row_count":3,"result_col_count":2,"result_target":"dataframe.tmp","data":[]})";
+                     rsp =
+                         R"({"status":"completed","result_row_count":3,"result_col_count":2,"result_target":"dataframe.tmp","data":[]})";
                  } else {
-                     rsp = R"({"status":"completed","result_row_count":5,"result_col_count":2,"result_target":"dataframe.final","data":[]})";
+                     rsp =
+                         R"({"status":"completed","result_row_count":5,"result_col_count":2,"result_target":"dataframe.final","data":[]})";
                  }
                  return error::OK;
              }},
@@ -1247,11 +1250,12 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"mode":"sync","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp USING builtin.passthrough INTO dataframe.final;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/batch/execute"](
+                "/tasks/batch/execute",
+                R"({"mode":"sync","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp USING builtin.passthrough INTO dataframe.final;"})",
+                rsp),
+            error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1271,7 +1275,8 @@ int main() {
         }
         ASSERT_TRUE(completed);
 
-        ASSERT_EQ(local_routes["POST:/tasks/diagnostics"]("/tasks/diagnostics", MakeTaskIdReq(task_id), rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/diagnostics"]("/tasks/diagnostics", MakeTaskIdReq(task_id), rsp),
+                  error::OK);
         rapidjson::Document diag;
         diag.Parse(rsp.c_str());
         ASSERT_TRUE(!diag.HasParseError() && diag.IsObject());
@@ -1286,7 +1291,8 @@ int main() {
         ASSERT_EQ(std::string(diag["items"][1]["operator_chain"].GetString()), "builtin.passthrough");
 
         ASSERT_EQ(local_routes["POST:/tasks/delete"]("/tasks/delete", MakeTaskIdReq(task_id), rsp), error::OK);
-        ASSERT_EQ(local_routes["POST:/tasks/diagnostics"]("/tasks/diagnostics", MakeTaskIdReq(task_id), rsp), error::NOT_FOUND);
+        ASSERT_EQ(local_routes["POST:/tasks/diagnostics"]("/tasks/diagnostics", MakeTaskIdReq(task_id), rsp),
+                  error::NOT_FOUND);
         ASSERT_EQ(p.Stop(), 0);
     }
 
@@ -1305,10 +1311,12 @@ int main() {
                  ASSERT_TRUE(d.HasMember("sql") && d["sql"].IsString());
                  captured_sqls.push_back(d["sql"].GetString());
                  if (captured_sqls.size() == 1) {
-                    rsp = R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.tmp","data":[]})";
-                    return error::OK;
+                     rsp =
+                         R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.tmp","data":[]})";
+                     return error::OK;
                  }
-                 rsp = R"({"error":"operator builtin.concat execution failed","error_code":"OP_EXEC_FAIL","error_stage":"concat"})";
+                 rsp =
+                     R"({"error":"operator builtin.concat execution failed","error_code":"OP_EXEC_FAIL","error_stage":"concat"})";
                  return error::INTERNAL_ERROR;
              }},
         });
@@ -1326,11 +1334,12 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"mode":"sync","sql_text":"SELECT * FROM s1 INTO dataframe.tmp;SELECT * FROM dataframe.tmp,dataframe.tmp USING builtin.concat INTO dataframe.final;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/batch/execute"](
+                "/tasks/batch/execute",
+                R"({"mode":"sync","sql_text":"SELECT * FROM s1 INTO dataframe.tmp;SELECT * FROM dataframe.tmp,dataframe.tmp USING builtin.concat INTO dataframe.final;"})",
+                rsp),
+            error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1383,8 +1392,10 @@ int main() {
                  }
                  std::this_thread::sleep_for(std::chrono::milliseconds(220));
                  in_flight.fetch_sub(1);
-                 rsp = std::string(R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pool_)")
-                     + suffix + R"(","data":[]})";
+                 rsp =
+                     std::string(
+                         R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pool_)") +
+                     suffix + R"(","data":[]})";
                  return error::OK;
              }},
         });
@@ -1412,7 +1423,8 @@ int main() {
             w.Key("mode");
             w.String("async");
             w.EndObject();
-            ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", req_buf.GetString(), rsp), error::OK);
+            ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", req_buf.GetString(), rsp),
+                      error::OK);
             rapidjson::Document submit;
             submit.Parse(rsp.c_str());
             ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1466,7 +1478,8 @@ int main() {
             {"POST", "/scheduler/batch/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
                  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                 rsp = R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pending","data":[]})";
+                 rsp =
+                     R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.pending","data":[]})";
                  return error::OK;
              }},
         });
@@ -1482,7 +1495,9 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"async"})", rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 1","mode":"async"})", rsp),
+                  error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1520,7 +1535,8 @@ int main() {
              [&exec_count](const std::string&, const std::string&, std::string& rsp) {
                  exec_count.fetch_add(1);
                  std::this_thread::sleep_for(std::chrono::milliseconds(280));
-                 rsp = R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.tmp","data":[]})";
+                 rsp =
+                     R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.tmp","data":[]})";
                  return error::OK;
              }},
         });
@@ -1536,11 +1552,12 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"mode":"async","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp INTO dataframe.out;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/batch/execute"](
+                "/tasks/batch/execute",
+                R"({"mode":"async","sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM dataframe.tmp INTO dataframe.out;"})",
+                rsp),
+            error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
         ASSERT_TRUE(!submit.HasParseError() && submit.IsObject());
@@ -1600,7 +1617,8 @@ int main() {
             {"POST", "/scheduler/batch/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
                  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-                 rsp = R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.timeout","data":[]})";
+                 rsp =
+                     R"({"status":"completed","result_row_count":1,"result_col_count":1,"result_target":"dataframe.timeout","data":[]})";
                  return error::OK;
              }},
         });
@@ -1617,9 +1635,7 @@ int main() {
 
         std::string rsp;
         ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"sql_text":"SELECT 1","mode":"async","timeout_s":1})",
-                      rsp),
+                      "/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"async","timeout_s":1})", rsp),
                   error::OK);
         rapidjson::Document submit;
         submit.Parse(rsp.c_str());
@@ -1792,18 +1808,20 @@ int main() {
         std::string rsp;
 
         // 非法 timeout 参数应在调度前拦截。
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","timeout_s":-1})",
-                      rsp),
-                  error::BAD_REQUEST);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","timeout_s":-1})",
+                rsp),
+            error::BAD_REQUEST);
         ASSERT_EQ(stream_execute_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","timeout_s":30})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","timeout_s":30})",
+                rsp),
+            error::OK);
         rapidjson::Document exec_ret;
         exec_ret.Parse(rsp.c_str());
         ASSERT_TRUE(!exec_ret.HasParseError() && exec_ret.IsObject());
@@ -1835,9 +1853,9 @@ int main() {
         ASSERT_TRUE(list_ret["tasks"][0]["subscriber_stats"][0].HasMember("lag"));
         ASSERT_TRUE(list_ret["tasks"][0]["subscriber_stats"][0]["lag"].IsUint64());
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/status"](
-                      "/tasks/stream/status", MakeTaskIdReq(local_stream_task_id), rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/status"]("/tasks/stream/status", MakeTaskIdReq(local_stream_task_id), rsp),
+            error::OK);
         rapidjson::Document status_ret_1;
         status_ret_1.Parse(rsp.c_str());
         ASSERT_TRUE(!status_ret_1.HasParseError() && status_ret_1.IsObject());
@@ -1859,34 +1877,32 @@ int main() {
         ASSERT_TRUE(status_ret_1["subscriber_stats"][0]["lag"].IsUint64());
         ASSERT_EQ(status_ret_1["subscriber_stats"][0]["lag"].GetUint64(), 4u);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/stop"](
-                      "/tasks/stream/stop", MakeTaskIdReq(local_stream_task_id), rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/stop"]("/tasks/stream/stop", MakeTaskIdReq(local_stream_task_id), rsp),
+            error::OK);
         rapidjson::Document stop_ret;
         stop_ret.Parse(rsp.c_str());
         ASSERT_TRUE(!stop_ret.HasParseError() && stop_ret.IsObject());
         ASSERT_EQ(std::string(stop_ret["status"].GetString()), "stopped");
         ASSERT_EQ(std::string(stop_ret["runtime_status"].GetString()), "stopped");
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/status"](
-                      "/tasks/stream/status", MakeTaskIdReq(local_stream_task_id), rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/status"]("/tasks/stream/status", MakeTaskIdReq(local_stream_task_id), rsp),
+            error::OK);
         rapidjson::Document status_ret_2;
         status_ret_2.Parse(rsp.c_str());
         ASSERT_TRUE(!status_ret_2.HasParseError() && status_ret_2.IsObject());
         ASSERT_EQ(std::string(status_ret_2["status"].GetString()), "stopped");
         ASSERT_EQ(std::string(status_ret_2["runtime_status"].GetString()), "stopped");
 
-        ASSERT_EQ(local_routes["POST:/tasks/cancel"](
-                      "/tasks/cancel", MakeTaskIdReq(local_stream_task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/cancel"]("/tasks/cancel", MakeTaskIdReq(local_stream_task_id), rsp),
                   error::CONFLICT);
 
         ASSERT_EQ(stream_execute_calls.load(), 1);
         ASSERT_TRUE(stream_status_calls.load() >= 2);
         ASSERT_EQ(stream_stop_calls.load(), 1);
 
-        ASSERT_EQ(local_routes["POST:/tasks/delete"](
-                      "/tasks/delete", MakeTaskIdReq(local_stream_task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/delete"]("/tasks/delete", MakeTaskIdReq(local_stream_task_id), rsp),
                   error::OK);
         ASSERT_EQ(p.Stop(), 0);
     }
@@ -1949,8 +1965,7 @@ int main() {
         std::string rsp;
         ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
                       "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.out"})",
-                      rsp),
+                      R"({"sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.out"})", rsp),
                   error::OK);
         rapidjson::Document exec_doc;
         exec_doc.Parse(rsp.c_str());
@@ -1960,8 +1975,7 @@ int main() {
 
         ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
                       "/tasks/runtime/graph/query",
-                      (std::string("{\"task_id\":\"") + task_id + "\",\"cursor\":0,\"include_events\":true}"),
-                      rsp),
+                      (std::string("{\"task_id\":\"") + task_id + "\",\"cursor\":0,\"include_events\":true}"), rsp),
                   error::OK);
         rapidjson::Document graph_doc;
         graph_doc.Parse(rsp.c_str());
@@ -1988,10 +2002,8 @@ int main() {
         ASSERT_TRUE(graph_doc.HasMember("edges") && graph_doc["edges"].IsArray());
         ASSERT_EQ(graph_doc["edges"].Size(), rapidjson::SizeType(1));
 
-        ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
-                      "/tasks/runtime/graph/query",
-                      R"({"task_id":"not_exist"})",
-                      rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"]("/tasks/runtime/graph/query",
+                                                                  R"({"task_id":"not_exist"})", rsp),
                   error::NOT_FOUND);
         rapidjson::Document not_found_doc;
         not_found_doc.Parse(rsp.c_str());
@@ -2001,8 +2013,7 @@ int main() {
 
         ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
                       "/tasks/runtime/graph/query",
-                      (std::string("{\"task_id\":\"") + task_id + "\",\"cursor\":\"bad\"}"),
-                      rsp),
+                      (std::string("{\"task_id\":\"") + task_id + "\",\"cursor\":\"bad\"}"), rsp),
                   error::BAD_REQUEST);
         rapidjson::Document bad_req_doc;
         bad_req_doc.Parse(rsp.c_str());
@@ -2047,8 +2058,7 @@ int main() {
         std::string rsp;
         ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
                       "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.out"})",
-                      rsp),
+                      R"({"sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.out"})", rsp),
                   error::OK);
         rapidjson::Document exec_doc;
         exec_doc.Parse(rsp.c_str());
@@ -2057,9 +2067,7 @@ int main() {
         const std::string task_id = exec_doc["task_id"].GetString();
 
         ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
-                      "/tasks/runtime/graph/query",
-                      (std::string("{\"task_id\":\"") + task_id + "\"}"),
-                      rsp),
+                      "/tasks/runtime/graph/query", (std::string("{\"task_id\":\"") + task_id + "\"}"), rsp),
                   error::OK);
         rapidjson::Document graph_doc;
         graph_doc.Parse(rsp.c_str());
@@ -2093,7 +2101,8 @@ int main() {
             MakeSqlClassifyRoute(),
             {"POST", "/scheduler/stream/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
-                 rsp = R"({"runtime_task_id":"stream_runtime_graph_chain_missing_001","runtime_kind":"group","group_mode":"dag","node_count":2})";
+                 rsp =
+                     R"({"runtime_task_id":"stream_runtime_graph_chain_missing_001","runtime_kind":"group","group_mode":"dag","node_count":2})";
                  return error::OK;
              }},
             {"POST", "/scheduler/runtime/graph/query",
@@ -2116,11 +2125,12 @@ int main() {
         ASSERT_TRUE(local_routes.count("POST:/tasks/runtime/graph/query") == 1);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"execution_kind":"group","group_mode":"dag","sql_text":"select * from dataframe.VNAT using builtin.dataframe_dispatch_stream into stream_hub.testHub2;select * from stream_hub.testHub2[*] USING builtin.passthrough_stream into dataframe.testall;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"execution_kind":"group","group_mode":"dag","sql_text":"select * from dataframe.VNAT using builtin.dataframe_dispatch_stream into stream_hub.testHub2;select * from stream_hub.testHub2[*] USING builtin.passthrough_stream into dataframe.testall;"})",
+                rsp),
+            error::OK);
         rapidjson::Document exec_doc;
         exec_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!exec_doc.HasParseError() && exec_doc.IsObject());
@@ -2128,9 +2138,7 @@ int main() {
         const std::string task_id = exec_doc["task_id"].GetString();
 
         ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
-                      "/tasks/runtime/graph/query",
-                      (std::string("{\"task_id\":\"") + task_id + "\"}"),
-                      rsp),
+                      "/tasks/runtime/graph/query", (std::string("{\"task_id\":\"") + task_id + "\"}"), rsp),
                   error::OK);
         rapidjson::Document graph_doc;
         graph_doc.Parse(rsp.c_str());
@@ -2190,7 +2198,8 @@ int main() {
             MakeSqlClassifyRoute(),
             {"POST", "/scheduler/stream/execute",
              [](const std::string&, const std::string&, std::string& rsp) {
-                 rsp = R"({"runtime_task_id":"stream_payload_guard_001","runtime_kind":"group","group_mode":"dag","node_count":2})";
+                 rsp =
+                     R"({"runtime_task_id":"stream_payload_guard_001","runtime_kind":"group","group_mode":"dag","node_count":2})";
                  return error::OK;
              }},
         });
@@ -2205,11 +2214,12 @@ int main() {
 
         auto local_routes = CollectRoutes(&p);
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"execution_kind":"group","group_mode":"dag","sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid;SELECT * FROM stream.mid USING builtin.passthrough_stream INTO stream.out;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"execution_kind":"group","group_mode":"dag","sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid;SELECT * FROM stream.mid USING builtin.passthrough_stream INTO stream.out;"})",
+                rsp),
+            error::OK);
         rapidjson::Document exec_doc;
         exec_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!exec_doc.HasParseError() && exec_doc.IsObject());
@@ -2217,8 +2227,7 @@ int main() {
         const std::string task_id = exec_doc["task_id"].GetString();
         ASSERT_TRUE(DeleteTaskSqlPayload(sql_payload_db, task_id));
 
-        ASSERT_EQ(local_routes["POST:/tasks/detail"](
-                      "/tasks/detail", MakeTaskIdReq(task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/detail"]("/tasks/detail", MakeTaskIdReq(task_id), rsp),
                   error::INTERNAL_ERROR);
         rapidjson::Document detail_doc;
         detail_doc.Parse(rsp.c_str());
@@ -2227,9 +2236,7 @@ int main() {
         ASSERT_EQ(std::string(detail_doc["error_code"].GetString()), "TASK_SQL_PAYLOAD_INVALID");
 
         ASSERT_EQ(local_routes["POST:/tasks/runtime/graph/query"](
-                      "/tasks/runtime/graph/query",
-                      (std::string("{\"task_id\":\"") + task_id + "\"}"),
-                      rsp),
+                      "/tasks/runtime/graph/query", (std::string("{\"task_id\":\"") + task_id + "\"}"), rsp),
                   error::INTERNAL_ERROR);
         rapidjson::Document graph_doc;
         graph_doc.Parse(rsp.c_str());
@@ -2277,7 +2284,8 @@ int main() {
                  ASSERT_TRUE(!d.HasParseError() && d.IsObject());
                  ASSERT_TRUE(d.HasMember("sql") && d["sql"].IsString());
                  batch_execute_calls.fetch_add(1);
-                 rsp = R"({"status":"completed","rows":0,"result_row_count":0,"result_target":"dataframe.tmp","data":[]})";
+                 rsp =
+                     R"({"status":"completed","rows":0,"result_row_count":0,"result_target":"dataframe.tmp","data":[]})";
                  return error::OK;
              }},
             {"POST", "/scheduler/stream/execute",
@@ -2315,9 +2323,7 @@ int main() {
         std::string rsp;
 
         ASSERT_EQ(local_routes["POST:/tasks/sql/classify"](
-                      "/tasks/sql/classify",
-                      R"({"sql":"SELECT * FROM sqlite.local.src INTO dataframe.tmp"})",
-                      rsp),
+                      "/tasks/sql/classify", R"({"sql":"SELECT * FROM sqlite.local.src INTO dataframe.tmp"})", rsp),
                   error::OK);
         rapidjson::Document classify_batch;
         classify_batch.Parse(rsp.c_str());
@@ -2325,22 +2331,24 @@ int main() {
         ASSERT_TRUE(classify_batch.HasMember("task_kind") && classify_batch["task_kind"].IsString());
         ASSERT_EQ(std::string(classify_batch["task_kind"].GetString()), "batch");
 
-        ASSERT_EQ(local_routes["POST:/tasks/sql/classify"](
-                      "/tasks/sql/classify",
-                      R"({"sql":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/sql/classify"](
+                "/tasks/sql/classify",
+                R"({"sql":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
+                rsp),
+            error::OK);
         rapidjson::Document classify_stream;
         classify_stream.Parse(rsp.c_str());
         ASSERT_TRUE(!classify_stream.HasParseError() && classify_stream.IsObject());
         ASSERT_TRUE(classify_stream.HasMember("task_kind") && classify_stream["task_kind"].IsString());
         ASSERT_EQ(std::string(classify_stream["task_kind"].GetString()), "stream");
 
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
-                      "/tasks/batch/execute",
-                      R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","mode":"async"})",
-                      rsp),
-                  error::BAD_REQUEST);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/batch/execute"](
+                "/tasks/batch/execute",
+                R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc","mode":"async"})",
+                rsp),
+            error::BAD_REQUEST);
         rapidjson::Document batch_err;
         batch_err.Parse(rsp.c_str());
         ASSERT_TRUE(!batch_err.HasParseError() && batch_err.IsObject());
@@ -2348,11 +2356,10 @@ int main() {
         ASSERT_EQ(std::string(batch_err["error_code"].GetString()), "STREAM_SQL_USE_STREAM_API");
         ASSERT_EQ(batch_execute_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp"})",
-                      rsp),
-                  error::BAD_REQUEST);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute", R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp"})", rsp),
+            error::BAD_REQUEST);
         rapidjson::Document stream_err;
         stream_err.Parse(rsp.c_str());
         ASSERT_TRUE(!stream_err.HasParseError() && stream_err.IsObject());
@@ -2362,30 +2369,28 @@ int main() {
 
         ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
                       "/tasks/batch/execute",
-                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp","mode":"sync"})",
-                      rsp),
+                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp","mode":"sync"})", rsp),
                   error::OK);
         ASSERT_EQ(batch_execute_calls.load(), 1);
 
         ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
                       "/tasks/batch/execute",
-                      R"({"sql":"SELECT * FROM sqlite.local.src INTO dataframe.tmp","mode":"sync"})",
-                      rsp),
+                      R"({"sql":"SELECT * FROM sqlite.local.src INTO dataframe.tmp","mode":"sync"})", rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("sql_text") != std::string::npos);
 
         ASSERT_EQ(local_routes["POST:/tasks/batch/execute"](
                       "/tasks/batch/execute",
-                      R"({"sqls":["SELECT * FROM sqlite.local.src INTO dataframe.tmp"],"mode":"sync"})",
-                      rsp),
+                      R"({"sqls":["SELECT * FROM sqlite.local.src INTO dataframe.tmp"],"mode":"sync"})", rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("sql_text") != std::string::npos);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
+                rsp),
+            error::OK);
         ASSERT_EQ(stream_execute_calls.load(), 1);
         ASSERT_TRUE(classify_calls.load() >= 4);
 
@@ -2456,19 +2461,19 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/stream/execute"](
+                "/tasks/stream/execute",
+                R"({"sql_text":"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc"})",
+                rsp),
+            error::OK);
         rapidjson::Document exec_doc;
         exec_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!exec_doc.HasParseError() && exec_doc.IsObject());
         ASSERT_TRUE(exec_doc.HasMember("task_id") && exec_doc["task_id"].IsString());
         const std::string task_id = exec_doc["task_id"].GetString();
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/status"](
-                      "/tasks/stream/status", MakeTaskIdReq(task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/stream/status"]("/tasks/stream/status", MakeTaskIdReq(task_id), rsp),
                   error::OK);
         rapidjson::Document status_doc;
         status_doc.Parse(rsp.c_str());
@@ -2477,8 +2482,7 @@ int main() {
         ASSERT_TRUE(status_doc.HasMember("error_code") && status_doc["error_code"].IsString());
         ASSERT_EQ(std::string(status_doc["error_code"].GetString()), "STREAM_GROUP_TIMEOUT");
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/stop"](
-                      "/tasks/stream/stop", MakeTaskIdReq(task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/stream/stop"]("/tasks/stream/stop", MakeTaskIdReq(task_id), rsp),
                   error::OK);
         rapidjson::Document stop_doc;
         stop_doc.Parse(rsp.c_str());
@@ -2595,15 +2599,14 @@ int main() {
         ASSERT_TRUE(local_routes.count("POST:/tasks/stream/stop") == 1);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({
+        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"]("/tasks/stream/execute",
+                                                             R"({
                           "execution_kind":"group",
                           "group_mode":"dag",
                           "timeout_s":30,
                           "sql_text":"SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid;SELECT * FROM stream.mid USING builtin.passthrough_stream INTO stream.out;"
                       })",
-                      rsp),
+                                                             rsp),
                   error::OK);
         rapidjson::Document submit_doc;
         submit_doc.Parse(rsp.c_str());
@@ -2619,16 +2622,16 @@ int main() {
         const std::string group_task_id = submit_doc["task_id"].GetString();
         ASSERT_TRUE(!group_task_id.empty());
 
-        ASSERT_EQ(local_routes["POST:/tasks/detail"](
-                      "/tasks/detail", MakeTaskIdReq(group_task_id), rsp),
-                  error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/detail"]("/tasks/detail", MakeTaskIdReq(group_task_id), rsp), error::OK);
         rapidjson::Document detail_doc;
         detail_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!detail_doc.HasParseError() && detail_doc.IsObject());
         ASSERT_TRUE(detail_doc.HasMember("sql_text") && detail_doc["sql_text"].IsString());
         const std::string detail_sql = detail_doc["sql_text"].GetString();
-        ASSERT_TRUE(detail_sql.find("SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid") != std::string::npos);
-        ASSERT_TRUE(detail_sql.find("SELECT * FROM stream.mid USING builtin.passthrough_stream INTO stream.out") != std::string::npos);
+        ASSERT_TRUE(detail_sql.find("SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid") !=
+                    std::string::npos);
+        ASSERT_TRUE(detail_sql.find("SELECT * FROM stream.mid USING builtin.passthrough_stream INTO stream.out") !=
+                    std::string::npos);
         ASSERT_TRUE(detail_sql.find("[group]") == std::string::npos);
 
         ASSERT_EQ(local_routes["POST:/tasks/list"]("/tasks/list", "{}", rsp), error::OK);
@@ -2643,15 +2646,15 @@ int main() {
             found_group_task = true;
             ASSERT_TRUE(item.HasMember("sql_text") && item["sql_text"].IsString());
             const std::string list_sql = item["sql_text"].GetString();
-            ASSERT_TRUE(list_sql.find("SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid") != std::string::npos);
+            ASSERT_TRUE(list_sql.find("SELECT * FROM ring.in USING builtin.passthrough_stream INTO stream.mid") !=
+                        std::string::npos);
             ASSERT_TRUE(list_sql.find("[group]") == std::string::npos);
             ASSERT_TRUE(item.HasMember("task_kind") && item["task_kind"].IsString());
             ASSERT_EQ(std::string(item["task_kind"].GetString()), "stream");
         }
         ASSERT_TRUE(found_group_task);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/status"](
-                      "/tasks/stream/status", MakeTaskIdReq(group_task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/stream/status"]("/tasks/stream/status", MakeTaskIdReq(group_task_id), rsp),
                   error::OK);
         rapidjson::Document status_doc;
         status_doc.Parse(rsp.c_str());
@@ -2663,8 +2666,7 @@ int main() {
         ASSERT_TRUE(status_doc.HasMember("share_sets") && status_doc["share_sets"].IsArray());
         ASSERT_TRUE(status_doc.HasMember("resolved_sources") && status_doc["resolved_sources"].IsArray());
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/stop"](
-                      "/tasks/stream/stop", MakeTaskIdReq(group_task_id), rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/stream/stop"]("/tasks/stream/stop", MakeTaskIdReq(group_task_id), rsp),
                   error::OK);
         rapidjson::Document stop_doc;
         stop_doc.Parse(rsp.c_str());
@@ -2678,9 +2680,7 @@ int main() {
         ASSERT_EQ(stream_stop_calls.load(), 1);
         ASSERT_EQ(classify_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/delete"](
-                      "/tasks/delete", MakeTaskIdReq(group_task_id), rsp),
-                  error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/delete"]("/tasks/delete", MakeTaskIdReq(group_task_id), rsp), error::OK);
         ASSERT_EQ(p.Stop(), 0);
     }
 
@@ -2716,51 +2716,47 @@ int main() {
         ASSERT_TRUE(local_routes.count("POST:/tasks/stream/execute") == 1);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({
+        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"]("/tasks/stream/execute",
+                                                             R"({
                           "execution_kind":"group",
                           "group_mode":"dag",
                           "sql_text":"SELECT * FROM ring.a USING builtin.passthrough_stream INTO stream.b;SELECT * FROM stream.b USING builtin.passthrough_stream INTO stream.c;",
                           "dag":{"nodes":[]}
                       })",
-                      rsp),
+                                                             rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("STREAM_GROUP_SQL_TEXT_INVALID") != std::string::npos);
         ASSERT_EQ(stream_execute_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({
+        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"]("/tasks/stream/execute",
+                                                             R"({
                           "execution_kind":"group",
                           "group_mode":"dag",
                           "sql_text":"SELECT * FROM ring.a USING builtin.passthrough_stream INTO stream.b;"
                       })",
-                      rsp),
+                                                             rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("STREAM_GROUP_SQL_TEXT_INVALID") != std::string::npos);
         ASSERT_EQ(stream_execute_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({
+        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"]("/tasks/stream/execute",
+                                                             R"({
                           "execution_kind":"single",
                           "group_mode":"dag",
                           "sql_text":"SELECT * FROM ring.a USING builtin.passthrough_stream INTO stream.b"
                       })",
-                      rsp),
+                                                             rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("STREAM_GROUP_SQL_TEXT_INVALID") != std::string::npos);
         ASSERT_EQ(stream_execute_calls.load(), 0);
         ASSERT_EQ(classify_calls.load(), 0);
 
-        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"](
-                      "/tasks/stream/execute",
-                      R"({
+        ASSERT_EQ(local_routes["POST:/tasks/stream/execute"]("/tasks/stream/execute",
+                                                             R"({
                           "execution_kind":"single",
                           "sql_text":"SELECT * FROM ring.a USING builtin.passthrough_stream INTO stream.b;SELECT * FROM ring.c USING builtin.passthrough_stream INTO stream.d;"
                       })",
-                      rsp),
+                                                             rsp),
                   error::BAD_REQUEST);
         ASSERT_TRUE(rsp.find("STREAM_GROUP_SQL_TEXT_INVALID") != std::string::npos);
         ASSERT_EQ(stream_execute_calls.load(), 0);
@@ -2808,10 +2804,7 @@ int main() {
         ASSERT_TRUE(local_routes.count("POST:/tasks/sql/analyze") == 1);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/sql/analyze"](
-                      "/tasks/sql/analyze",
-                      R"({"sql":"SELECT 1"})",
-                      rsp),
+        ASSERT_EQ(local_routes["POST:/tasks/sql/analyze"]("/tasks/sql/analyze", R"({"sql":"SELECT 1"})", rsp),
                   error::BAD_REQUEST);
         rapidjson::Document invalid_req_doc;
         invalid_req_doc.Parse(rsp.c_str());
@@ -2819,11 +2812,12 @@ int main() {
         ASSERT_TRUE(invalid_req_doc.HasMember("error_code") && invalid_req_doc["error_code"].IsString());
         ASSERT_EQ(std::string(invalid_req_doc["error_code"].GetString()), "SQL_TEXT_INVALID");
 
-        ASSERT_EQ(local_routes["POST:/tasks/sql/analyze"](
-                      "/tasks/sql/analyze",
-                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc;"})",
-                      rsp),
-                  error::OK);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/sql/analyze"](
+                "/tasks/sql/analyze",
+                R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.svc;"})",
+                rsp),
+            error::OK);
         rapidjson::Document ok_doc;
         ok_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!ok_doc.HasParseError() && ok_doc.IsObject());
@@ -2838,11 +2832,9 @@ int main() {
         ASSERT_TRUE(ok_doc.HasMember("task_kind") && ok_doc["task_kind"].IsString());
         ASSERT_EQ(std::string(ok_doc["task_kind"].GetString()), "mixed");
 
-        ASSERT_EQ(local_routes["POST:/tasks/sql/analyze"](
-                      "/tasks/sql/analyze",
-                      R"({"sql_text":"SELECT 1;;SELECT 2;"})",
-                      rsp),
-                  error::BAD_REQUEST);
+        ASSERT_EQ(
+            local_routes["POST:/tasks/sql/analyze"]("/tasks/sql/analyze", R"({"sql_text":"SELECT 1;;SELECT 2;"})", rsp),
+            error::BAD_REQUEST);
         rapidjson::Document split_err_doc;
         split_err_doc.Parse(rsp.c_str());
         ASSERT_TRUE(!split_err_doc.HasParseError() && split_err_doc.IsObject());
@@ -2853,8 +2845,7 @@ int main() {
 
         ASSERT_EQ(local_routes["POST:/tasks/sql/analyze"](
                       "/tasks/sql/analyze",
-                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT BROKEN;"})",
-                      rsp),
+                      R"({"sql_text":"SELECT * FROM sqlite.local.src INTO dataframe.tmp;SELECT BROKEN;"})", rsp),
                   error::BAD_REQUEST);
         rapidjson::Document classify_err_doc;
         classify_err_doc.Parse(rsp.c_str());
@@ -2885,11 +2876,11 @@ int main() {
 
         std::string rsp;
         for (int i = 0; i < 4; ++i) {
-            ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"sync"})", rsp), error::OK);
+            ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                                R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
+                      error::OK);
         }
-        ASSERT_TRUE(WaitUntil([&]() {
-            return CountTasks(retention_count_db) == 2;
-        }, 4000, 100));
+        ASSERT_TRUE(WaitUntil([&]() { return CountTasks(retention_count_db) == 2; }, 4000, 100));
         ASSERT_EQ(p.Stop(), 0);
     }
 
@@ -2909,7 +2900,9 @@ int main() {
         auto local_routes = CollectRoutes(&p);
 
         std::string rsp;
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"sync"})", rsp), error::OK);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
+                  error::OK);
         rapidjson::Document first_submit;
         first_submit.Parse(rsp.c_str());
         ASSERT_TRUE(!first_submit.HasParseError() && first_submit.IsObject());
@@ -2917,13 +2910,11 @@ int main() {
         ASSERT_TRUE(UpdateTaskCreatedAt(retention_days_db, old_task_id, "2000-01-01 00:00:00"));
 
         // 再创建一个终态任务，触发 retention 清理
-        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute", R"({"sql_text":"SELECT 1","mode":"sync"})", rsp), error::OK);
-        ASSERT_TRUE(WaitUntil([&]() {
-            return !TaskExists(retention_days_db, old_task_id);
-        }, 4000, 100));
-        ASSERT_TRUE(WaitUntil([&]() {
-            return CountTasks(retention_days_db) == 1;
-        }, 4000, 100));
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
+                  error::OK);
+        ASSERT_TRUE(WaitUntil([&]() { return !TaskExists(retention_days_db, old_task_id); }, 4000, 100));
+        ASSERT_TRUE(WaitUntil([&]() { return CountTasks(retention_days_db) == 1; }, 4000, 100));
         ASSERT_EQ(p.Stop(), 0);
     }
 

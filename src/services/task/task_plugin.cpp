@@ -15,17 +15,17 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
-#include <chrono>
-#include <cstdio>
 #include <algorithm>
 #include <cctype>
-#include <cstring>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <unordered_map>
 
-#include "task_store_sqlite.h"
 #include "task_sql_utils.h"
+#include "task_store_sqlite.h"
 
 namespace flowsql {
 namespace task {
@@ -40,7 +40,8 @@ int SavePublication(TaskStoreSqlite* store, const std::string& task_id, const ra
         response.HasMember(member) && response[member].IsObject() && response[member].HasMember("publication");
     const bool checks = response.HasMember("contract_checks") && response["contract_checks"].IsArray();
     const bool semantics = response.HasMember("semantic_context");
-    if (!publication && !checks && !semantics) return 0;
+    const bool results = response.HasMember("results") && response["results"].IsArray();
+    if (!publication && !checks && !semantics && !results) return 0;
     std::string previous;
     if (!store || store->GetResultSummary(task_id, &previous) != 0) return -1;
     rapidjson::Document summary(rapidjson::kObjectType);
@@ -49,6 +50,7 @@ int SavePublication(TaskStoreSqlite* store, const std::string& task_id, const ra
         if (!summary.IsObject()) return -1;
     }
     auto& allocator = summary.GetAllocator();
+    if (results) dataset::Set(summary, "results", dataset::Copy(response["results"], allocator), allocator);
     if (semantics) {
         for (const char* key : {"semantic_context", "result_columns"}) {
             if (summary.HasMember(key)) summary.RemoveMember(key);
@@ -115,20 +117,28 @@ void WritePublication(TaskStoreSqlite* store, const std::string& task_id,
 
 const char* TaskStatusToName(TaskStatus s) {
     switch (s) {
-        case TaskStatus::kPending: return "pending";
-        case TaskStatus::kRunning: return "running";
-        case TaskStatus::kCompleted: return "completed";
-        case TaskStatus::kFailed: return "failed";
-        case TaskStatus::kStopped: return "stopped";
-        case TaskStatus::kCancelled: return "cancelled";
-        case TaskStatus::kTimeout: return "timeout";
-        default: return "failed";
+        case TaskStatus::kPending:
+            return "pending";
+        case TaskStatus::kRunning:
+            return "running";
+        case TaskStatus::kCompleted:
+            return "completed";
+        case TaskStatus::kFailed:
+            return "failed";
+        case TaskStatus::kStopped:
+            return "stopped";
+        case TaskStatus::kCancelled:
+            return "cancelled";
+        case TaskStatus::kTimeout:
+            return "timeout";
+        default:
+            return "failed";
     }
 }
 
 int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 std::string BuildRuntimeGraphOperatorName(const SqlStatement& stmt) {
@@ -175,11 +185,8 @@ std::string NormalizeRuntimeGraphChannelName(const std::string& raw_name) {
     return name.substr(0, left);
 }
 
-std::string BuildLocalRuntimeGraph(const TaskRecord& rec,
-                                   const std::vector<std::string>& sqls,
-                                   uint64_t cursor,
-                                   bool include_events,
-                                   const std::string& runtime_kind) {
+std::string BuildLocalRuntimeGraph(const TaskRecord& rec, const std::vector<std::string>& sqls, uint64_t cursor,
+                                   bool include_events, const std::string& runtime_kind) {
     struct SqlView {
         std::vector<std::string> sources;
         std::string sink;
@@ -272,7 +279,8 @@ std::string BuildLocalRuntimeGraph(const TaskRecord& rec,
             edge.edge_kind = "data";
             edge.trigger = "on_data";
             edge.status = data_edge_status;
-            edge.rows = (i == sql_views.size() - 1) ? static_cast<uint64_t>(std::max<int64_t>(rec.result_row_count, 0)) : 0;
+            edge.rows =
+                (i == sql_views.size() - 1) ? static_cast<uint64_t>(std::max<int64_t>(rec.result_row_count, 0)) : 0;
             edges.push_back(std::move(edge));
         }
         Edge sink_edge;
@@ -282,7 +290,8 @@ std::string BuildLocalRuntimeGraph(const TaskRecord& rec,
         sink_edge.edge_kind = "data";
         sink_edge.trigger = "on_data";
         sink_edge.status = data_edge_status;
-        sink_edge.rows = (i == sql_views.size() - 1) ? static_cast<uint64_t>(std::max<int64_t>(rec.result_row_count, 0)) : 0;
+        sink_edge.rows =
+            (i == sql_views.size() - 1) ? static_cast<uint64_t>(std::max<int64_t>(rec.result_row_count, 0)) : 0;
         edges.push_back(std::move(sink_edge));
     }
     for (size_t i = 1; i < sql_views.size(); ++i) {
@@ -416,9 +425,7 @@ std::string BuildLocalRuntimeGraph(const TaskRecord& rec,
     return out.GetString();
 }
 
-bool LoadTaskSqlPayloadFromStore(TaskStoreSqlite* store,
-                                 const std::string& task_id,
-                                 std::string* raw_sql_text,
+bool LoadTaskSqlPayloadFromStore(TaskStoreSqlite* store, const std::string& task_id, std::string* raw_sql_text,
                                  std::vector<std::string>* sqls) {
     if (!store || task_id.empty() || !raw_sql_text || !sqls) return false;
     std::string sqls_json;
@@ -506,9 +513,7 @@ int TaskPlugin::EnsureDb() {
     return store_->Open(options);
 }
 
-int TaskPlugin::CleanupOrphans() {
-    return store_ ? store_->CleanupOrphans() : -1;
-}
+int TaskPlugin::CleanupOrphans() { return store_ ? store_->CleanupOrphans() : -1; }
 
 int TaskPlugin::Start() {
     if (EnsureDb() != 0) return -1;
@@ -538,14 +543,22 @@ int TaskPlugin::Stop() {
 
 const char* TaskPlugin::StatusName(TaskStatus s) {
     switch (s) {
-        case TaskStatus::kPending: return "pending";
-        case TaskStatus::kRunning: return "running";
-        case TaskStatus::kCompleted: return "completed";
-        case TaskStatus::kFailed: return "failed";
-        case TaskStatus::kStopped: return "stopped";
-        case TaskStatus::kCancelled: return "cancelled";
-        case TaskStatus::kTimeout: return "timeout";
-        default: return "failed";
+        case TaskStatus::kPending:
+            return "pending";
+        case TaskStatus::kRunning:
+            return "running";
+        case TaskStatus::kCompleted:
+            return "completed";
+        case TaskStatus::kFailed:
+            return "failed";
+        case TaskStatus::kStopped:
+            return "stopped";
+        case TaskStatus::kCancelled:
+            return "cancelled";
+        case TaskStatus::kTimeout:
+            return "timeout";
+        default:
+            return "failed";
     }
 }
 
@@ -562,25 +575,30 @@ TaskStatus TaskPlugin::ParseStatus(const std::string& s) {
 
 const char* TaskPlugin::RuntimeStatusName(TaskStatus s) {
     switch (s) {
-        case TaskStatus::kPending: return "pending";
-        case TaskStatus::kRunning: return "running";
-        case TaskStatus::kStopped: return "stopped";
-        case TaskStatus::kCancelled: return "cancelled";
-        case TaskStatus::kFailed: return "failed";
-        case TaskStatus::kCompleted: return "completed";
-        case TaskStatus::kTimeout: return "timeout";
-        default: return "unknown";
+        case TaskStatus::kPending:
+            return "pending";
+        case TaskStatus::kRunning:
+            return "running";
+        case TaskStatus::kStopped:
+            return "stopped";
+        case TaskStatus::kCancelled:
+            return "cancelled";
+        case TaskStatus::kFailed:
+            return "failed";
+        case TaskStatus::kCompleted:
+            return "completed";
+        case TaskStatus::kTimeout:
+            return "timeout";
+        default:
+            return "unknown";
     }
 }
 
 TaskStatus TaskPlugin::MapStreamRuntimeStatus(const std::string& runtime_status) {
-    if (runtime_status == "submitted" ||
-        runtime_status == "pending" ||
-        runtime_status == "created") {
+    if (runtime_status == "submitted" || runtime_status == "pending" || runtime_status == "created") {
         return TaskStatus::kPending;
     }
-    if (runtime_status == "running" ||
-        runtime_status == "stopping") {
+    if (runtime_status == "running" || runtime_status == "stopping") {
         return TaskStatus::kRunning;
     }
     if (runtime_status == "stopped") return TaskStatus::kStopped;
@@ -590,13 +608,10 @@ TaskStatus TaskPlugin::MapStreamRuntimeStatus(const std::string& runtime_status)
 }
 
 TaskStatus TaskPlugin::MapBatchRuntimeStatus(const std::string& runtime_status) {
-    if (runtime_status == "submitted" ||
-        runtime_status == "pending" ||
-        runtime_status == "created") {
+    if (runtime_status == "submitted" || runtime_status == "pending" || runtime_status == "created") {
         return TaskStatus::kPending;
     }
-    if (runtime_status == "running" ||
-        runtime_status == "stopping") {
+    if (runtime_status == "running" || runtime_status == "stopping") {
         return TaskStatus::kRunning;
     }
     if (runtime_status == "stopped") return TaskStatus::kStopped;
@@ -608,31 +623,19 @@ TaskStatus TaskPlugin::MapBatchRuntimeStatus(const std::string& runtime_status) 
 }
 
 bool TaskPlugin::IsTerminal(TaskStatus s) {
-    return s == TaskStatus::kCompleted ||
-           s == TaskStatus::kFailed ||
-           s == TaskStatus::kStopped ||
-           s == TaskStatus::kCancelled ||
-           s == TaskStatus::kTimeout;
+    return s == TaskStatus::kCompleted || s == TaskStatus::kFailed || s == TaskStatus::kStopped ||
+           s == TaskStatus::kCancelled || s == TaskStatus::kTimeout;
 }
 
-int TaskPlugin::WriteTaskEvent(const std::string& task_id, const std::string& from_status,
-                               const std::string& to_status, const std::string& message) {
+int TaskPlugin::WriteTaskEvent(const std::string& task_id, const std::string& from_status, const std::string& to_status,
+                               const std::string& message) {
     return store_ ? store_->WriteTaskEvent(task_id, from_status, to_status, message) : -1;
 }
 
-int TaskPlugin::WriteDiagnostic(const std::string& task_id,
-                                int sql_index,
-                                const std::string& sql_text,
-                                int64_t duration_ms,
-                                int64_t source_rows,
-                                int64_t sink_rows,
+int TaskPlugin::WriteDiagnostic(const std::string& task_id, int sql_index, const std::string& sql_text,
+                                int64_t duration_ms, int64_t source_rows, int64_t sink_rows,
                                 const std::string& operator_chain) {
-    return store_ ? store_->WriteDiagnostic(task_id,
-                                            sql_index,
-                                            sql_text,
-                                            duration_ms,
-                                            source_rows,
-                                            sink_rows,
+    return store_ ? store_->WriteDiagnostic(task_id, sql_index, sql_text, duration_ms, source_rows, sink_rows,
                                             operator_chain)
                   : -1;
 }
@@ -679,8 +682,8 @@ int32_t TaskPlugin::ClassifySqlTaskKindViaScheduler(const std::string& sql, std:
 
     rapidjson::Document classify_doc;
     classify_doc.Parse(classify_rsp.c_str());
-    if (classify_doc.HasParseError() || !classify_doc.IsObject() ||
-        !classify_doc.HasMember("task_kind") || !classify_doc["task_kind"].IsString()) {
+    if (classify_doc.HasParseError() || !classify_doc.IsObject() || !classify_doc.HasMember("task_kind") ||
+        !classify_doc["task_kind"].IsString()) {
         if (err_rsp) *err_rsp = BuildErrorJson("invalid scheduler classify response");
         return error::INTERNAL_ERROR;
     }
@@ -704,8 +707,7 @@ int TaskPlugin::UpdateRuntimeTaskId(const std::string& task_id, const std::strin
     return store_ ? store_->UpdateRuntimeTaskId(task_id, runtime_task_id) : -1;
 }
 
-int TaskPlugin::UpdateTaskKindAndRuntimeId(const std::string& task_id,
-                                           const std::string& task_kind,
+int TaskPlugin::UpdateTaskKindAndRuntimeId(const std::string& task_id, const std::string& task_kind,
                                            const std::string& runtime_task_id) {
     return store_ ? store_->UpdateTaskKindAndRuntimeId(task_id, task_kind, runtime_task_id) : -1;
 }
@@ -716,14 +718,9 @@ int TaskPlugin::CreateTask(const std::string& request_sql, std::string* task_id)
     return CreateTaskInternal(request_sql, request_sql, BuildSqlsJson({request_sql}), 1, 0, task_id);
 }
 
-int TaskPlugin::CreateTaskInternal(const std::string& request_sql,
-                                   const std::string& raw_sql_text,
-                                   const std::string& sqls_json,
-                                   int sql_count,
-                                   int timeout_s,
-                                   std::string* task_id,
-                                   const std::string& task_kind,
-                                   const std::string& runtime_task_id) {
+int TaskPlugin::CreateTaskInternal(const std::string& request_sql, const std::string& raw_sql_text,
+                                   const std::string& sqls_json, int sql_count, int timeout_s, std::string* task_id,
+                                   const std::string& task_kind, const std::string& runtime_task_id) {
     if (!task_id || request_sql.empty() || raw_sql_text.empty() || sqls_json.empty() || sql_count <= 0) return -1;
     if (EnsureDb() != 0) return -1;
     const std::string id = MakeNowTaskId(++seq_);
@@ -752,14 +749,9 @@ void TaskPlugin::CleanupIntermediateChannels(const std::set<std::string>& channe
     }
 }
 
-int TaskPlugin::UpdateStatus(const std::string& task_id,
-                             TaskStatus new_status,
-                             const std::string& error_code,
-                             const std::string& error_message,
-                             const std::string& error_stage,
-                             int64_t result_row_count,
-                             int64_t result_col_count,
-                             const std::string& result_target) {
+int TaskPlugin::UpdateStatus(const std::string& task_id, TaskStatus new_status, const std::string& error_code,
+                             const std::string& error_message, const std::string& error_stage, int64_t result_row_count,
+                             int64_t result_col_count, const std::string& result_target) {
     if (!store_) return -1;
     TaskStoreSqlite::TaskStatusUpdate update;
     update.task_id = task_id;
@@ -777,30 +769,66 @@ int TaskPlugin::GetTask(const std::string& task_id, TaskRecord* out) {
     return store_ ? store_->GetTask(task_id, out) : -1;
 }
 
-int TaskPlugin::ListTasks(int page,
-                          int page_size,
-                          const std::string& status_filter,
-                          std::vector<TaskRecord>* items,
+int TaskPlugin::ListTasks(int page, int page_size, const std::string& status_filter, std::vector<TaskRecord>* items,
                           int64_t* total) {
     return store_ ? store_->ListTasks(page, page_size, status_filter, items, total) : -1;
 }
 
-int TaskPlugin::ListTasksByKind(const std::string& task_kind,
-                                int page,
-                                int page_size,
-                                const std::string& status_filter,
-                                std::vector<TaskRecord>* items,
-                                int64_t* total) {
+int TaskPlugin::ListTasksByKind(const std::string& task_kind, int page, int page_size, const std::string& status_filter,
+                                std::vector<TaskRecord>* items, int64_t* total) {
     return store_ ? store_->ListTasksByKind(task_kind, page, page_size, status_filter, items, total) : -1;
 }
 
 int TaskPlugin::DeleteTask(const std::string& task_id) {
-    return store_ ? store_->DeleteTask(task_id) : -1;
+    if (!store_) return -1;
+    dataset::Json request(rapidjson::kObjectType);
+    dataset::Set(request, "operation", "retire", request.GetAllocator());
+    dataset::Set(request, "execution_id", task_id, request.GetAllocator());
+    std::string response;
+    const auto cleanup = scheduler_client_.QueryTaskResults(dataset::Encode(request), &response);
+    if (cleanup != 0) LOG_ERROR("result cleanup pending until retention: task=%s", task_id.c_str());
+    return store_->DeleteTask(task_id);
 }
 
-int TaskPlugin::RunRetentionCleanup() {
-    return store_ ? store_->RunRetentionCleanup() : -1;
+void TaskPlugin::WriteResults(const std::string& task_id, rapidjson::Writer<rapidjson::StringBuffer>& writer) {
+    dataset::Json request(rapidjson::kObjectType), result;
+    dataset::Set(request, "operation", "list", request.GetAllocator());
+    dataset::Set(request, "execution_id", task_id, request.GetAllocator());
+    std::string response;
+    const auto rc = scheduler_client_.QueryTaskResults(dataset::Encode(request), &response);
+    if (rc != 0 && store_) store_->GetResultSummary(task_id, &response);
+    result.Parse(response.c_str());
+    writer.Key("results");
+    if (result.IsObject() && result.HasMember("results") && result["results"].IsArray())
+        result["results"].Accept(writer);
+    else {
+        writer.StartArray();
+        writer.EndArray();
+    }
+    writer.Key("result_state");
+    writer.String(rc == 0 ? "available" : "unavailable");
 }
+
+int32_t TaskPlugin::HandleResultQuery(const std::string& uri, const std::string& request, std::string& response) {
+    dataset::Json input;
+    input.Parse(request.c_str());
+    if (!input.IsObject() || dataset::Get(input, "task_id").empty() || input.HasMember("execution_id") ||
+        input.HasMember("operation")) {
+        response = BuildErrorJson("task_id required; execution identity is server owned");
+        return error::BAD_REQUEST;
+    }
+    TaskRecord task;
+    if (GetTask(dataset::Get(input, "task_id"), &task)) {
+        response = BuildErrorJson("task not found");
+        return error::NOT_FOUND;
+    }
+    input.RemoveMember("task_id");
+    dataset::Set(input, "execution_id", task.task_id, input.GetAllocator());
+    dataset::Set(input, "operation", uri.substr(uri.find_last_of('/') + 1), input.GetAllocator());
+    return scheduler_client_.QueryTaskResults(dataset::Encode(input), &response);
+}
+
+int TaskPlugin::RunRetentionCleanup() { return store_ ? store_->RunRetentionCleanup() : -1; }
 
 void TaskPlugin::TimeoutLoop() {
     auto last_retention_run = std::chrono::steady_clock::now();
@@ -878,8 +906,8 @@ int TaskPlugin::ExecuteOneTask(const std::string& task_id, std::string* execute_
             return 0;
         }
         if (cancel_requested) {
-            const int urc = UpdateStatus(task_id, TaskStatus::kCancelled, "CANCELLED",
-                                         "cancelled by user", "cancel", 0, 0, "");
+            const int urc =
+                UpdateStatus(task_id, TaskStatus::kCancelled, "CANCELLED", "cancelled by user", "cancel", 0, 0, "");
             CleanupIntermediateChannels(intermediate_channels);
             return urc == 0 ? 0 : urc;
         }
@@ -894,19 +922,25 @@ int TaskPlugin::ExecuteOneTask(const std::string& task_id, std::string* execute_
         req_w.StartObject();
         req_w.Key("sql");
         req_w.String(sqls[i].c_str());
+        req_w.Key("execution_id");
+        req_w.String(task_id.c_str());
+        req_w.Key("statement_index");
+        req_w.Uint(static_cast<unsigned>(i));
         req_w.EndObject();
 
         std::string rsp;
         int32_t rc = scheduler_client_.ExecuteBatch(req_buf.GetString(), &rsp);
         if (rc != error::OK) {
             const auto sql_end = std::chrono::steady_clock::now();
-            const int64_t duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(sql_end - sql_start).count();
+            const int64_t duration_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(sql_end - sql_start).count();
             rapidjson::Document d;
             d.Parse(rsp.c_str());
             std::string err = "execution failed";
             std::string err_code = "EXECUTION_FAILED";
             std::string err_stage = "execute";
-            if (!d.HasParseError() && d.IsObject() && d.HasMember("error") && d["error"].IsString()) err = d["error"].GetString();
+            if (!d.HasParseError() && d.IsObject() && d.HasMember("error") && d["error"].IsString())
+                err = d["error"].GetString();
             if (!d.HasParseError() && d.IsObject() && d.HasMember("error") && d["error"].IsObject()) {
                 const auto& issue = d["error"];
                 if (issue.HasMember("code") && issue["code"].IsString()) err_code = issue["code"].GetString();
@@ -960,8 +994,6 @@ int TaskPlugin::ExecuteOneTask(const std::string& task_id, std::string* execute_
         int64_t rows = 0;
         int64_t cols = 0;
         std::string result_target;
-        int64_t derived_rows = 0;
-        int64_t derived_cols = 0;
         if (!d.HasParseError() && d.IsObject() && d.HasMember("result_row_count") && d["result_row_count"].IsInt64()) {
             rows = d["result_row_count"].GetInt64();
         } else if (!d.HasParseError() && d.IsObject() && d.HasMember("rows") && d["rows"].IsInt64()) {
@@ -975,24 +1007,6 @@ int TaskPlugin::ExecuteOneTask(const std::string& task_id, std::string* execute_
         if (!d.HasParseError() && d.IsObject() && d.HasMember("result_target") && d["result_target"].IsString()) {
             result_target = d["result_target"].GetString();
         }
-        if (!d.HasParseError() && d.IsObject() && d.HasMember("data")) {
-            const auto& data = d["data"];
-            if (data.IsObject()) {
-                if (data.HasMember("columns") && data["columns"].IsArray()) {
-                    derived_cols = static_cast<int64_t>(data["columns"].Size());
-                }
-                if (data.HasMember("data") && data["data"].IsArray()) {
-                    derived_rows = static_cast<int64_t>(data["data"].Size());
-                }
-            } else if (data.IsArray()) {
-                derived_rows = static_cast<int64_t>(data.Size());
-                if (data.Size() > 0 && data[0].IsObject()) {
-                    derived_cols = static_cast<int64_t>(data[0].MemberCount());
-                }
-            }
-        }
-        if (rows <= 0 && derived_rows > 0) rows = derived_rows;
-        cols = std::max<int64_t>(cols, derived_cols);
         (void)WriteDiagnostic(task_id, static_cast<int>(i), sqls[i], duration_ms, source_rows, rows, operator_chain);
 
         if (SavePublication(store_.get(), task_id, d, "result") != 0) {
@@ -1031,11 +1045,22 @@ int TaskPlugin::SyncBatchRuntimeTask(TaskRecord* rec) {
 
     rapidjson::Document runtime_doc;
     runtime_doc.Parse(scheduler_rsp.c_str());
-    if (runtime_doc.HasParseError() || !runtime_doc.IsObject() ||
-        !runtime_doc.HasMember("status") || !runtime_doc["status"].IsString()) {
+    if (runtime_doc.HasParseError() || !runtime_doc.IsObject() || !runtime_doc.HasMember("status") ||
+        !runtime_doc["status"].IsString()) {
         return error::INTERNAL_ERROR;
     }
 
+    dataset::Json result_request(rapidjson::kObjectType), listing;
+    dataset::Set(result_request, "operation", "list", result_request.GetAllocator());
+    dataset::Set(result_request, "execution_id", rec->task_id, result_request.GetAllocator());
+    std::string results_response;
+    const auto results_rc = scheduler_client_.QueryTaskResults(dataset::Encode(result_request), &results_response);
+    if (results_rc == 0) {
+        listing.Parse(results_response.c_str());
+        if (!listing.IsObject() || !listing.HasMember("results")) return error::INTERNAL_ERROR;
+        dataset::Set(runtime_doc, "results", dataset::Copy(listing["results"], runtime_doc.GetAllocator()),
+                     runtime_doc.GetAllocator());
+    }
     if (SavePublication(store_.get(), rec->task_id, runtime_doc, "managed_result") != 0) return error::INTERNAL_ERROR;
     const std::string runtime_status = runtime_doc["status"].GetString();
     const TaskStatus mapped = MapBatchRuntimeStatus(runtime_status);
@@ -1074,8 +1099,7 @@ int TaskPlugin::SyncBatchRuntimeTask(TaskRecord* rec) {
         should_update = true;
     }
     if ((mapped == TaskStatus::kFailed || mapped == TaskStatus::kTimeout) &&
-        (runtime_error_code != rec->error_code ||
-         runtime_error_message != rec->error_message ||
+        (runtime_error_code != rec->error_code || runtime_error_message != rec->error_message ||
          runtime_error_stage != rec->error_stage)) {
         should_update = true;
     }
@@ -1096,14 +1120,7 @@ int TaskPlugin::SyncBatchRuntimeTask(TaskRecord* rec) {
             err_msg = "cancelled by user";
             err_stage = "cancel";
         }
-        (void)UpdateStatus(rec->task_id,
-                           mapped,
-                           err_code,
-                           err_msg,
-                           err_stage,
-                           result_rows,
-                           result_cols,
-                           result_target);
+        (void)UpdateStatus(rec->task_id, mapped, err_code, err_msg, err_stage, result_rows, result_cols, result_target);
     }
     (void)GetTask(rec->task_id, rec);
     return 0;
@@ -1122,16 +1139,14 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
     }
 
     if (d.HasMember("sql") || d.HasMember("sqls")) {
-        rsp = BuildErrorWithCodeJson(
-            "batch execution accepts only sql_text/mode/timeout_s",
-            ErrorCodeId::kBatchSqlTextInvalid);
+        rsp = BuildErrorWithCodeJson("batch execution accepts only sql_text/mode/timeout_s",
+                                     ErrorCodeId::kBatchSqlTextInvalid);
         return error::BAD_REQUEST;
     }
 
     if (!d.HasMember("sql_text") || !d["sql_text"].IsString()) {
-        rsp = BuildErrorWithCodeJson(
-            "invalid request, expected {\"sql_text\":\"...\"}",
-            ErrorCodeId::kBatchSqlTextInvalid);
+        rsp = BuildErrorWithCodeJson("invalid request, expected {\"sql_text\":\"...\"}",
+                                     ErrorCodeId::kBatchSqlTextInvalid);
         return error::BAD_REQUEST;
     }
     const std::string sql_text(d["sql_text"].GetString(), d["sql_text"].GetStringLength());
@@ -1143,10 +1158,7 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
         split_err.message = "DESC is read-only; use describe-sql";
     if (!split_err.message.empty()) {
         const std::string err = "invalid request, sql_text invalid: " + split_err.message;
-        rsp = BuildErrorWithCodeAndSqlIndexJson(
-            err,
-            ErrorCodeId::kBatchSqlTextInvalid,
-            split_err.statement_index);
+        rsp = BuildErrorWithCodeAndSqlIndexJson(err, ErrorCodeId::kBatchSqlTextInvalid, split_err.statement_index);
         return error::BAD_REQUEST;
     }
 
@@ -1163,10 +1175,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
             return classify_rc;
         }
         if (task_kind == "stream") {
-            rsp = BuildErrorWithCodeAndSqlIndexJson(
-                "stream SQL must use /tasks/stream/execute",
-                ErrorCodeId::kStreamSqlUseStreamApi,
-                i);
+            rsp = BuildErrorWithCodeAndSqlIndexJson("stream SQL must use /tasks/stream/execute",
+                                                    ErrorCodeId::kStreamSqlUseStreamApi, i);
             return error::BAD_REQUEST;
         }
         if (requires_async && async_sql_index == sqls.size()) async_sql_index = i;
@@ -1179,9 +1189,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
             return error::BAD_REQUEST;
         }
         mode = d["mode"].GetString();
-        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
+        std::transform(mode.begin(), mode.end(), mode.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (mode != "sync" && mode != "async") {
             rsp = BuildErrorJson("invalid mode, expected sync|async");
             return error::BAD_REQUEST;
@@ -1210,12 +1219,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
     const std::string sqls_json = BuildSqlsJson(sqls);
 
     std::string task_id;
-    if (CreateTaskInternal(request_summary,
-                           sql_text,
-                           sqls_json,
-                           static_cast<int>(sqls.size()),
-                           timeout_s,
-                           &task_id) != 0) {
+    if (CreateTaskInternal(request_summary, sql_text, sqls_json, static_cast<int>(sqls.size()), timeout_s, &task_id) !=
+        0) {
         rsp = BuildErrorJson("failed to create task");
         return error::INTERNAL_ERROR;
     }
@@ -1239,14 +1244,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
         std::string submit_rsp;
         const int32_t submit_rc = scheduler_client_.SubmitBatch(submit_req_buf.GetString(), &submit_rsp);
         if (submit_rc != error::OK) {
-            (void)UpdateStatus(task_id,
-                               TaskStatus::kFailed,
-                               "SCHEDULER_UNAVAILABLE",
-                               "scheduler batch submit failed",
-                               "dispatch",
-                               0,
-                               0,
-                               "");
+            (void)UpdateStatus(task_id, TaskStatus::kFailed, "SCHEDULER_UNAVAILABLE", "scheduler batch submit failed",
+                               "dispatch", 0, 0, "");
             rsp = submit_rsp.empty() ? BuildErrorJson("scheduler batch submit failed") : submit_rsp;
             return submit_rc;
         }
@@ -1254,8 +1253,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
         rapidjson::Document submit_doc;
         submit_doc.Parse(submit_rsp.c_str());
         std::string runtime_task_id = task_id;
-        if (!submit_doc.HasParseError() && submit_doc.IsObject() &&
-            submit_doc.HasMember("runtime_task_id") && submit_doc["runtime_task_id"].IsString()) {
+        if (!submit_doc.HasParseError() && submit_doc.IsObject() && submit_doc.HasMember("runtime_task_id") &&
+            submit_doc["runtime_task_id"].IsString()) {
             runtime_task_id = submit_doc["runtime_task_id"].GetString();
         }
         if (runtime_task_id.empty()) runtime_task_id = task_id;
@@ -1320,44 +1319,10 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
     w.Key("result_target");
     w.String(rec.result_target.c_str());
     WritePublication(store_.get(), task_id, w);
-    if (exec_doc.IsObject() && exec_doc.HasMember("result_values")) {
-        w.Key("result_values");
-        exec_doc["result_values"].Accept(w);
-    }
+    WriteResults(task_id, w);
     w.Key("rows");
     w.Int64(rec.result_row_count);
-    if (rec.status == TaskStatus::kCompleted) {
-        w.Key("data");
-        if (!exec_doc.HasParseError() && exec_doc.IsObject() && exec_doc.HasMember("data") && exec_doc["data"].IsArray()) {
-            exec_doc["data"].Accept(w);
-        } else if (!exec_doc.HasParseError() && exec_doc.IsObject() && exec_doc.HasMember("data") && exec_doc["data"].IsObject()) {
-            const auto& df = exec_doc["data"];
-            if (df.HasMember("columns") && df["columns"].IsArray() && df.HasMember("data") && df["data"].IsArray()) {
-                const auto& cols = df["columns"];
-                const auto& rows = df["data"];
-                w.StartArray();
-                for (rapidjson::SizeType r = 0; r < rows.Size(); ++r) {
-                    if (!rows[r].IsArray()) continue;
-                    const auto& row = rows[r];
-                    const rapidjson::SizeType n = std::min(cols.Size(), row.Size());
-                    w.StartObject();
-                    for (rapidjson::SizeType i = 0; i < n; ++i) {
-                        if (!cols[i].IsString()) continue;
-                        w.Key(cols[i].GetString());
-                        row[i].Accept(w);
-                    }
-                    w.EndObject();
-                }
-                w.EndArray();
-            } else {
-                w.StartArray();
-                w.EndArray();
-            }
-        } else {
-            w.StartArray();
-            w.EndArray();
-        }
-    } else if (rec.status == TaskStatus::kFailed) {
+    if (rec.status == TaskStatus::kFailed) {
         w.Key("error");
         if (structured_error)
             exec_doc["error"].Accept(w);
@@ -1503,9 +1468,12 @@ int32_t TaskPlugin::HandleSqlAnalyze(const std::string&, const std::string& req,
         has_stream = has_stream || (kind == "stream");
     }
     std::string task_kind = "unknown";
-    if (has_batch && has_stream) task_kind = "mixed";
-    else if (has_stream) task_kind = "stream";
-    else if (has_batch) task_kind = "batch";
+    if (has_batch && has_stream)
+        task_kind = "mixed";
+    else if (has_stream)
+        task_kind = "stream";
+    else if (has_batch)
+        task_kind = "batch";
 
     rapidjson::StringBuffer out;
     rapidjson::Writer<rapidjson::StringBuffer> w(out);
@@ -1639,6 +1607,7 @@ int32_t TaskPlugin::HandleDetail(const std::string&, const std::string& req, std
         return error::INTERNAL_ERROR;
     }
     WritePublication(store_.get(), rec.task_id, w);
+    WriteResults(rec.task_id, w);
     w.Key("rows_affected");
     w.Int64(rec.result_row_count);
     w.Key("sql_text");
@@ -1767,6 +1736,8 @@ int32_t TaskPlugin::HandleCancel(const std::string&, const std::string& req, std
         stop_req_w.StartObject();
         stop_req_w.Key("runtime_task_id");
         stop_req_w.String(rec.runtime_task_id.c_str());
+        stop_req_w.Key("mode");
+        stop_req_w.String("cancel");
         stop_req_w.EndObject();
 
         std::string stop_rsp;
@@ -1814,11 +1785,8 @@ int32_t TaskPlugin::HandleCancel(const std::string&, const std::string& req, std
             return error::INTERNAL_ERROR;
         }
         const TaskStatus mapped = MapBatchRuntimeStatus(runtime_status);
-        if (mapped == TaskStatus::kStopped ||
-            mapped == TaskStatus::kCancelled ||
-            mapped == TaskStatus::kFailed ||
-            mapped == TaskStatus::kTimeout ||
-            mapped == TaskStatus::kCompleted) {
+        if (mapped == TaskStatus::kStopped || mapped == TaskStatus::kCancelled || mapped == TaskStatus::kFailed ||
+            mapped == TaskStatus::kTimeout || mapped == TaskStatus::kCompleted) {
             std::string err_code;
             std::string err_message;
             std::string err_stage;
@@ -1831,13 +1799,7 @@ int32_t TaskPlugin::HandleCancel(const std::string&, const std::string& req, std
                 err_message = runtime_error_message;
                 err_stage = runtime_error_stage;
             }
-            (void)UpdateStatus(task_id,
-                               mapped,
-                               err_code,
-                               err_message,
-                               err_stage,
-                               result_rows,
-                               result_cols,
+            (void)UpdateStatus(task_id, mapped, err_code, err_message, err_stage, result_rows, result_cols,
                                result_target);
         } else {
             (void)WriteTaskEvent(task_id, StatusName(rec.status), StatusName(rec.status), "CANCEL_REQUESTED");
@@ -1869,8 +1831,8 @@ int32_t TaskPlugin::HandleCancel(const std::string&, const std::string& req, std
     }
 
     if (rec.status == TaskStatus::kPending) {
-        const int urc = UpdateStatus(task_id, TaskStatus::kCancelled, "CANCELLED",
-                                     "cancelled by user", "cancel", 0, 0, "");
+        const int urc =
+            UpdateStatus(task_id, TaskStatus::kCancelled, "CANCELLED", "cancelled by user", "cancel", 0, 0, "");
         if (urc != 0) {
             rsp = BuildErrorJson("failed to cancel pending task");
             return error::INTERNAL_ERROR;
@@ -1928,14 +1890,14 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
     if (doc.HasMember("share_set_ready_timeout_s")) {
         if (!doc["share_set_ready_timeout_s"].IsInt()) {
             rsp = BuildErrorWithCodeJson("invalid request, share_set_ready_timeout_s must be integer",
-                                    ErrorCodeId::kStreamGroupSqlTextInvalid);
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
         has_share_set_ready_timeout_s = true;
         share_set_ready_timeout_s = doc["share_set_ready_timeout_s"].GetInt();
         if (share_set_ready_timeout_s <= 0) {
             rsp = BuildErrorWithCodeJson("invalid request, share_set_ready_timeout_s must be > 0",
-                                    ErrorCodeId::kStreamGroupSqlTextInvalid);
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
     }
@@ -1953,7 +1915,7 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
 
     if (!doc.HasMember("sql_text") || !doc["sql_text"].IsString()) {
         rsp = BuildErrorWithCodeJson("invalid request, expected {\"sql_text\":\"...\"}",
-                                ErrorCodeId::kStreamGroupSqlTextInvalid);
+                                     ErrorCodeId::kStreamGroupSqlTextInvalid);
         return error::BAD_REQUEST;
     }
     const std::string sql_text(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength());
@@ -1969,30 +1931,25 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
         split_err.message = "DESC is read-only; use describe-sql";
     if (!split_err.message.empty()) {
         const std::string err = "invalid request, sql_text invalid: " + split_err.message;
-        rsp = BuildErrorWithCodeAndSqlIndexJson(
-            err,
-            ErrorCodeId::kStreamGroupSqlTextInvalid,
-            split_err.statement_index);
+        rsp =
+            BuildErrorWithCodeAndSqlIndexJson(err, ErrorCodeId::kStreamGroupSqlTextInvalid, split_err.statement_index);
         return error::BAD_REQUEST;
     }
 
     if (execution_kind == "single") {
         if (doc.HasMember("group_mode") || has_legacy_dag || has_legacy_sql || has_legacy_sqls) {
-            rsp = BuildErrorWithCodeJson(
-                "single execution accepts only sql_text/timeout_s",
-                ErrorCodeId::kStreamGroupSqlTextInvalid);
+            rsp = BuildErrorWithCodeJson("single execution accepts only sql_text/timeout_s",
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
         if (has_share_set_ready_timeout_s) {
-            rsp = BuildErrorWithCodeJson(
-                "single execution must not contain share_set_ready_timeout_s",
-                ErrorCodeId::kStreamGroupSqlTextInvalid);
+            rsp = BuildErrorWithCodeJson("single execution must not contain share_set_ready_timeout_s",
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
         if (sqls.size() != 1) {
-            rsp = BuildErrorWithCodeJson(
-                "single execution requires exactly one SQL statement in sql_text",
-                ErrorCodeId::kStreamGroupSqlTextInvalid);
+            rsp = BuildErrorWithCodeJson("single execution requires exactly one SQL statement in sql_text",
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
 
@@ -2011,22 +1968,19 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
         }
         rapidjson::Document classify_doc;
         classify_doc.Parse(classify_rsp.c_str());
-        if (classify_doc.HasParseError() || !classify_doc.IsObject() ||
-            !classify_doc.HasMember("task_kind") || !classify_doc["task_kind"].IsString()) {
+        if (classify_doc.HasParseError() || !classify_doc.IsObject() || !classify_doc.HasMember("task_kind") ||
+            !classify_doc["task_kind"].IsString()) {
             rsp = BuildErrorJson("invalid scheduler classify response");
             return error::INTERNAL_ERROR;
         }
         if (std::string(classify_doc["task_kind"].GetString()) != "stream") {
-            rsp = BuildErrorWithCodeJson(
-                "batch SQL must use /tasks/batch/execute",
-                ErrorCodeId::kBatchSqlUseBatchApi);
+            rsp = BuildErrorWithCodeJson("batch SQL must use /tasks/batch/execute", ErrorCodeId::kBatchSqlUseBatchApi);
             return error::BAD_REQUEST;
         }
     } else if (execution_kind == "group") {
         if (has_legacy_sql || has_legacy_sqls || has_legacy_dag) {
-            rsp = BuildErrorWithCodeJson(
-                "group execution accepts only sql_text/group_mode/timeout fields",
-                ErrorCodeId::kStreamGroupSqlTextInvalid);
+            rsp = BuildErrorWithCodeJson("group execution accepts only sql_text/group_mode/timeout fields",
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
         if (!doc.HasMember("group_mode") || !doc["group_mode"].IsString()) {
@@ -2034,20 +1988,18 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
             return error::BAD_REQUEST;
         }
         if (std::string(doc["group_mode"].GetString()) != "dag") {
-            rsp = BuildErrorWithCodeJson("invalid request, group_mode must be dag",
-                                    ErrorCodeId::kStreamGroupModeInvalid);
+            rsp =
+                BuildErrorWithCodeJson("invalid request, group_mode must be dag", ErrorCodeId::kStreamGroupModeInvalid);
             return error::BAD_REQUEST;
         }
         if (sqls.size() < 2) {
-            rsp = BuildErrorWithCodeJson(
-                "group execution requires at least two SQL statements in sql_text",
-                ErrorCodeId::kStreamGroupSqlTextInvalid);
+            rsp = BuildErrorWithCodeJson("group execution requires at least two SQL statements in sql_text",
+                                         ErrorCodeId::kStreamGroupSqlTextInvalid);
             return error::BAD_REQUEST;
         }
     } else {
-        rsp = BuildErrorWithCodeJson(
-            "invalid request, execution_kind must be single or group",
-            ErrorCodeId::kStreamGroupSqlTextInvalid);
+        rsp = BuildErrorWithCodeJson("invalid request, execution_kind must be single or group",
+                                     ErrorCodeId::kStreamGroupSqlTextInvalid);
         return error::BAD_REQUEST;
     }
 
@@ -2079,8 +2031,8 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
 
     rapidjson::Document exec_doc;
     exec_doc.Parse(scheduler_rsp.c_str());
-    if (exec_doc.HasParseError() || !exec_doc.IsObject() ||
-        !exec_doc.HasMember("runtime_task_id") || !exec_doc["runtime_task_id"].IsString()) {
+    if (exec_doc.HasParseError() || !exec_doc.IsObject() || !exec_doc.HasMember("runtime_task_id") ||
+        !exec_doc["runtime_task_id"].IsString()) {
         rsp = BuildErrorJson("invalid scheduler response: missing runtime_task_id");
         return error::INTERNAL_ERROR;
     }
@@ -2092,18 +2044,10 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
 
     std::string task_id;
     const std::string request_summary =
-        (execution_kind == "single")
-            ? sqls.front()
-            : ("[group] " + std::to_string(sqls.size()) + " SQL nodes");
+        (execution_kind == "single") ? sqls.front() : ("[group] " + std::to_string(sqls.size()) + " SQL nodes");
     const std::string sqls_json = BuildSqlsJson(sqls);
-    if (CreateTaskInternal(TruncateSummary(request_summary),
-                           sql_text,
-                           sqls_json,
-                           static_cast<int>(sqls.size()),
-                           timeout_s,
-                           &task_id,
-                           "stream",
-                           runtime_task_id) != 0) {
+    if (CreateTaskInternal(TruncateSummary(request_summary), sql_text, sqls_json, static_cast<int>(sqls.size()),
+                           timeout_s, &task_id, "stream", runtime_task_id) != 0) {
         // 元数据写入失败时尝试停止 runtime task，避免悬挂任务。
         rapidjson::StringBuffer stop_req_buf;
         rapidjson::Writer<rapidjson::StringBuffer> stop_w(stop_req_buf);
@@ -2227,14 +2171,7 @@ int32_t TaskPlugin::HandleStreamStop(const std::string&, const std::string& req,
     }
     if (mapped == TaskStatus::kStopped || mapped == TaskStatus::kCancelled || mapped == TaskStatus::kFailed) {
         const std::string err_code = (mapped == TaskStatus::kFailed) ? runtime_error_code : "";
-        (void)UpdateStatus(task_id,
-                           mapped,
-                           err_code,
-                           error_message,
-                           "stream_stop",
-                           0,
-                           0,
-                           "");
+        (void)UpdateStatus(task_id, mapped, err_code, error_message, "stream_stop", 0, 0, "");
     }
 
     rapidjson::StringBuffer out;
@@ -2364,8 +2301,7 @@ int32_t TaskPlugin::HandleStreamStatus(const std::string&, const std::string& re
                     subscriber_count = runtime_doc["subscriber_count"].GetUint();
                 }
                 if (runtime_doc.HasMember("subscriber_stats") && runtime_doc["subscriber_stats"].IsArray()) {
-                    subscriber_stats_doc.CopyFrom(runtime_doc["subscriber_stats"],
-                                                  subscriber_stats_doc.GetAllocator());
+                    subscriber_stats_doc.CopyFrom(runtime_doc["subscriber_stats"], subscriber_stats_doc.GetAllocator());
                     has_subscriber_stats = true;
                 }
                 if (runtime_doc.HasMember("op_stats")) {
@@ -2388,18 +2324,11 @@ int32_t TaskPlugin::HandleStreamStatus(const std::string&, const std::string& re
 
             const TaskStatus mapped = MapStreamRuntimeStatus(runtime_status);
             if (mapped != rec.status) {
-                if (mapped == TaskStatus::kStopped ||
-                    mapped == TaskStatus::kCancelled ||
+                if (mapped == TaskStatus::kStopped || mapped == TaskStatus::kCancelled ||
                     mapped == TaskStatus::kFailed) {
                     const std::string err_code = (mapped == TaskStatus::kFailed) ? runtime_error_code : "";
-                    (void)UpdateStatus(task_id,
-                                       mapped,
-                                       err_code,
-                                       runtime_error_message,
-                                       "stream_status",
-                                       output_rows,
-                                       0,
-                                       "");
+                    (void)UpdateStatus(task_id, mapped, err_code, runtime_error_message, "stream_status", output_rows,
+                                       0, "");
                     (void)GetTask(task_id, &rec);
                 } else if (mapped == TaskStatus::kRunning) {
                     (void)UpdateStatus(task_id, TaskStatus::kRunning, "", "", "", output_rows, 0, "");
@@ -2562,8 +2491,7 @@ int32_t TaskPlugin::HandleStreamList(const std::string&, const std::string& req,
                     }
                     if (runtime_doc.HasMember("subscriber_count") && runtime_doc["subscriber_count"].IsUint64()) {
                         subscriber_count = runtime_doc["subscriber_count"].GetUint64();
-                    } else if (runtime_doc.HasMember("subscriber_count") &&
-                               runtime_doc["subscriber_count"].IsUint()) {
+                    } else if (runtime_doc.HasMember("subscriber_count") && runtime_doc["subscriber_count"].IsUint()) {
                         subscriber_count = runtime_doc["subscriber_count"].GetUint();
                     }
                     if (runtime_doc.HasMember("subscriber_stats") && runtime_doc["subscriber_stats"].IsArray()) {
@@ -2623,16 +2551,13 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
     rapidjson::Document doc;
     doc.Parse(req.c_str());
     if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("task_id") || !doc["task_id"].IsString()) {
-        rsp = BuildErrorWithCodeJson(
-            "invalid request, expected {\"task_id\":\"...\"}",
-            "RUNTIME_GRAPH_CURSOR_INVALID");
+        rsp = BuildErrorWithCodeJson("invalid request, expected {\"task_id\":\"...\"}", "RUNTIME_GRAPH_CURSOR_INVALID");
         return error::BAD_REQUEST;
     }
 
     const std::string task_id = doc["task_id"].GetString();
     if (task_id.empty()) {
-        rsp = BuildErrorWithCodeJson("invalid request, task_id must not be empty",
-                                     "RUNTIME_GRAPH_CURSOR_INVALID");
+        rsp = BuildErrorWithCodeJson("invalid request, task_id must not be empty", "RUNTIME_GRAPH_CURSOR_INVALID");
         return error::BAD_REQUEST;
     }
 
@@ -2645,21 +2570,18 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
             cursor = cursor_v.GetUint();
         } else if (cursor_v.IsInt64()) {
             if (cursor_v.GetInt64() < 0) {
-                rsp = BuildErrorWithCodeJson("invalid request, cursor must be >= 0",
-                                             "RUNTIME_GRAPH_CURSOR_INVALID");
+                rsp = BuildErrorWithCodeJson("invalid request, cursor must be >= 0", "RUNTIME_GRAPH_CURSOR_INVALID");
                 return error::BAD_REQUEST;
             }
             cursor = static_cast<uint64_t>(cursor_v.GetInt64());
         } else if (cursor_v.IsInt()) {
             if (cursor_v.GetInt() < 0) {
-                rsp = BuildErrorWithCodeJson("invalid request, cursor must be >= 0",
-                                             "RUNTIME_GRAPH_CURSOR_INVALID");
+                rsp = BuildErrorWithCodeJson("invalid request, cursor must be >= 0", "RUNTIME_GRAPH_CURSOR_INVALID");
                 return error::BAD_REQUEST;
             }
             cursor = static_cast<uint64_t>(cursor_v.GetInt());
         } else {
-            rsp = BuildErrorWithCodeJson("invalid request, cursor must be integer",
-                                         "RUNTIME_GRAPH_CURSOR_INVALID");
+            rsp = BuildErrorWithCodeJson("invalid request, cursor must be integer", "RUNTIME_GRAPH_CURSOR_INVALID");
             return error::BAD_REQUEST;
         }
     }
@@ -2667,8 +2589,8 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
     bool include_events = true;
     if (doc.HasMember("include_events")) {
         if (!doc["include_events"].IsBool()) {
-            rsp = BuildErrorWithCodeJson("invalid request, include_events must be bool",
-                                         "RUNTIME_GRAPH_CURSOR_INVALID");
+            rsp =
+                BuildErrorWithCodeJson("invalid request, include_events must be bool", "RUNTIME_GRAPH_CURSOR_INVALID");
             return error::BAD_REQUEST;
         }
         include_events = doc["include_events"].GetBool();
@@ -2687,8 +2609,7 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
         return error::INTERNAL_ERROR;
     }
 
-    const std::string degraded_runtime_kind =
-        rec.task_kind == "batch" ? "batch" : "single";
+    const std::string degraded_runtime_kind = rec.task_kind == "batch" ? "batch" : "single";
 
     auto InjectSqlPayload = [&](rapidjson::Document* graph_doc) {
         if (!graph_doc || !graph_doc->IsObject()) return;
@@ -2744,7 +2665,8 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
     };
 
     if (rec.runtime_task_id.empty()) {
-        const std::string local_graph = BuildLocalRuntimeGraph(rec, sqls, cursor, include_events, degraded_runtime_kind);
+        const std::string local_graph =
+            BuildLocalRuntimeGraph(rec, sqls, cursor, include_events, degraded_runtime_kind);
         rapidjson::Document graph_doc;
         graph_doc.Parse(local_graph.c_str());
         if (graph_doc.HasParseError() || !graph_doc.IsObject()) {
@@ -2795,14 +2717,14 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
                 }
                 if (!runtime_not_found && err_doc.HasMember("error") && err_doc["error"].IsString()) {
                     const std::string err = err_doc["error"].GetString();
-                    runtime_not_found =
-                        err.find("runtime task not found") != std::string::npos ||
-                        err.find("stream task not found") != std::string::npos;
+                    runtime_not_found = err.find("runtime task not found") != std::string::npos ||
+                                        err.find("stream task not found") != std::string::npos;
                 }
             }
         }
         if (runtime_not_found) {
-            const std::string local_graph = BuildLocalRuntimeGraph(rec, sqls, cursor, include_events, degraded_runtime_kind);
+            const std::string local_graph =
+                BuildLocalRuntimeGraph(rec, sqls, cursor, include_events, degraded_runtime_kind);
             rapidjson::Document graph_doc;
             graph_doc.Parse(local_graph.c_str());
             if (graph_doc.HasParseError() || !graph_doc.IsObject()) {
@@ -2820,10 +2742,10 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
             return error::OK;
         }
         rsp = scheduler_rsp.empty()
-            ? BuildErrorWithCodeJson(
-                  rc == error::NOT_FOUND ? "runtime graph runtime not found" : "runtime graph build failed",
-                  rc == error::NOT_FOUND ? "RUNTIME_GRAPH_RUNTIME_NOT_FOUND" : "RUNTIME_GRAPH_BUILD_FAILED")
-            : scheduler_rsp;
+                  ? BuildErrorWithCodeJson(
+                        rc == error::NOT_FOUND ? "runtime graph runtime not found" : "runtime graph build failed",
+                        rc == error::NOT_FOUND ? "RUNTIME_GRAPH_RUNTIME_NOT_FOUND" : "RUNTIME_GRAPH_BUILD_FAILED")
+                  : scheduler_rsp;
         return rc;
     }
 
@@ -2864,58 +2786,51 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
 }
 
 void TaskPlugin::EnumRoutes(std::function<void(const RouteItem&)> callback) {
-    callback({"POST", "/tasks/batch/execute",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    for (const auto* operation : {"describe", "read", "lease", "select"}) {
+        const auto path = std::string("/tasks/results/") + operation;
+        callback({"POST", path,
+                  [this](const auto& uri, const auto& req, auto& rsp) { return HandleResultQuery(uri, req, rsp); }});
+    }
+    callback({"POST", "/tasks/batch/execute", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleBatchExecute(u, req, rsp);
               }});
-    callback({"POST", "/tasks/sql/classify",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/sql/classify", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleSqlClassify(u, req, rsp);
               }});
-    callback({"POST", "/tasks/sql/analyze",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/sql/analyze", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleSqlAnalyze(u, req, rsp);
               }});
-    callback({"POST", "/tasks/list",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleList(u, req, rsp);
               }});
-    callback({"POST", "/tasks/detail",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/detail", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleDetail(u, req, rsp);
               }});
-    callback({"POST", "/tasks/diagnostics",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/diagnostics", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleDiagnostics(u, req, rsp);
               }});
-    callback({"POST", "/tasks/delete",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/delete", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleDelete(u, req, rsp);
               }});
-    callback({"POST", "/tasks/cancel",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/cancel", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleCancel(u, req, rsp);
               }});
-    callback({"POST", "/tasks/stream/execute",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/stream/execute", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleStreamExecute(u, req, rsp);
               }});
-    callback({"POST", "/tasks/stream/stop",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/stream/stop", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleStreamStop(u, req, rsp);
               }});
-    callback({"POST", "/tasks/stream/status",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/stream/status", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleStreamStatus(u, req, rsp);
               }});
-    callback({"POST", "/tasks/stream/list",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
+    callback({"POST", "/tasks/stream/list", [this](const std::string& u, const std::string& req, std::string& rsp) {
                   return HandleStreamList(u, req, rsp);
               }});
-    callback({"POST", "/tasks/runtime/graph/query",
-              [this](const std::string& u, const std::string& req, std::string& rsp) {
-                  return HandleRuntimeGraphQuery(u, req, rsp);
-              }});
+    callback(
+        {"POST", "/tasks/runtime/graph/query", [this](const std::string& u, const std::string& req, std::string& rsp) {
+             return HandleRuntimeGraphQuery(u, req, rsp);
+         }});
 }
 
 }  // namespace task

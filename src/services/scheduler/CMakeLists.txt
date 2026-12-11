@@ -11,7 +11,7 @@ add_library(${PROJECT_NAME} SHARED
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_SOURCE_DIR})
 
-add_thirddepen(${PROJECT_NAME} arrow httplib rapidjson)
+add_thirddepen(${PROJECT_NAME} arrow httplib rapidjson sqlite)
 
 add_dependencies(${PROJECT_NAME} flowsql_common)
 target_link_libraries(${PROJECT_NAME} flowsql_common)

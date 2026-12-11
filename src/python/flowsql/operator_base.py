@@ -60,6 +60,40 @@ class OperatorBase(ABC):
 # 装饰器注册表（模块级）
 _registered_operators: Dict[str, type] = {}
 _registration_target = ContextVar('flowsql_registration_target', default=None)
+_analysis_output = ContextVar('flowsql_analysis_output', default=None)
+
+
+def publish_analysis(*, auxiliary=None, basis=None, views=None):
+    """发布本次 work 的附属表、计算依据和展示声明；不改变主表返回值。"""
+    context = _analysis_output.get()
+    if context is None:
+        raise RuntimeError('publish_analysis requires an active work invocation')
+    if context:
+        raise ValueError('analysis may be published once per invocation')
+    auxiliary = dict(auxiliary or {})
+    if len(auxiliary) > 32 or 'primary' in auxiliary:
+        raise ValueError('invalid auxiliary dataset identities')
+    for identity in auxiliary:
+        if not isinstance(identity, str) or not identity or len(identity) > 80 or not all(
+                c.isascii() and (c.isalnum() or c in '_-') for c in identity):
+            raise ValueError('invalid auxiliary dataset identity')
+    basis = copy.deepcopy(basis or {})
+    views = copy.deepcopy(views or [])
+    if not isinstance(basis, dict) or not isinstance(views, list):
+        raise TypeError('basis must be an object and views an array')
+    if len(json.dumps(dict(basis=basis, views=views), allow_nan=False).encode()) > 1048576:
+        raise ValueError('analysis declarations exceed 1 MiB')
+    context.update(auxiliary=auxiliary, basis=basis, views=views)
+
+
+def execute_analysis(op, frame):
+    """调用隔离上下文；异常时也必须清除，不能串到下一次调用。"""
+    output = {}
+    token = _analysis_output.set(output)
+    try:
+        return op.work(frame), output
+    finally:
+        _analysis_output.reset(token)
 
 
 def register_operator(category: str, name: str, description: str = "", position: str = "DATA", data_contract=None):

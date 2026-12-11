@@ -120,6 +120,7 @@ export function buildModel(block, evidence) {
     throw Error("Execution manifest is not plot data");
   if (evidence.rows.length > 10000)
     throw Error("图形超过 10,000 行预算，请保存明确范围的新证据");
+  if (block.kind === "box") block = { ...block, mapping: { ...block.mapping, group: block.mapping.group || block.mapping.x } };
   const map = block.mapping,
     kind = block.kind,
     options = block.options || {};
@@ -148,6 +149,38 @@ export function buildModel(block, evidence) {
   const q = (row, role) => quantitative(cell(row, role), map[role]);
   const text = (row, role) => label(cell(row, role), map[role]);
   const key = (row, role) => JSON.stringify(cell(row, role));
+  if (kind === "tree") {
+    const nodes = new Map(), roots = [];
+    evidence.rows.forEach((row, rowIndex) => {
+      const id = key(row, "node");
+      if (nodes.has(id) || cell(row, "node") === null) throw Error("树节点身份重复或为空");
+      const count = q(row, "count");
+      if (count === null || count < 0) throw Error("树节点计数无效");
+      nodes.set(id, { name: text(row, "label") + " · " + text(row, "count") +
+        (map.summary ? " · " + text(row, "summary") : ""), value: count, rowIndex, children: [] });
+    });
+    evidence.rows.forEach((row) => {
+      const node = nodes.get(key(row, "node"));
+      if (cell(row, "parent") === null) roots.push(node);
+      else {
+        const parent = nodes.get(key(row, "parent"));
+        if (!parent || parent === node) throw Error("树父节点无效");
+        parent.children.push(node);
+      }
+    });
+    const visited = new Set();
+    const visit = (node, depth) => {
+      if (depth > 128 || visited.has(node)) throw Error("树结构循环或超过深度预算");
+      visited.add(node); node.children.forEach(child => visit(child, depth + 1));
+    };
+    roots.forEach(root => visit(root, 0));
+    if (visited.size !== nodes.size) throw Error("树结构含循环");
+    return { option: { animation: false, textStyle: { fontFamily: "Noto Sans CJK SC, sans-serif" },
+      title: { text: block.title || "" }, series: [{ type: "tree", data: roots, roam: true,
+        expandAndCollapse: true, initialTreeDepth: -1, label: { position: "right" },
+        leaves: { label: { position: "right" } }, left: 50, right: 230, top: 55, bottom: 30 }] },
+      projections: [], categories: [], note: `保存范围：${evidence.basis.scope}；${nodes.size} 个节点，计数与说明来自计算方。` };
+  }
   const categoryRole =
     kind === "pie" ? "category" : kind === "box" ? "group" : "x";
   const categories = [],
@@ -351,7 +384,7 @@ export function buildModel(block, evidence) {
     }
     s = ensureSeries(row);
     const x =
-      kind === "scatter"
+      (kind === "scatter" || (kind === "line" && options.x_type === "value"))
         ? q(row, "x")
         : category(row, categoryRole, categoryKeys, categories);
     const role = kind === "stack" ? "value" : kind === "box" ? "median" : "y",
@@ -418,7 +451,7 @@ export function buildModel(block, evidence) {
   };
   if (kind !== "pie") {
     option.xAxis = {
-      type: kind === "scatter" || kind === "histogram" ? "value" : "category",
+      type: kind === "scatter" || kind === "histogram" || options.x_type === "value" ? "value" : "category",
       data: categories,
       name: fieldTitle(
         kind === "box" ? "group" : kind === "histogram" ? "lower" : "x",
@@ -458,8 +491,8 @@ export function buildModel(block, evidence) {
     const values =
       series[0]?.data.map((v) => v.value[2]).filter((v) => v !== null) || [];
     option.visualMap = {
-      min: values.length ? Math.min(...values) : 0,
-      max: values.length ? Math.max(...values) : 1,
+      min: options.color_min ?? (values.length ? Math.min(...values) : 0),
+      max: options.color_max ?? (values.length ? Math.max(...values) : 1),
       calculable: true,
       orient: "vertical",
       right: 0,
@@ -467,6 +500,12 @@ export function buildModel(block, evidence) {
       inRange: { color: ["#e9f5ff", "#1763a6"] },
     };
   }
+  if (option.xAxis && options.x_label) option.xAxis.name = options.x_label;
+  if (option.yAxis && options.y_label) option.yAxis.name = options.y_label;
+  if (options.reference_lines?.length && series.length) series[0].markLine = {
+    silent: true, symbol: "none", data: options.reference_lines.map(line => ({
+      [line.axis === "x" ? "xAxis" : "yAxis"]: line.value, name: line.label || String(line.value),
+      label: { formatter: line.label || String(line.value) } })) };
   const nullCount = evidence.rows.filter((row) =>
     Object.values(map).some((f) => row[column(f)] === null),
   ).length;

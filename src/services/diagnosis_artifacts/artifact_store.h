@@ -27,6 +27,8 @@ class ArtifactStore {
     dataset::Json SaveEvidence(const std::string& owner, const dataset::Value& arguments,
                                const dataset::Value& verified_snapshot, const Quota& quota);
     dataset::Json SaveReport(const std::string& owner, const dataset::Value& arguments, const Quota& quota);
+    dataset::Json SaveCapturedReport(const std::string& owner, const dataset::Value& public_arguments,
+                                     const dataset::Value& verified_report, const Quota& quota);
 
     // Export state and output are durable; report/evidence are never changed.
     // ClaimExport is used by the single worker and returns null when idle.

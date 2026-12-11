@@ -1441,6 +1441,7 @@ flowsql/
 - [通道与算子说明](docs/data-semantics.md) — 对象内保存、算子输入/参数/输出说明、默认 usage/显式 full、核查边界及 HTTP 客户端；兼容标准/字典、版本/绑定与导入导出
 
 - [SQL 采集、分析与输出：能力发现、执行入口与可复现示例](docs/sql-workflow.md)
+- [SQL任务结果、图表与报告](docs/task-results.md)
 - [四库数据探索：启动、Web 入口、Compose 与独立升级](docs/exploration.md)
 - [项目愿景](docs/vision.md)
 - [架构设计](docs/framework.md)

@@ -31,13 +31,14 @@ add_custom_command(OUTPUT ${npm_stamp}
     WORKING_DIRECTORY ${frontend}
     COMMENT "Installing locked frontend dependencies"
     VERBATIM)
+file(GLOB artifact_components CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/artifacts/src/*)
 set(frontend_stamp ${CMAKE_CURRENT_BINARY_DIR}/frontend.stamp)
 add_custom_command(OUTPUT ${frontend_stamp} ${CMAKE_BINARY_DIR}/output/static/index.html
     COMMAND ${CMAKE_COMMAND} -E env "PATH=${FLOWSQL_NODE_BIN}:$ENV{PATH}"
         "FLOWSQL_BUILD_INFO_FILE=${FLOWSQL_VERSION_DIR}/build-info.json"
         ${FLOWSQL_NPM_EXECUTABLE} run build -- --outDir ${CMAKE_BINARY_DIR}/output/static --emptyOutDir
     COMMAND ${CMAKE_COMMAND} -E touch ${frontend_stamp}
-    DEPENDS ${npm_stamp} ${frontend_sources} ${frontend}/index.html ${frontend}/vite.config.js
+    DEPENDS ${npm_stamp} ${frontend_sources} ${artifact_components} ${frontend}/index.html ${frontend}/vite.config.js
         ${FLOWSQL_VERSION_DIR}/build-info.json
     WORKING_DIRECTORY ${frontend}
     COMMENT "Building frontend into output/static"
@@ -45,3 +46,5 @@ add_custom_command(OUTPUT ${frontend_stamp} ${CMAKE_BINARY_DIR}/output/static/in
 add_custom_target(flowsql_frontend DEPENDS ${frontend_stamp} ${CMAKE_BINARY_DIR}/output/static/index.html)
 add_dependencies(flowsql_frontend flowsql_version)
 add_dependencies(flowsql_web flowsql_frontend)
+
+add_dependencies(flowsql_frontend flowsql_artifact_reader)

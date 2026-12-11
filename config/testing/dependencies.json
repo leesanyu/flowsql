@@ -1,6 +1,24 @@
 {
   "schema_version": 1,
   "tests": {
+    "test_task_result_execution": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_task_result_store": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_task_result_contract": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
     "test_npm_tls_certificate": {
       "services": [],
       "role": "npm",
@@ -1224,6 +1242,14 @@
       "location": "native",
       "resources": [
         "scheduler_port_18803"
+      ]
+    },
+    "test_task_result_browser": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
       ]
     }
   }

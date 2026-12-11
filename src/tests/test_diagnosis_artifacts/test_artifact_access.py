@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SUBJECTS = ("alice", "bob", "reader", "writer", "source_only")
-WRITES = {"save_evidence", "save_report", "save_selection"}
+WRITES = {"save_evidence", "save_report", "save_selection", "save_task_report"}
 
 
 def free_port():
@@ -94,7 +94,7 @@ async def run(output, node):
         (ROOT / "config/diagnosis-artifacts/api.schema.json").read_text()
     )
     names = {tool["name"] for tool in contract["tools"]}
-    assert len(names) == 12 and WRITES < names
+    assert len(names) == 13 and WRITES < names
     artifact_config = {
         "state_path": str(fixture / "artifacts.db"),
         "contract_file": str(ROOT / "config/diagnosis-artifacts/api.schema.json"),

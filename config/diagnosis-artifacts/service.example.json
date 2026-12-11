@@ -12,5 +12,6 @@
       "max_objects": 10000
     }
   ],
-  "chromium_executable": "/usr/bin/chromium"
+  "chromium_executable": "/usr/bin/chromium",
+  "task_upstream": "http://127.0.0.1:18803"
 }

@@ -68,13 +68,12 @@ class SchedulerBatchRuntime final {
     int Start(size_t worker_count, ExecuteSqlFn exec_fn);
     void Stop();
 
-    int Submit(const std::string& runtime_task_id,
-               std::vector<std::string> sqls,
-               int timeout_s,
-               std::string* err_msg);
+    int Submit(const std::string& runtime_task_id, std::vector<std::string> sqls, int timeout_s, std::string* err_msg);
     int Query(const std::string& runtime_task_id, BatchRuntimeSnapshot* out) const;
     int RequestStop(const std::string& runtime_task_id, std::string* err_msg, bool cancel = false);
     static std::shared_ptr<BlockTransformRunControl> CurrentControl();
+    static std::string CurrentExecutionId();
+    static uint32_t CurrentStatementIndex();
     void SweepFinished(int64_t now_ms, int retention_s, size_t max_count);
 
  private:
@@ -89,13 +88,8 @@ class SchedulerBatchRuntime final {
 
     void WorkerLoop();
     void ExecuteTask(const std::shared_ptr<BatchRuntimeTask>& task);
-    static void ParseExecuteResult(const std::string& rsp,
-                                   int64_t* rows,
-                                   int64_t* cols,
-                                   std::string* result_target);
-    static void ParseExecuteError(const std::string& rsp,
-                                  std::string* error_code,
-                                  std::string* error_message,
+    static void ParseExecuteResult(const std::string& rsp, int64_t* rows, int64_t* cols, std::string* result_target);
+    static void ParseExecuteError(const std::string& rsp, std::string* error_code, std::string* error_message,
                                   std::string* error_stage);
     static int64_t CurrentTimeMs();
 

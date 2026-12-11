@@ -27,15 +27,10 @@ def decode_arrow_ipc(data: bytes) -> pl.DataFrame:
 def encode_arrow_ipc(df) -> bytes:
     """将 DataFrame（Polars/Pandas）编码为 Arrow IPC stream 字节"""
     table = _ensure_arrow_table(df)
-    batches = table.to_batches()
-    if not batches:
-        batches = [pa.record_batch([], schema=table.schema)]
-
     sink = pa.BufferOutputStream()
-    writer = pa.ipc.new_stream(sink, batches[0].schema)
+    writer = pa.ipc.new_stream(sink, table.schema)
     try:
-        for batch in batches:
-            writer.write_batch(batch)
+        writer.write_table(table)
     finally:
         writer.close()
     return sink.getvalue().to_pybytes()
@@ -58,14 +53,9 @@ def decode_arrow_ipc_file(path: str) -> pl.DataFrame:
 def encode_arrow_ipc_file(df, path: str):
     """DataFrame（Polars/Pandas）→ Arrow IPC 写入文件"""
     table = _ensure_arrow_table(df)
-    batches = table.to_batches()
-    if not batches:
-        batches = [pa.record_batch([], schema=table.schema)]
-
     with open(path, 'wb') as f:
-        writer = pa.ipc.new_stream(f, batches[0].schema)
+        writer = pa.ipc.new_stream(f, table.schema)
         try:
-            for batch in batches:
-                writer.write_batch(batch)
+            writer.write_table(table)
         finally:
             writer.close()

@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 #include "python_operator_bridge.h"
 
+#include <arrow/io/api.h>
+#include <arrow/ipc/api.h>
 #include <common/channel_dataset.hpp>
+#include <common/task_result_contract.hpp>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -63,6 +66,7 @@ int PythonOperatorBridge::Work(IChannel* in, IChannel* out) {
     // 3) 解析响应并反序列化输出批次；
     // 4) 写回输出通道并在任一失败点记录 last_error_。
     last_error_.clear();
+    analysis_ = AnalysisOutput{};
 
     // 1. dynamic_cast 到 IDataFrameChannel
     auto* df_in = dynamic_cast<IDataFrameChannel*>(in);
@@ -161,26 +165,51 @@ int PythonOperatorBridge::Work(IChannel* in, IChannel* out) {
         return -1;
     }
 
-    // 5. 解析响应 JSON，从共享内存文件反序列化结果
-    rapidjson::Document res_doc;
-    res_doc.Parse(res->body.c_str());
-    if (res_doc.HasParseError() || !res_doc.IsObject() || !res_doc.HasMember("output") ||
-        !res_doc["output"].IsString()) {
-        last_error_ = "Invalid JSON response from Python Worker: " + res->body;
-        printf("PythonOperatorBridge[%s.%s]: %s\n", meta_.category.c_str(), meta_.name.c_str(), last_error_.c_str());
-        return -1;
-    }
-
-    std::string output_path = res_doc["output"].GetString();
-    std::shared_ptr<arrow::RecordBatch> result_batch;
-    if (ArrowIpcSerializer::DeserializeFromFile(output_path, &result_batch) != 0) {
-        last_error_ = "Deserialize Arrow IPC from file failed: " + output_path;
-        printf("PythonOperatorBridge[%s.%s]: %s\n", meta_.category.c_str(), meta_.name.c_str(), last_error_.c_str());
-        return -1;
-    }
-
     DataFrame out_frame;
-    out_frame.FromArrow(result_batch);
+    try {
+        auto response = task_results::Parse(res->body);
+        task_results::Keys(response, {"datasets", "basis", "views"});
+        task_results::Require(response.HasMember("datasets") && response["datasets"].IsArray() &&
+                                  !response["datasets"].Empty() && response["datasets"].Size() <= 33 &&
+                                  response.HasMember("basis") && response.HasMember("views"),
+                              "invalid Worker result manifest");
+        TaskResultPublish publication;
+        publication.execution_id = "worker";
+        publication.producer = meta_.category + "." + meta_.name;
+        publication.analysis.basis_json = dataset::Encode(response["basis"]);
+        publication.analysis.views_json = dataset::Encode(response["views"]);
+        uint64_t file_bytes = 0;
+        for (size_t index = 0; index < response["datasets"].Size(); ++index) {
+            const auto& entry = response["datasets"][index];
+            task_results::Keys(entry, {"dataset_id", "path"});
+            const auto expected = out_path + (index ? "_" + std::to_string(index - 1) : "");
+            task_results::Require(dataset::Get(entry, "path") == expected, "unexpected Worker IPC path");
+            auto input = arrow::io::ReadableFile::Open(expected);
+            task_results::Require(input.ok(), "cannot open Worker IPC dataset");
+            auto size = (*input)->GetSize();
+            task_results::Require(size.ok() && *size >= 0, "cannot size Worker IPC dataset");
+            file_bytes += *size;
+            task_results::Require(file_bytes <= 67108864, "Worker IPC result exceeds 64 MiB");
+            auto reader = arrow::ipc::RecordBatchStreamReader::Open(*input);
+            task_results::Require(reader.ok(), "invalid Worker Arrow stream");
+            auto table = (*reader)->ToTable();
+            task_results::Require(table.ok(), "cannot read Worker Arrow table");
+            if (!index) {
+                task_results::Require(dataset::Get(entry, "dataset_id") == "primary", "primary dataset required");
+                publication.primary = *table;
+            } else {
+                publication.analysis.auxiliary.push_back({dataset::Get(entry, "dataset_id"), *table});
+            }
+        }
+        task_results::Validate(publication, 67108864);
+        auto batch_result = publication.primary->CombineChunksToBatch();
+        task_results::Require(batch_result.ok(), "cannot combine Worker primary table");
+        out_frame.FromArrow(*batch_result);
+        analysis_ = std::move(publication.analysis);
+    } catch (const std::invalid_argument& error) {
+        last_error_ = error.what();
+        return -1;
+    }
 
     if (df_out->Write(&out_frame) != 0) {
         last_error_ = "Write to output channel failed";

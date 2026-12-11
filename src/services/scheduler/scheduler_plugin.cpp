@@ -7,12 +7,12 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
-#include <cstdio>
 #include <common/error_code.h>
 #include <common/log.h>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -33,24 +33,50 @@
 #include "framework/core/ring_stream_channel.h"
 #include "framework/core/sql_parser.h"
 #include "framework/core/sql_text_splitter.h"
+#include "framework/interfaces/ibridge.h"
+#include "framework/interfaces/ibuiltin_registry.h"
 #include "framework/interfaces/ichannel.h"
 #include "framework/interfaces/ichannel_registry.h"
 #include "framework/interfaces/idatabase_channel.h"
 #include "framework/interfaces/idatabase_factory.h"
 #include "framework/interfaces/idataframe_channel.h"
-#include "framework/interfaces/ibuiltin_registry.h"
-#include "framework/interfaces/ibridge.h"
 #include "framework/interfaces/ioperator.h"
 #include "framework/interfaces/ioperator_catalog.h"
 #include "framework/interfaces/ioperator_registry.h"
 #include "framework/interfaces/istream_channel.h"
 #include "framework/interfaces/istream_factory.h"
 #include "framework/interfaces/istream_manager.h"
-#include "scheduler_json_codec.h"
 #include "scheduler_internal_utils.h"
+#include "scheduler_json_codec.h"
 
 namespace flowsql {
 namespace scheduler {
+
+int SchedulerPlugin::Publish(const TaskResultPublish& request, std::string* out, std::string* error) {
+    if (!result_store_) {
+        *error = "result store not started";
+        return -1;
+    }
+    return result_store_->Publish(request, out, error);
+}
+int32_t SchedulerPlugin::Query(const std::string& operation, const std::string& request, std::string* response) {
+    if (!result_store_) {
+        *response = BuildErrorJson("result store not started");
+        return error::UNAVAILABLE;
+    }
+    return result_store_->Query(operation, request, response);
+}
+int32_t SchedulerPlugin::QueryTaskResults(const std::string& request, std::string* response) {
+    dataset::Json input;
+    input.Parse(request.c_str());
+    if (!input.IsObject() || !input.HasMember("operation") || !input["operation"].IsString()) {
+        *response = BuildErrorJson("result operation required");
+        return error::BAD_REQUEST;
+    }
+    const auto operation = dataset::Get(input, "operation");
+    input.RemoveMember("operation");
+    return Query(operation, dataset::Encode(input), response);
+}
 
 int SchedulerPlugin::Option(const char* arg) {
     if (!arg) return 0;
@@ -66,10 +92,22 @@ int SchedulerPlugin::Option(const char* arg) {
         std::string key = opts.substr(pos, eq - pos);
         std::string val = opts.substr(eq + 1, end - eq - 1);
 
-        if (key == "host") host_ = val;
-        else if (key == "port") port_ = std::stoi(val);
-        else if (key == "stream_workers") stream_worker_count_ = static_cast<size_t>(std::stoull(val));
-        else if (key == "batch_workers") batch_worker_count_ = static_cast<size_t>(std::stoull(val));
+        if (key == "host")
+            host_ = val;
+        else if (key == "result_dir")
+            result_options_.directory = val;
+        else if (key == "result_task_bytes")
+            result_options_.task_bytes = std::stoull(val);
+        else if (key == "result_total_bytes")
+            result_options_.total_bytes = std::stoull(val);
+        else if (key == "result_retention_ms")
+            result_options_.retention_ms = std::stoull(val);
+        else if (key == "port")
+            port_ = std::stoi(val);
+        else if (key == "stream_workers")
+            stream_worker_count_ = static_cast<size_t>(std::stoull(val));
+        else if (key == "batch_workers")
+            batch_worker_count_ = static_cast<size_t>(std::stoull(val));
         else if (key == "max_resolved_sources") {
             const size_t parsed = static_cast<size_t>(std::stoull(val));
             max_resolved_sources_ = std::max<size_t>(1, parsed);
@@ -107,12 +145,16 @@ int SchedulerPlugin::Load(IQuerier* querier) {
     return 0;
 }
 
-int SchedulerPlugin::Unload() {
-    return 0;
-}
+int SchedulerPlugin::Unload() { return 0; }
 
 // --- IPlugin::Start ---
 int SchedulerPlugin::Start() {
+    try {
+        result_store_ = std::make_unique<TaskResultStore>(result_options_);
+    } catch (const std::exception& error) {
+        LOG_ERROR("result storage unavailable: %s", error.what());
+        return -1;
+    }
     auto* catalog = querier_ ? static_cast<IOperatorCatalog*>(querier_->First(IID_OPERATOR_CATALOG)) : nullptr;
     if (catalog) {
         std::vector<OperatorMeta> ops;
@@ -173,18 +215,20 @@ int SchedulerPlugin::Start() {
         batch_workers = static_cast<size_t>(std::thread::hardware_concurrency());
     }
     if (batch_workers == 0) batch_workers = 1;
-    batch_runtime_.Start(
-        batch_workers,
-        [this](const std::string& sql, std::string* rsp) -> int32_t {
-            if (!rsp) return error::INTERNAL_ERROR;
-            rapidjson::StringBuffer req_buf;
-            rapidjson::Writer<rapidjson::StringBuffer> req_w(req_buf);
-            req_w.StartObject();
-            req_w.Key("sql");
-            req_w.String(sql.c_str());
-            req_w.EndObject();
-            return HandleExecute("/scheduler/batch/execute", req_buf.GetString(), *rsp);
-        });
+    batch_runtime_.Start(batch_workers, [this](const std::string& sql, std::string* rsp) -> int32_t {
+        if (!rsp) return error::INTERNAL_ERROR;
+        rapidjson::StringBuffer req_buf;
+        rapidjson::Writer<rapidjson::StringBuffer> req_w(req_buf);
+        req_w.StartObject();
+        req_w.Key("sql");
+        req_w.String(sql.c_str());
+        req_w.Key("execution_id");
+        req_w.String(SchedulerBatchRuntime::CurrentExecutionId().c_str());
+        req_w.Key("statement_index");
+        req_w.Uint(SchedulerBatchRuntime::CurrentStatementIndex());
+        req_w.EndObject();
+        return HandleExecute("/scheduler/batch/execute", req_buf.GetString(), *rsp);
+    });
 
     size_t workers = stream_worker_count_;
     if (workers == 0) {
@@ -192,12 +236,28 @@ int SchedulerPlugin::Start() {
     }
     if (workers == 0) workers = 1;
     stream_runtime_.Start(workers);
+    result_cleanup_stop_ = false;
+    result_cleanup_ = std::thread([this] {
+        std::unique_lock<std::mutex> lock(result_cleanup_mutex_);
+        while (
+            !result_cleanup_ready_.wait_for(lock, std::chrono::seconds(1), [this] { return result_cleanup_stop_; })) {
+            std::string response;
+            if (result_store_->Query("cleanup", R"({"execution_id":"maintenance"})", &response))
+                LOG_ERROR("result cleanup failed: %s", response.c_str());
+        }
+    });
 
     LOG_INFO("SchedulerPlugin::Start: ready, stream_workers=%zu, batch_workers=%zu", workers, batch_workers);
     return 0;
 }
 
 int SchedulerPlugin::Stop() {
+    {
+        std::lock_guard<std::mutex> lock(result_cleanup_mutex_);
+        result_cleanup_stop_ = true;
+    }
+    result_cleanup_ready_.notify_all();
+    if (result_cleanup_.joinable()) result_cleanup_.join();
     std::vector<std::pair<std::string, std::shared_ptr<StreamTaskGroup>>> groups;
     {
         std::lock_guard<std::mutex> lock(stream_task_groups_mu_);
@@ -233,9 +293,7 @@ int SchedulerPlugin::Stop() {
 
     for (const auto& task : tasks) {
         const StreamTaskStatus st = task->Status();
-        if (st == StreamTaskStatus::kRunning ||
-            st == StreamTaskStatus::kStopping ||
-            st == StreamTaskStatus::kCreated) {
+        if (st == StreamTaskStatus::kRunning || st == StreamTaskStatus::kStopping || st == StreamTaskStatus::kCreated) {
             task->RequestStop();
         }
     }
@@ -307,6 +365,7 @@ int SchedulerPlugin::Stop() {
         stream_runtime_kind_.clear();
     }
     ClearManagedChannels();
+    result_store_.reset();
     LOG_INFO("SchedulerPlugin::Stop: done");
     return 0;
 }

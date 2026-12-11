@@ -2476,10 +2476,11 @@ int SchedulerPlugin::ExecuteWithOperator(IChannel* source, IChannel* sink, IOper
     return ExecuteWithOperatorChain(Span<IChannel*>(inputs), sink, ops, sink_type, stmt, rows_affected, error);
 }
 
-int SchedulerPlugin::ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* sink,
-                                              const std::vector<IOperator*>& ops, const std::string& sink_type,
-                                              const SqlStatement& stmt, int64_t* rows_affected, std::string* error,
-                                              std::string* contract_checks) {
+int SchedulerPlugin::ExecuteWithOperatorChain(
+    Span<IChannel*> inputs, IChannel* sink, const std::vector<IOperator*>& ops, const std::string& sink_type,
+    const SqlStatement& stmt, int64_t* rows_affected, std::string* error, std::string* contract_checks,
+    const std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>, const std::string&, std::string*)>&
+        capture) {
     if (ops.empty() || inputs.empty()) return -1;
     using namespace dataset;
     Json checks(rapidjson::kArrayType);
@@ -2657,6 +2658,11 @@ int SchedulerPlugin::ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* 
         }
 
         const auto execution_inputs = frozen_inputs.empty() ? stage_inputs : Span<IChannel*>(frozen_inputs);
+        const auto run_control = SchedulerBatchRuntime::CurrentControl();
+        if (run_control && (run_control->cancel_requested.load() || run_control->stop_requested.load())) {
+            if (error) *error = "execution cancelled before stage";
+            return -1;
+        }
         if (ops[i]->Work(execution_inputs, actual_sink) != 0) {
             if (error && error->empty()) {
                 std::string op_error = ops[i]->LastError();
@@ -2666,6 +2672,10 @@ int SchedulerPlugin::ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* 
                     *error = "operator " + ops[i]->Category() + "." + ops[i]->Name() + " execution failed";
                 }
             }
+            return -1;
+        }
+        if (run_control && (run_control->cancel_requested.load() || run_control->stop_requested.load())) {
+            if (error) *error = "execution cancelled during stage";
             return -1;
         }
 
@@ -2682,6 +2692,43 @@ int SchedulerPlugin::ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* 
             }
             checks[static_cast<rapidjson::SizeType>(i)].CopyFrom(invocation.check, checks.GetAllocator());
             if (contract_checks) *contract_checks = Encode(checks);
+        }
+        auto* observed_output = dynamic_cast<IDataFrameChannel*>(actual_sink);
+        if (capture) {
+            DataFrame frame;
+            if (!observed_output || observed_output->Read(&frame) || !frame.ToArrow()) {
+                if (error) *error = "RESULT_CAPTURE_FAILED: stage output is unavailable";
+                return -1;
+            }
+            const auto table = arrow::Table::FromRecordBatches({frame.ToArrow()});
+            if (!table.ok() || capture(i, ops[i], *table, Encode(invocation.check), error)) return -1;
+        }
+        for (const auto& clause : stmt.stage_filters) {
+            if (clause.after_stage != i + 1) continue;
+            DataFrame frame;
+            if (!observed_output || observed_output->Read(&frame)) return -1;
+            std::shared_ptr<FilterExpr> expression;
+            std::string filter_error;
+            if (!ParseStageFilter(&clause.filter_text, clause.after_stage, &expression, &filter_error)) {
+                if (error) *error = filter_error;
+                return -1;
+            }
+            std::shared_ptr<const BoundFilterExpr> bound;
+            if (BindFilterExpression(frame.ToArrow()->schema(), expression, &bound, &filter_error) !=
+                FilterBindError::kNone) {
+                if (error) *error = filter_error;
+                return -1;
+            }
+            BlockFilterStage filter(bound);
+            std::shared_ptr<arrow::Schema> schema;
+            BlockTransformOutput filtered;
+            if (filter.Open(frame.ToArrow()->schema(), &schema, &filter_error) != FilterEvalError::kNone ||
+                filter.ProcessBlock(frame.ToArrow(), 0, &filtered, &filter_error) != FilterEvalError::kNone) {
+                if (error) *error = filter_error;
+                return -1;
+            }
+            frame.FromArrow(filtered.batch);
+            if (observed_output->Write(&frame)) return -1;
         }
         if (stage_out) {
             stage_buffers.push_back(stage_out);
@@ -2702,6 +2749,12 @@ int SchedulerPlugin::ExecuteWithOperatorChain(Span<IChannel*> inputs, IChannel* 
         if (written_rows < 0) return -1;
 
         if (rows_affected) *rows_affected = written_rows;
+        if (capture) {
+            DataFrame final_output;
+            if (stage_buffers.back()->Read(&final_output)) return -1;
+            auto table = arrow::Table::FromRecordBatches({final_output.ToArrow()});
+            if (!table.ok() || capture(ops.size(), nullptr, *table, "{}", error)) return -1;
+        }
     }
 
     return 0;
