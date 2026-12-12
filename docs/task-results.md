@@ -2,6 +2,20 @@
 
 有限 SQL 任务会保存本次执行结果的不可变快照。当前结果与历史“查看结果”使用同一视图，按语句和阶段选择结果，提供数据与图表，计算依据从工具栏按需打开。
 
+## 有限 SQL 聚合的计算依据
+
+[有限聚合](sql-workflow.md#有限数据聚合与时间窗口)的结果清单中，`basis.query_mode` 为 `finite_aggregation`。
+`source`、`filter`、`group_by` 分别记录来源、源过滤和分组键。`execution_location` 为 `source` 时由数据库计算，
+为 `local` 时按明细在本地计算。数据库输入还记录实际数据查询 `source_sql`。原生 SQL 的 `query_mode` 为 `native_sql`，遵循源库语义。
+
+有窗口时查看 `basis.window` 的 `time_field`、`unit`、`width_ms`、`alignment` 和 `bounds`。时间列单位和输出边界单位可能不同。
+`utc_epoch` 表示从 UTC Unix 纪元对齐，边界是左闭右开的 Unix 毫秒区间。`completion=input_end` 仅确认已读完本次输入。
+`context.fields` 保存每列的函数、分组和空值规则。重读历史快照时，这些信息不会随来源、字典或同名 DataFrame 的变化重新计算。
+
+## Kafka 流窗口的任务结果
+
+持续窗口的逐行结果写入 Kafka。使用 `task_id` 查询 `/api/tasks/result`，在 `result.window` 查看水位、尚无进度的分区数、活动分组数和两类已确认行数。`result.publication` 记录本次发布身份及确认、未发送和未知数量。任务停止或失败后仍可查看这份摘要。查看[分区进度、正常停止和重放示例](kafka.md#结构化流时间窗口)。
+
 ## 使用
 
 1. 在 SQL 工作台执行有限 DataFrame 或 SQLite 查询，例如 `SELECT * FROM dataframe.sales`。

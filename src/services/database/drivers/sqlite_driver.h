@@ -76,6 +76,7 @@ class SqliteResultSet : public IResultSet {
     int FieldLength(int index) override;
     bool HasNext() override;
     bool Next() override;
+    const char* ReadError() const override { return read_error_.empty() ? nullptr : read_error_.c_str(); }
     int GetInt(int index, int* value) override;
     int GetInt64(int index, int64_t* value) override;
     int GetDouble(int index, double* value) override;
@@ -92,6 +93,7 @@ class SqliteResultSet : public IResultSet {
     std::function<void(sqlite3_stmt*)> free_func_;
     bool has_next_;
     bool fetched_;
+    std::string read_error_;
 };
 
 // SQLite Session 实现

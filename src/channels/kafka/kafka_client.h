@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #pragma once
+#include <framework/interfaces/ikafka_window.h>
 
 #include <framework/interfaces/ikafka_consumer_session.h>
 #include <framework/interfaces/ikafka_producer_session.h>
@@ -9,6 +10,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 #include "kafka_store.h"
@@ -17,6 +19,14 @@ namespace flowsql::channels::kafka {
 struct Deployment {
     std::map<std::string, std::string> files, environments;
     std::filesystem::path runtime_directory;
+};
+// A revoke or a second assignment permanently invalidates this run, even for identical partitions.
+struct WindowAssignment {
+    std::vector<int32_t> expected;
+    bool assigned = false;
+    int error = 0;
+    int Assign(std::vector<int32_t> partitions);
+    int Check(const std::vector<int32_t>& partitions, bool lost);
 };
 class Client final : public IKafkaClientSession, public IKafkaConsumerSession, public IKafkaProducerSession {
  public:
@@ -31,6 +41,10 @@ class Client final : public IKafkaClientSession, public IKafkaConsumerSession, p
     const std::string& SinkOptions() const { return binding_.sink_options_json; }
     int Produce(const std::vector<KafkaProduceMessage>&, uint32_t, KafkaDelivery*) override;
     int Drain(uint32_t) override;
+    std::string ClusterId() const;
+    int AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions);
+    int CheckAssignment();
+    int CheckDedicatedGroup();
     int StartConsumer(const char* reset, uint32_t max_message_bytes) override;
     int PollMessage(uint32_t timeout_ms, KafkaMessage* message) override;
     int CommitOffsets(const std::vector<KafkaOffset>& offsets, uint32_t timeout_ms) override;
@@ -42,6 +56,10 @@ class Client final : public IKafkaClientSession, public IKafkaConsumerSession, p
     rd_kafka_t* consumer_ = nullptr;
     std::unique_ptr<rd_kafka_conf_t, decltype(&rd_kafka_conf_destroy)> consumer_config_{nullptr, rd_kafka_conf_destroy};
     uint32_t message_limit_ = 0;
+    std::optional<WindowAssignment> windows_;
+    std::optional<KafkaMessage> first_message_;
+    static void StructuredRebalance(rd_kafka_t*, rd_kafka_resp_err_t, rd_kafka_topic_partition_list_t*, void*);
+    int ReadPartitions(uint32_t timeout_ms, std::vector<int32_t>* partitions);
     bool packet_assigned_once_ = false;
     std::atomic<int> packet_ownership_error_{0};
     std::chrono::steady_clock::time_point packet_metadata_at_{};

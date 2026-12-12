@@ -29,6 +29,13 @@ ResultWriter::ResultWriter(SinkConfig c, ResultSinkContext context, std::shared_
     codec_ = std::make_unique<ResultCodec>(config_, report_.publication_id, context_.task_id);
     Binding();
 }
+int ResultWriter::WindowTarget(KafkaWindowTarget* target) const {
+    auto* client = dynamic_cast<Client*>(session_.get());
+    if (config_.record_kind != "event" || !client) return ENOTSUP;
+    target->topic = session_->Snapshot().topic;
+    target->cluster_id = client->ClusterId();
+    return 0;
+}
 void ResultWriter::Binding() {
     auto& s = session_->Snapshot();
     auto j = Parse("{}");

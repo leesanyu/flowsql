@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 #pragma once
 
+#include <framework/core/sql_aggregation.h>
 #include <framework/core/sql_parser.h>
 #include <cctype>
 #include <common/channel_dataset.hpp>
@@ -16,6 +17,8 @@ struct SemanticProjection {
     std::string configuration_json = "{}";
     std::string alias;
     bool all_fields = false;
+    std::string result_unit;
+    bool inherit_unit = false;
 };
 // Parse only proven single-source projections. Empty projections mean no reliable mapping.
 inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& statement);
@@ -138,6 +141,12 @@ inline SemanticProjection Projection(const std::string& text) {
 }
 }  // namespace detail
 
+inline dataset::Value GroupKeys(const AggregateQuery& query, dataset::Alloc& alloc) {
+    dataset::Value keys(rapidjson::kArrayType);
+    for (const auto& key : query.keys) keys.PushBack(dataset::Value(key.c_str(), alloc), alloc);
+    return keys;
+}
+
 inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& statement) {
     if (statement.sources.size() != 1 || statement.HasOperator()) return {};
     size_t selects = 0;
@@ -156,6 +165,33 @@ inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& stat
             !statement.column_aliases[i].empty()) {
             projection.alias = statement.column_aliases[i];
             if (projection.operation == "identity") projection.operation = "alias";
+        }
+        if (statement.aggregation) {
+            const auto& query = *statement.aggregation;
+            const auto& column = query.columns[i];
+            dataset::Json config;
+            config.Parse(projection.configuration_json.c_str());
+            auto& a = config.GetAllocator();
+            config.AddMember("group_by", GroupKeys(query, a), a);
+            if (column.kind == AggregateKind::Key) {
+                dataset::Set(config, "null_policy", "separate_group", a);
+            } else if (column.kind < AggregateKind::Count) {
+                projection.operation = "time_bucket";
+                projection.function = column.name;
+                projection.source_field = column.kind == AggregateKind::Status ? "" : query.time_field;
+                if (column.kind == AggregateKind::Status)
+                    dataset::Set(config, "completion", "input_end", a);
+                else
+                    projection.result_unit = "unix_ms";
+            } else {
+                dataset::Set(config, "null_policy", column.field.empty() ? "count_rows" : "ignore_nulls", a);
+                projection.inherit_unit = column.kind != AggregateKind::Count;
+            }
+            if (query.width_ms) {
+                dataset::Set(config, "time_field", query.time_field, a);
+                config.AddMember("width_ms", query.width_ms, a);
+            }
+            projection.configuration_json = dataset::Encode(config);
         }
         projections.push_back(std::move(projection));
     }
@@ -242,7 +278,10 @@ inline dataset::Json ResultContext(const dataset::Value& subject, const dataset:
         Value unit;
         if (projection.function == "count" || projection.function == "distinctcount")
             unit.SetString("个", a);
-        else if (!conflict && !read_error && (projection.operation == "identity" || projection.operation == "alias") &&
+        else if (!projection.result_unit.empty())
+            unit.SetString(projection.result_unit.c_str(), a);
+        else if (!conflict && !read_error &&
+                 (projection.inherit_unit || projection.operation == "identity" || projection.operation == "alias") &&
                  definition && definition->HasMember("unit") && Get((*definition)["unit"], "state") == "declared")
             unit.SetString(Get((*definition)["unit"]["value"], "code").c_str(), a);
         field.AddMember("result_unit", unit, a);

@@ -58,7 +58,18 @@ int main() {
                          {"n", "rows", "total", "mean"});
     assert(Get(counts["fields"][0], "result_unit") == "个" && Get(counts["fields"][1], "result_unit") == "个");
     assert(counts["fields"][1]["source_field_id"].IsNull());
-    assert(counts["fields"][2]["result_unit"].IsNull() && counts["fields"][3]["result_unit"].IsNull());
+    assert(Get(counts["fields"][2], "result_unit") == "ms" && Get(counts["fields"][3], "result_unit") == "ms");
+    auto buckets = result(
+        "SELECT window_start,window_end,window_status,COUNT(*),AVG(latency) FROM dataframe.sample "
+        "WINDOW TUMBLING(unspecified UNIT unix_s, INTERVAL 1 HOUR)",
+        {"window_start", "window_end", "window_status", "COUNT(*)", "AVG(latency)"});
+    assert(Get(buckets["fields"][0]["operation"], "kind") == "time_bucket");
+    assert(Get(buckets["fields"][0], "result_unit") == "unix_ms" &&
+           Get(buckets["fields"][1], "result_unit") == "unix_ms");
+    assert(buckets["fields"][2]["result_unit"].IsNull() && buckets["fields"][2]["source_field_id"].IsNull());
+    assert(Get(buckets["fields"][3]["operation"]["configuration"], "count") == "rows");
+    assert(Get(buckets["fields"][4]["operation"]["configuration"], "null_policy") == "ignore_nulls");
+    assert(Get(buckets["fields"][4], "result_unit") == "ms");
     assert(Get(counts["fields"][3]["operation"], "function") == "avg");
     assert(counts["sources"][0]["description"] == source["description"]);
     for (const auto* sql :

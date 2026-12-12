@@ -200,8 +200,9 @@ int main() {
                           "libflowsql_scheduler.so", "libflowsql_task.so",    "libflowsql_config_channel.so"};
     const std::string task_db = "db_path=" + root + "/tasks.db";
     const std::string config_db = "db_path=" + root + "/config.db";
+    const std::string scheduler = "batch_workers=1;result_dir=" + root + "/results";
     const char* options[] = {db.c_str(),        nullptr,         catalog.c_str(),
-                             "batch_workers=1", task_db.c_str(), config_db.c_str()};
+                             scheduler.c_str(), task_db.c_str(), config_db.c_str()};
     std::string persisted_task, persisted_publication;
     assert(loader->Load(get_absolute_process_path(), libs, options, 6) == 0 && loader->StartAll() == 0);
     {

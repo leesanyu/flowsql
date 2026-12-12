@@ -70,6 +70,13 @@ void Balanced(const ResultSinkReport& r) {
 }  // namespace
 int main() {
     {
+        auto config = Config();
+        config.record_kind = "upsert";
+        ResultWriter writer(config, {1, "kafka.events", "t"}, std::make_shared<Fake>());
+        KafkaWindowTarget target;
+        assert(writer.WindowTarget(&target) == ENOTSUP);
+    }
+    {
         auto fake = std::make_shared<Fake>();
         fake->probe_rc = EACCES;
         ResultWriter w(Config(), {1, "kafka.events", "t"}, fake);

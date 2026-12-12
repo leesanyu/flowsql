@@ -69,6 +69,10 @@ class RelationBatchReader : public IBatchReader {
         int row_count = 0;
         for (int i = 0; i < batch_size_; ++i) {
             if (!result_->Next()) {
+                if (const char* issue = result_->ReadError()) {
+                    last_error_ = issue;
+                    return -1;
+                }
                 done_ = true;
                 break;
             }

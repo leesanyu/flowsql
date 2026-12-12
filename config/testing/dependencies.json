@@ -437,6 +437,17 @@
         "environment_faults"
       ]
     },
+    "test_sql_stream_windows_native": {
+      "services": [
+        "kafka"
+      ],
+      "role": "auth",
+      "location": "native",
+      "resources": [
+        "kafka_source_native",
+        "kafka_sink_native"
+      ]
+    },
     "test_kafka_source_native": {
       "services": [
         "kafka"

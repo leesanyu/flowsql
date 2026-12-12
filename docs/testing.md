@@ -104,6 +104,8 @@ tools/test.sh cleanup --project flowsql_test --apply
 
 Kafka 结构化数据面单独注册 `test_kafka_source_native/docker`，复用同一受管身份 manifest，从真实执行位置预检后在独立 Topic/组中发布与消费。`test_kafka_source_environment` 验证缺失配置必须非零。选中用例及位置由 dependencies.json 声明，不需要手工凭证或第二份连接配置。
 
+`tools/test.sh integration --location native --filter '^test_sql_stream_windows_native$'` 使用相同的 Kafka 夹具及结构化读写资源锁。窗口数据通过原生 PLAINTEXT 连接，在独立双分区 Topic、结果 Topic 和专用组中验证。需要读取组成员与位点的权限。覆盖分配变化、有限查询对照、正常停止、立即取消、位点续读、重放和写入失败。认证矩阵的普通结构化读写使用单独的 source 和 sink 用例。
+
 ## 产品版本回归
 
 `test_product_version` 使用临时 Git/CMake 工程验证解析、PEP 440、dirty/未知、无变化及增量编译，并核对 Worker 源码分发包。

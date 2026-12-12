@@ -703,6 +703,49 @@ class MockSchedulerControlService : public ISchedulerControlService {
 
 int main() {
     {
+        const auto directory = MakeTempDir("window_summary");
+        bool stopped = false;
+        MockRouterHandle scheduler(
+            {MakeSqlClassifyRoute(),
+             {"POST", "/scheduler/batch/submit",
+              [](const std::string&, const std::string&, std::string& rsp) {
+                  rsp = R"({"status":"pending","runtime_task_id":"window"})";
+                  return error::OK;
+              }},
+             {"POST", "/scheduler/batch/status", [&](const std::string&, const std::string&, std::string& rsp) {
+                  rsp =
+                      stopped
+                          ? R"({"status":"stopped","result_row_count":3,"managed_result":{"window":{"watermark_ms":300000,"closed_rows":2,"stopped_rows":1},"publication":{"confirmed_rows":3}}})"
+                          : R"({"status":"running","managed_result":{"window":{"watermark_ms":null,"closed_rows":0,"stopped_rows":0},"publication":{"confirmed_rows":0}}})";
+                  return error::OK;
+              }}});
+        MockQuerier querier;
+        querier.AddHandle(&scheduler);
+        TaskPlugin plugin;
+        ASSERT_EQ(plugin.Option(("db_dir=" + directory + ";disable_worker=1").c_str()), 0);
+        ASSERT_EQ(plugin.Load(&querier), 0);
+        ASSERT_EQ(plugin.Start(), 0);
+        auto routes = CollectRoutes(&plugin);
+        std::string response;
+        ASSERT_EQ(routes["POST:/tasks/batch/execute"](
+                      "", R"({"sql_text":"SELECT * FROM kafka.requests INTO kafka.results","mode":"async"})", response),
+                  error::OK);
+        rapidjson::Document detail;
+        detail.Parse(response.c_str());
+        const auto request = "{\"task_id\":\"" + std::string(detail["task_id"].GetString()) + "\"}";
+        for (int i = 0; i < 3; ++i) {
+            stopped = i > 0;
+            ASSERT_EQ(routes["POST:/tasks/detail"]("", request, response), error::OK);
+            detail.Parse(response.c_str());
+            ASSERT_TRUE(detail.HasMember("result") && detail["result"].HasMember("window"));
+            const auto& result = detail["result"];
+            ASSERT_EQ(result["window"]["watermark_ms"].IsNull(), !stopped);
+            ASSERT_EQ(result["window"]["stopped_rows"].GetInt(), stopped ? 1 : 0);
+            ASSERT_EQ(result["publication"]["confirmed_rows"].GetInt64(), detail["rows_affected"].GetInt64());
+        }
+        ASSERT_EQ(plugin.Stop(), 0);
+    }
+    {
         const auto directory = MakeTempDir("operator_contract_summary");
         int invocation = 0;
         MockRouterHandle scheduler({
@@ -999,6 +1042,26 @@ int main() {
                                                             R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
                   error::OK);
         ASSERT_TRUE(std::filesystem::exists(db_path));
+        ASSERT_EQ(p.Stop(), 0);
+
+        // Same second, different suffix widths. Restart must advance past 10 even if inserts finish out of order.
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(db_path.c_str(), &db), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(db,
+                               "INSERT INTO tasks(task_id,request_sql,status) VALUES "
+                               "('tsk_20990101000000_10','SELECT 1','completed'),"
+                               "('tsk_20990101000000_9','SELECT 1','completed')",
+                               nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+        ASSERT_EQ(sqlite3_close(db), SQLITE_OK);
+        ASSERT_EQ(p.Start(), 0);
+        ASSERT_EQ(local_routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
+                                                            R"({"sql_text":"SELECT 1","mode":"sync"})", rsp),
+                  error::OK);
+        rapidjson::Document created;
+        created.Parse(rsp.c_str());
+        const std::string id = created["task_id"].GetString();
+        ASSERT_EQ(id.substr(id.rfind('_')), "_11");
         ASSERT_EQ(p.Stop(), 0);
     }
 

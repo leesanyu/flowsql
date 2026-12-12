@@ -85,6 +85,18 @@ int64_t Committed(const char* brokers, const char* group, int32_t partition) {
 }
 }  // namespace
 int main() {
+    for (const auto& bad : std::vector<std::vector<int32_t>>{{}, {0}, {0, 0}, {0, 2}, {0, 1, 2}}) {
+        WindowAssignment epoch{{0, 1}};
+        assert(epoch.Assign(bad) == ESTALE && epoch.Assign({0, 1}) == ESTALE);
+    }
+    for (int reason : {0, 1, 2}) {
+        WindowAssignment epoch{{0, 1}};
+        assert(epoch.Assign({1, 0}) == 0 && epoch.Check({0, 1}, false) == 0);
+        if (reason == 0) assert(epoch.Assign({0, 1}) == ESTALE);
+        if (reason == 1) assert(epoch.Check({0, 1}, true) == ESTALE);
+        if (reason == 2) assert(epoch.Check({0, 1, 2}, false) == ESTALE);
+        assert(epoch.Check({0, 1}, false) == ESTALE);
+    }
     {
         std::array<unsigned char, 32> key{};
         const auto key_path = flowsql::test::WorkspacePath("reader.key");
@@ -190,6 +202,26 @@ int main() {
                                  RD_KAFKA_V_KEY("key", 3), RD_KAFKA_V_END) == 0);
     }
     assert(rd_kafka_flush(producer, 5000) == 0);
+    {
+        // The mock implements assignment and metadata. Group membership is tested on a real broker.
+        auto client = Session(brokers, "window");
+        StructuredReader reader("window", Config(), client);
+        assert(reader.Open() == 0);
+        std::vector<int32_t> partitions;
+        assert(client->AcquireWindows({"results", ""}, &partitions) == 0);
+        assert(partitions == std::vector<int32_t>({0, 1}));
+        assert(client->CheckAssignment() == 0);
+        assert(reader.CheckAssignment() == EINVAL);
+        auto event = Read(reader);
+        assert(reader.AcknowledgeBlock(event.batch) == 0 && reader.ReleaseBlock(event.batch) == 0);
+    }
+    {
+        auto client = Session(brokers, "loop");
+        StructuredReader reader("loop", Config(), client);
+        KafkaWindowBinding binding;
+        assert(reader.Open() == 0);
+        assert(reader.AcquireWindows({"events", client->ClusterId()}, &binding) == ELOOP);
+    }
     int32_t replay_partition = -1;
     {
         StructuredReader reader("replay", Config(), Session(brokers, "replay"));

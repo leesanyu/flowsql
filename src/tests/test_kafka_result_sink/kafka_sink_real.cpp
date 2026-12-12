@@ -184,7 +184,8 @@ class Runtime {
         const char* libs[] = {"libflowsql_config_channel.so", "libflowsql_kafka.so", "libflowsql_builtin.so",
                               "libflowsql_catalog.so", "libflowsql_scheduler.so"};
         const std::string semantics_option = "db_path=" + (root / "semantics.db").string();
-        const char* configs[] = {semantics_option.c_str(), kafka.c_str(), nullptr, catalog.c_str(), "batch_workers=1"};
+        const std::string scheduler = "batch_workers=1;result_dir=" + (root / "results").string();
+        const char* configs[] = {semantics_option.c_str(), kafka.c_str(), nullptr, catalog.c_str(), scheduler.c_str()};
         Check(loader_->Load(get_absolute_process_path(), libs, configs, 5) == 0, "runtime_load");
         loaded_ = true;
         Check(loader_->StartAll() == 0, "runtime_start");

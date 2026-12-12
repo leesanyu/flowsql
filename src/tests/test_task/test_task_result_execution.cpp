@@ -16,6 +16,7 @@
 #include <common/loader.hpp>
 #include <common/task_result_contract.hpp>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <thread>
 
@@ -113,6 +114,47 @@ void AssertWritten(IDatabaseChannel* database, const char* table) {
     assert(std::stod(result->column(2)->GetScalar(0).ValueOrDie()->ToString()) == 12.0);
     assert(reader->Next(&bytes, &size) == 1);
 }
+class ControlledAggregateInput final : public DataFrameChannel {
+ public:
+    ControlledAggregateInput() : DataFrameChannel("dataframe", "controlled") {}
+    int Read(IDataFrame* output) override {
+        if (mode == Mode::Normal) return DataFrameChannel::Read(output);
+        if (mode == Mode::Fail) return -1;
+        started.set_value();
+        assert(resume.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+        return DataFrameChannel::Read(output);
+    }
+    enum class Mode { Normal, Fail, Pause };
+    Mode mode = Mode::Normal;
+    std::promise<void> started, resume;
+};
+
+void CheckInterruptedAggregation(PluginLoader* loader, IChannelRegistry* channels, DataFrame* frame) {
+    auto input = std::make_shared<ControlledAggregateInput>();
+    assert(input->Open() == 0 && input->Write(frame) == 0 && channels->Register("controlled", input) == 0);
+    input->mode = ControlledAggregateInput::Mode::Fail;
+    auto previous = channels->Get("totals");
+    const std::string sql = "SELECT SUM(x) FROM dataframe.controlled INTO dataframe.totals";
+    const auto failure = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "sync"}}));
+    assert(Get(failure, "status") == "failed" && channels->Get("totals") == previous);
+    assert(Encode(failure).find("aggregate_read") != std::string::npos);
+    input->mode = ControlledAggregateInput::Mode::Pause;
+    const auto task = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "async"}}));
+    const auto id = Get(task, "task_id");
+    assert(input->started.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    Call(loader, "/tasks/cancel", Object({{"task_id", id}}));
+    input->resume.set_value();
+    Json detail;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        detail = Call(loader, "/tasks/detail", Object({{"task_id", id}}));
+        if (Get(detail, "status") == "cancelled") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    assert(Get(detail, "status") == "cancelled" && detail["results"].Empty());
+    assert(channels->Get("totals") == previous);
+}
+
 struct Runtime {
     PluginLoader* loader;
     ~Runtime() {
@@ -167,6 +209,61 @@ int main() {
         frame.SetSchema({{"x", DataType::INT64, 0, ""}, {"y", DataType::DOUBLE, 0, ""}});
         for (int64_t i = 1; i <= 3; ++i) frame.AppendRow({i, double(i * 2)});
         assert(source->Write(&frame) == 0 && channels->Register("metrics", source) == 0);
+        auto aggregate = Call(
+            loader, "/tasks/batch/execute",
+            Object(
+                {{"sql_text",
+                  "SELECT SUM(x) AS total, AVG(y) AS mean FROM dataframe.metrics WHERE x >= 2 INTO dataframe.totals"},
+                 {"mode", "sync"}}));
+        assert(Get(aggregate, "status") == "completed" && aggregate["results"].Size() == 1);
+        auto saved = channels->Get("totals");
+        DataFrame totals;
+        assert(dynamic_cast<IDataFrameChannel*>(saved.get())->Read(&totals) == 0 && totals.RowCount() == 1);
+        assert(totals.ToArrow()->column(0)->GetScalar(0).ValueOrDie()->ToString() == "5");
+        assert(totals.ToArrow()->column(1)->GetScalar(0).ValueOrDie()->ToString() == "5");
+        auto invalid = Call(loader, "/tasks/batch/execute",
+                            Object({{"sql_text", "SELECT SUM(missing) FROM dataframe.metrics INTO dataframe.totals"},
+                                    {"mode", "sync"}}));
+        assert(Get(invalid, "status") == "failed" && channels->Get("totals") == saved);
+        CheckInterruptedAggregation(loader, channels, &frame);
+        // Batch classification resolves all sources before execution. Overwrite the registered total (5) with 6.
+        const auto script = Call(loader, "/tasks/batch/execute",
+                                 Object({{"sql_text",
+                                          "SELECT SUM(x) AS total FROM dataframe.metrics INTO dataframe.totals; "
+                                          "SELECT MAX(total) AS largest FROM dataframe.totals"},
+                                         {"mode", "async"}}));
+        const auto script_id = Get(script, "task_id");
+        Json script_detail;
+        const auto script_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            script_detail = Call(loader, "/tasks/detail", Object({{"task_id", script_id}}));
+            if (Get(script_detail, "status") == "completed") break;
+            assert(Get(script_detail, "status") != "failed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } while (std::chrono::steady_clock::now() < script_deadline);
+        assert(Get(script_detail, "status") == "completed" && script_detail["results"].Size() == 2);
+        auto first_id = Get(script_detail["results"][0], "result_id");
+        auto second_id = Get(script_detail["results"][1], "result_id");
+        assert(first_id != second_id);
+        const auto replace = Call(loader, "/tasks/batch/execute",
+                                  Object({{"mode", "sync"},
+                                          {"sql_text",
+                                           "SELECT x AS key_x,COUNT(*) AS n FROM dataframe.metrics WHERE x > 4 GROUP "
+                                           "BY x INTO dataframe.totals"}}));
+        assert(Get(replace, "status") == "completed");
+        auto empty = Call(
+            loader, "/tasks/results/describe",
+            Object({{"task_id", Get(replace, "task_id")}, {"result_id", Get(replace["results"][0], "result_id")}}));
+        const auto& dataset = empty["datasets"][0];
+        assert(dataset["row_count"].GetInt64() == 0 && dataset["fields"].Size() == 2);
+        assert(Get(dataset["fields"][0], "name") == "key_x" && Get(dataset["fields"][1], "arrow_type") == "int64");
+        assert(Get(empty["basis"], "filter") == "x > 4" && Get(empty["basis"], "execution_location") == "local");
+        assert(empty["context"]["fields"][1]["operation"]["configuration"]["group_by"].Size() == 1);
+        for (const auto& id : {first_id, second_id}) {
+            auto historical = Call(loader, "/tasks/results/read",
+                                   Object({{"task_id", script_id}, {"result_id", id}, {"dataset_id", "primary"}}));
+            assert(historical["total_rows"].GetUint64() == 1 && Get(historical["rows"][0][0], "value") == "6");
+        }
         const auto sql =
             "SELECT * FROM dataframe.metrics USING resulttest.analysis WHERE x > 1 THEN builtin.passthrough INTO "
             "dataframe.output";

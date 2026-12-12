@@ -263,8 +263,11 @@ int TaskStoreSqlite::QueryLastTaskId(std::string* task_id) {
     std::lock_guard<std::mutex> lock(db_mu_);
     if (!db_) return -1;
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT task_id FROM tasks ORDER BY task_id DESC LIMIT 1;", -1, &stmt, nullptr) !=
-        SQLITE_OK) {
+    // The sequence is unpadded. Lexical order would resume at _9 after _10 in the same second.
+    const char* sql =
+        "SELECT task_id FROM tasks ORDER BY "
+        "CAST(substr(task_id, length('tsk_YYYYMMDDHHMMSS_') + 1) AS INTEGER) DESC LIMIT 1;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return -1;
     }
     if (sqlite3_step(stmt) == SQLITE_ROW) {

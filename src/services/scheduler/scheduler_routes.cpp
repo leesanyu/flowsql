@@ -39,6 +39,7 @@
 #include "framework/core/packet_codec.h"
 #include "framework/core/pipeline.h"
 #include "framework/core/ring_stream_channel.h"
+#include "framework/core/sql_aggregation.h"
 #include "framework/core/sql_parser.h"
 #include "framework/core/sql_text_splitter.h"
 #include "framework/interfaces/iblock_stream_channel_descriptor.h"
@@ -60,11 +61,43 @@
 #include "framework/interfaces/istream_channel.h"
 #include "framework/interfaces/istream_factory.h"
 #include "framework/interfaces/istream_manager.h"
+#include "scheduler_aggregation.h"
 #include "scheduler_internal_utils.h"
 #include "scheduler_json_codec.h"
 
 namespace flowsql {
 namespace scheduler {
+
+static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution& execution, bool database) {
+    auto basis = task_results::Parse(R"({"scope":"final_output","description":"SQL 最终输出，阶段过滤后"})");
+    auto& a = basis.GetAllocator();
+    if (stmt.aggregation) {
+        const auto& query = *stmt.aggregation;
+        dataset::Set(basis, "description", "有限输入已读完，按过滤后的全部记录聚合", a);
+        dataset::Set(basis, "query_mode", "finite_aggregation", a);
+        dataset::Set(basis, "source", stmt.sources.front(), a);
+        dataset::Set(basis, "execution_location", execution.source_computed ? "source" : "local", a);
+        if (!execution.source_sql.empty()) dataset::Set(basis, "source_sql", execution.source_sql, a);
+        dataset::Set(basis, "filter", stmt.where_clause, a);
+        basis.AddMember("group_by", semantics::GroupKeys(query, a), a);
+        dataset::Set(basis, "completion", "input_end", a);
+        if (query.width_ms) {
+            dataset::Value window(rapidjson::kObjectType);
+            dataset::Set(window, "time_field", query.time_field, a);
+            dataset::Set(window, "unit", execution.plan.unit, a);
+            window.AddMember("width_ms", query.width_ms, a);
+            dataset::Set(window, "alignment", "utc_epoch", a);
+            dataset::Set(window, "bounds", "[start,end)", a);
+            basis.AddMember("window", window, a);
+        }
+    } else if (database && !stmt.HasOperator()) {
+        dataset::Set(basis, "description", "数据库原生 SQL，按源库语义执行", a);
+        dataset::Set(basis, "query_mode", "native_sql", a);
+        dataset::Set(basis, "source", stmt.sources.front(), a);
+        dataset::Set(basis, "execution_location", "source", a);
+    }
+    return dataset::Encode(basis);
+}
 
 static bool ValidateStreamDefinition(const rapidjson::Value& doc) {
     for (auto member = doc.MemberBegin(); member != doc.MemberEnd(); ++member) {
@@ -996,7 +1029,12 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         rsp = source_err_rsp.empty() ? BuildErrorJson("source resolve failed") : source_err_rsp;
         return source_rc;
     }
-    if (stmt.dest.rfind("kafka.", 0) == 0) {
+    const bool stream_window = stmt.aggregation && stmt.aggregation->streaming;
+    if (stream_window && !SchedulerBatchRuntime::CurrentControl()) {
+        rsp = BuildExecutionErrorJson("ASYNC_EXECUTION_REQUIRED", "ASYNC_EXECUTION_REQUIRED", "request");
+        return error::BAD_REQUEST;
+    }
+    if (!stream_window && stmt.dest.rfind("kafka.", 0) == 0) {
         bool handled = false;
         const auto packet_rc = TryExecutePacketSink(source_resolved, stmt, rsp, &handled);
         if (handled) return packet_rc;
@@ -1054,7 +1092,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             block_source_residual = std::move(source_filter_plan.exclusive_residual);
             source_resolved.block_channels.front() = exclusive_block_reader;
             input_channels.front() = exclusive_block_reader.get();
-        } else if (reader_rc == ENOTSUP) {
+        } else if (reader_rc == ENOTSUP && !stream_window) {
             block_source_residual = std::move(source_filter_plan.shared_residual);
             std::string conflict_key;
             bool blocked_by_mutation = false;
@@ -1536,7 +1574,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         }
 
         dataset::Json semantic_target;
-        const auto projections = semantics::QueryProjections(stmt);
+        auto projections = semantics::QueryProjections(stmt);
         if (!projections.empty() && input_channels.size() == 1) {
             dataset::Json locator(rapidjson::kObjectType);
             auto& a = locator.GetAllocator();
@@ -1577,6 +1615,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         std::string contract_checks;
         std::string sink_type(sink->Type());
         DataFrame captured_final;
+        AggregateExecution aggregate;
         const auto capture_stage = [&](size_t stage, IOperator* op, std::shared_ptr<arrow::Table> table,
                                        const std::string& check, std::string* issue) {
             try {
@@ -1647,8 +1686,42 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             }
             IChannel* source = input_channels[0];
             std::string source_type(source->Type());
-            if (capture_result && sink_type == ChannelType::kDatabase &&
-                (source_type == ChannelType::kDataFrame || source_type == ChannelType::kDatabase)) {
+            if (stmt.aggregation) {
+                const auto control = SchedulerBatchRuntime::CurrentControl();
+                const auto interrupted = [&] {
+                    return control && (control->cancel_requested.load() || control->stop_requested.load());
+                };
+                const auto compute = [&]() -> AggregateBatch {
+                    if (auto* db = dynamic_cast<IDatabaseChannel*>(source))
+                        return ComputeDatabaseAggregation(db, stmt, &aggregate, result_options_.task_bytes,
+                                                          interrupted);
+                    if (source_type != ChannelType::kDataFrame)
+                        return arrow::Status::Invalid("aggregate_bind: unsupported source");
+                    DataFrame snapshot;
+                    if (dynamic_cast<IDataFrameChannel*>(source)->Read(&snapshot) || !snapshot.ToArrow())
+                        return arrow::Status::IOError("aggregate_read: DataFrame snapshot unavailable");
+                    auto batch = snapshot.ToArrow();
+                    if (!BindAggregation(stmt.aggregation, batch->schema(), &aggregate.plan, &exec_error))
+                        return arrow::Status::Invalid(exec_error);
+                    return ComputeAggregation(
+                        aggregate.plan, [&]() -> AggregateBatch { return std::exchange(batch, nullptr); },
+                        result_options_.task_bytes, interrupted);
+                };
+                auto output = compute();
+                if (!output.ok() || interrupted()) {
+                    exec_error = output.ok() ? "aggregate_cancel: interrupted" : output.status().message();
+                    rc = -1;
+                } else {
+                    DataFrame result;
+                    result.FromArrow(*output);
+                    rc = dynamic_cast<IDataFrameChannel*>(sink)->Write(&result);
+                    if (rc)
+                        exec_error = "aggregate_write: cannot write output";
+                    else
+                        affected_rows = result.RowCount();
+                }
+            } else if (capture_result && sink_type == ChannelType::kDatabase &&
+                       (source_type == ChannelType::kDataFrame || source_type == ChannelType::kDatabase)) {
                 DataFrameChannel buffer("_result", "transfer");
                 buffer.Open();
                 rc = ExecuteTransfer(source, &buffer, source_type, ChannelType::kDataFrame, stmt, block_source_residual,
@@ -1693,6 +1766,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
                 return contract_rc;
             }
             std::string stage = ExtractStageFromExecutionError(err);
+            if (stmt.aggregation && err.rfind("aggregate_", 0) == 0) stage = err.substr(0, err.find(':'));
             if (stage.empty()) stage = "execute";
             rsp = BuildExecutionErrorJson(err, ErrorCodeId::kOpExecFail, stage);
             attach_results(&rsp);
@@ -1745,6 +1819,14 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         semantic_capture.Finish(input_channels.size() == 1 &&
                                 (std::string(input_channels.front()->Type()) != ChannelType::kDataFrame ||
                                  FindChannel(stmt.sources.front()) == input_channels.front()));
+        if (stmt.aggregation) {
+            for (size_t i = 0; i < projections.size(); ++i) {
+                auto& projection = projections[i];
+                const auto& metadata = aggregate.plan.output->field(i)->metadata();
+                if (metadata && metadata->Contains("unit") && projection.function != "count")
+                    projection.result_unit = *metadata->Get("unit");
+            }
+        }
         auto semantic_context = semantic_capture.Context(semantic_subject, result_names, projections, stmt.sql_part);
         if (stmt.HasOperator() && named_dataframe_result) {
             dataset::Json target;
@@ -1762,7 +1844,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             publish.stage_index = op_chain.size();
             publish.producer = "sql.final";
             publish.context_json = dataset::Encode(semantic_context);
-            publish.analysis.basis_json = R"({"scope":"final_output","description":"SQL 最终输出，阶段过滤后"})";
+            publish.analysis.basis_json = QueryBasis(stmt, aggregate, database_block_candidate);
             const auto table = arrow::Table::FromRecordBatches({result.ToArrow()});
             std::string manifest, issue;
             if (!table.ok() || (publish.primary = *table, Publish(publish, &manifest, &issue))) {

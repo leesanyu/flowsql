@@ -635,7 +635,9 @@ std::shared_ptr<arrow::Schema> PostgresSession::InferSchema(IResultSet* result, 
                 break;
         }
         const char* name = result->FieldName(i);
-        fields.push_back(arrow::field(name ? name : "", std::move(type)));
+        fields.push_back(arrow::field(
+            name ? name : "", std::move(type), true,
+            oid == kPostgresOidNumeric ? arrow::key_value_metadata({"native_type"}, {"decimal"}) : nullptr));
     }
     return arrow::schema(std::move(fields));
 }

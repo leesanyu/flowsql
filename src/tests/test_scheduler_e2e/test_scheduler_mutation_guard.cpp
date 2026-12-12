@@ -2861,6 +2861,36 @@ void TestMultiBlockTransformSchedulerPipeline() {
     ASSERT_EQ(failing_provider.released[1].flush_calls, 0);
     ASSERT_EQ(failing_provider.released[1].cancel_calls, 1);
 }
+void TestWindowStopFailure() {
+    SchedulerBatchRuntime runtime;
+    ASSERT_EQ(
+        runtime.Start(
+            1,
+            [](const std::string&, std::string* response) {
+                auto control = SchedulerBatchRuntime::CurrentControl();
+                control->Publish(
+                    R"({"publication":{"confirmed_rows":2,"target":"kafka.results"},"window":{"closed_rows":2}})");
+                control->Request(false);
+                *response =
+                    R"({"status":"failed","result":{"window":{}},"rows":2,"error":"drain failed","error_code":"SINK_DRAIN_FAILED","error_stage":"sink_finish"})";
+                return error::INTERNAL_ERROR;
+            }),
+        0);
+    std::string err;
+    ASSERT_EQ(runtime.Submit("window", {"test"}, 0, &err), 0);
+    BatchRuntimeSnapshot snapshot;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        ASSERT_EQ(runtime.Query("window", &snapshot), 0);
+        ASSERT_TRUE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (!IsTerminalBatchRuntimeStatus(snapshot.status));
+    ASSERT_EQ(snapshot.status, BatchRuntimeStatus::kFailed);
+    ASSERT_EQ(snapshot.error_code, "SINK_DRAIN_FAILED");
+    ASSERT_EQ(snapshot.error_stage, "sink_finish");
+    ASSERT_EQ(snapshot.result_row_count, 2);
+    runtime.Stop();
+}
 void TestBatchContractReferences() {
     SchedulerBatchRuntime runtime;
     ASSERT_EQ(runtime.Start(1,
@@ -2906,6 +2936,7 @@ int main() {
     flowsql::scheduler::TestBlockSourceFilterPlanning();
     flowsql::scheduler::TestBlockTransformSchedulerPipeline();
     flowsql::scheduler::TestMultiBlockTransformSchedulerPipeline();
+    flowsql::scheduler::TestWindowStopFailure();
     flowsql::scheduler::TestBatchContractReferences();
 
     flowsql::scheduler::SchedulerPlugin plugin;

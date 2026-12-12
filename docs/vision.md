@@ -15,7 +15,7 @@ FlowSQL 用现有 SQL 把已配置来源、已激活算子和兼容出口连接�
 | 当前链路 | 用户可观察的结果与前提 |
 | --- | --- |
 | CSV / DataFrame → builtin 算子 → DataFrame | 有限快照的查询与算子链；E01 展示两个算子各自绑定 WITH。 |
-| 数据库 → 查询 / 算子 → 结果 | 原生过滤与聚合遵循源库语义；E02 使用隔离 SQLite，不外推到所有通道。 |
+| 数据库 → 查询 / 算子 → 结果 | DataFrame 和四库单表共享有限聚合与固定时间窗口。原生 SQL 遵循源库语义，E02 对照 CSV 和 SQLite。 |
 | PCAP / PCAPNG → npm.basic → DataFrame / 托管数据库 | E03 核验 Basic、Session、DNS；协议分析、模块配置与观测限制见 [NPM](npm.md)。 |
 | 已发布 DataFrame / 数据库快照 → explore.baseliner → 评估、预测与模型 | E04 独立提交；不承诺 NPM 与 Baseliner 直接 THEN 串联，详见 [Baseliner](baseliner.md)。 |
 | IStreamChannel → 流式算子 → DataFrame / 中间通道 | E05/E06 覆盖单 SQL、纯 Stream 与 mixed DAG，明确 EOF 与正常 Stop 的边界。 |
@@ -73,14 +73,15 @@ FlowSQL 将这些能力 SQL 化、插件化、任务化，让分析人员持续�
 
 当前使用 SELECT / FROM / USING / WITH / THEN / INTO；WITH 绑定紧邻算子，WHERE 绑定紧邻的生产阶段。
 已支持同步只读的 `DESC CHANNEL` 与 `DESC OPERATOR`，用于查看通道或算子的当前说明。
-类型化阶段过滤仅覆盖已支持的 block 路径与可绑定输出 Schema；数据库、DataFrame 和 IStreamChannel 遵循各自能力。
+有限聚合支持类型化 WHERE、GROUP BY 与 WINDOW TUMBLING。算子链中的类型化阶段过滤覆盖已支持的 block 路径与可绑定输出 Schema。
 SQL 分类和执行入口、参数转义、普通与托管出口的区别见 [统一指引](sql-workflow.md)。
 
 **规划，非当前 SQL 契约：** 原有算子前置语法、GRANULARITY 时间窗口、LABEL、统一时间区间字符串、
 通用模型训练/推理及 SQL 任务控制均保留为后文设计素材。不能据此推断 Parser 支持这些语法，
 也不能将源库支持 GROUP BY 或聚合外推为所有通道的能力。
 
-后续将分别补齐跨通道聚合与时间窗口、分析结果与后续算子的衔接，以及直接来源引用的简写。
+[结构化 Kafka 流时间窗口](kafka.md#结构化流时间窗口)支持事件时间封窗与停止时的尾窗发布。
+后续将分别补齐分析结果与后续算子的衔接，以及直接来源引用的简写。
 例如 `FROM netadapter.eth0` 当前查找已登记通道；不存在时自动按网卡准备来源仍是待办能力。
 这些扩展沿用现有 SQL，具体契约在对应规格中冻结，不以恢复早期语法作为目标。
 
@@ -106,7 +107,7 @@ DNS 异常诊断、跨来源关联和时段基线对比。用户可从独立工�
 ### 后续能力方向
 
 HTTP/1 请求特征、消息计量和逐请求标签已交付；下一步优先补齐 TLS 指纹与可见证书分析。
-标准统计与探索算子库、SQL 聚合/时间窗口、算子衔接、来源简写和探索方案复用列为待办。
+标准统计与探索算子库、算子衔接、来源简写和探索方案复用列为待办。
 通用模型训练/评估/推理、规则检测与告警只明确长期能力目标，算法范围与实施细节尚未冻结；
 长期采集任务恢复、原始报文调查、高速直接采集和历史补算继续保留规划状态。
 具体范围与状态统一维护在[产品需求池](../tasks/product_backlog.md)，以下早期示例不作为已经交付的承诺。

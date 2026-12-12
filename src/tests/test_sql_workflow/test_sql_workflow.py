@@ -276,7 +276,16 @@ def finite(rt):
     assert preview(rt, 'csv_copy') == [dict(name=n, value=v) for n, v in [('alpha', 1), ('beta', 2), ('gamma', 3)]]
     request(rt, 'E02')
     total = preview(rt, 'sqlite_total')
-    assert total == [{'SUM(value)': '5'}], total
+    assert total == [{'SUM(value)': 5}], total
+    request(rt, 'E02-WINDOW')
+    request(rt, 'E02-RECHECK')
+    expected = [('a', 0, 300000, 'input_end', 2, 15), ('a', 300000, 600000, 'input_end', 2, 6),
+                ('b', 0, 300000, 'input_end', 1, 8)]
+    for name in ['app_5min', 'db_5min']:
+        rows = preview(rt, name)
+        fields = ['app', 'window_start', 'window_end', 'window_status', 'n', 'avg_ms']
+        assert all(list(row) == fields for row in rows), rows
+        assert sorted(tuple(row[key] for key in fields) for row in rows) == expected, (name, rows)
     request(rt, 'E03-SOURCE', EXAMPLE_DIR=rt.root)
     labels = base64.b64encode(block('DNS-LABELS', 'yaml').encode()).decode()
     published = request(rt, 'E03-CONFIG', LABELS_B64=labels)

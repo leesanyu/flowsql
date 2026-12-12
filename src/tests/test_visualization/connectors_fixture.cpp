@@ -38,7 +38,18 @@ int main(int argc, char** argv) {
         const auto numeric = QuoteIdentifier(table + "_numeric", dialect);
         const auto statistics = QuoteIdentifier(table + "_statistics", dialect);
         auto execute = [&](const std::string& sql) { assert(session->ExecuteSql(sql.c_str()) >= 0); };
-        if (mode == "seed") {
+        if (mode == "seed_aggregation") {
+            const std::string definition =
+                dialect == "clickhouse"
+                    ? "(ts Int64,app String,ms Nullable(Int64),wide Int64,amount Decimal(18,2)) ENGINE=Memory"
+                    : "(ts BIGINT,app VARCHAR(30),ms BIGINT,wide BIGINT,amount DECIMAL(18,2))";
+            execute("CREATE TABLE " + quoted + definition);
+            execute("INSERT INTO " + quoted +
+                    " VALUES(0,'a',10,9007199254740993,1.25),(1000,'a',20,2,0),"
+                    "(2000,'b',NULL,0,0),(299999,'a',NULL,0,0),(300000,'a',7,0,0),(300000,'a',5,0,0)");
+        } else if (mode == "cleanup_aggregation") {
+            execute("DROP TABLE IF EXISTS " + quoted);
+        } else if (mode == "seed") {
             const auto definition =
                 dialect == "clickhouse"
                     ? "(host String,time String,value Nullable(Float64),x Float64,allnull Nullable(Float64),wide "

@@ -1,8 +1,11 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #include <channels/kafka/kafka_store.h>
+#include <channels/kafka/kafka_structured.h>
 #include <common/error_code.h>
 #include <framework/core/dataframe.h>
+#include <framework/core/sql_aggregation.h>
+#include <framework/core/sql_parser.h>
 #include <framework/interfaces/iblock_stream_acknowledgement.h>
 #include <framework/interfaces/iblock_stream_reader.h>
 #include <framework/interfaces/iblock_transform_operator.h>
@@ -21,6 +24,9 @@ using namespace flowsql;
 using namespace flowsql::channels::kafka;
 using Clock = std::chrono::steady_clock;
 namespace {
+// Keep Kafka CreateTime within retention for replay. The JSON event times remain fixed.
+const int64_t kMessageTimeMs =
+    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 void Check(bool value, const char* stage) {
     if (!value) throw std::runtime_error(stage);
 }
@@ -89,8 +95,8 @@ class Broker {
                   producer_, RD_KAFKA_V_TOPIC(topic.c_str()), RD_KAFKA_V_PARTITION(partition),
                   RD_KAFKA_V_MSGFLAGS(RD_KAFKA_MSG_F_COPY),
                   RD_KAFKA_V_VALUE(tombstone ? nullptr : const_cast<char*>(value.data()), tombstone ? 0 : value.size()),
-                  RD_KAFKA_V_KEY(key, sizeof(key)), RD_KAFKA_V_TIMESTAMP(1700000000000LL),
-                  RD_KAFKA_V_OPAQUE(&delivery_), RD_KAFKA_V_END) == 0,
+                  RD_KAFKA_V_KEY(key, sizeof(key)), RD_KAFKA_V_TIMESTAMP(kMessageTimeMs), RD_KAFKA_V_OPAQUE(&delivery_),
+                  RD_KAFKA_V_END) == 0,
               "fixture_produce");
         const int flush = rd_kafka_flush(producer_, 6000);
         if (flush != 0 || delivery_ != RD_KAFKA_RESP_ERR_NO_ERROR) {
@@ -192,8 +198,9 @@ class Runtime {
         const char* libraries[] = {"libflowsql_config_channel.so", "libflowsql_kafka.so",     "libflowsql_builtin.so",
                                    "libflowsql_catalog.so",        "libflowsql_scheduler.so", "libflowsql_task.so"};
         const std::string semantics_option = "db_path=" + (root / "semantics.db").string();
-        const char* configs[] = {semantics_option.c_str(),           kafka.c_str(), nullptr, catalog.c_str(),
-                                 "stream_workers=1;batch_workers=1", task.c_str()};
+        const std::string scheduler = "stream_workers=1;batch_workers=1;result_dir=" + (root / "results").string();
+        const char* configs[] = {semantics_option.c_str(), kafka.c_str(),     nullptr,
+                                 catalog.c_str(),          scheduler.c_str(), task.c_str()};
         loader->Regist(IID_BLOCK_TRANSFORM_OPERATOR, &collector_);
         Check(loader->Load(get_absolute_process_path(), libraries, configs, 6) == 0, "runtime_load");
         loaded_ = true;
@@ -284,7 +291,7 @@ std::pair<int32_t, int64_t> Identity(const BlockPollEvent& event) {
     auto key = std::static_pointer_cast<arrow::BinaryArray>(batch->GetColumnByName("__kafka_key"));
     Check(key->GetString(0) == std::string("k\0x", 3), "binary_key");
     Check(std::static_pointer_cast<arrow::Int64Array>(batch->GetColumnByName("__kafka_timestamp_ms"))->Value(0) ==
-              1700000000000LL,
+              kMessageTimeMs,
           "message_time");
     return {std::static_pointer_cast<arrow::Int32Array>(batch->GetColumnByName("__kafka_partition"))->Value(0),
             std::static_pointer_cast<arrow::Int64Array>(batch->GetColumnByName("__kafka_offset"))->Value(0)};
@@ -389,11 +396,278 @@ void ContinuousTransfer(Runtime& runtime, Broker& broker, const std::string& top
     }
     std::cout << "PASS: real continuous transfer cancel/stop, result publication and released leases\n";
 }
+// A second client reads the actual result log from offset zero, independently of publication counters.
+std::vector<Json> ReadWindows(const std::string& servers, const std::string& topic, const std::string& group) {
+    auto* conf = rd_kafka_conf_new();
+    Set(conf, "bootstrap.servers", servers);
+    Set(conf, "group.id", group);
+    Set(conf, "enable.auto.commit", "false");
+    Set(conf, "enable.auto.offset.store", "false");
+    Set(conf, "allow.auto.create.topics", "false");
+    Set(conf, "log_level", "0");
+    char err[512];
+    std::unique_ptr<rd_kafka_t, decltype(&rd_kafka_destroy)> client(
+        rd_kafka_new(RD_KAFKA_CONSUMER, conf, err, sizeof(err)), rd_kafka_destroy);
+    Check(bool(client), "window_audit_client");
+    rd_kafka_poll_set_consumer(client.get());
+    int64_t low, high;
+    Check(!rd_kafka_query_watermark_offsets(client.get(), topic.c_str(), 0, &low, &high, 5000) && low == 0,
+          "window_log_range");
+    auto* list = rd_kafka_topic_partition_list_new(1);
+    rd_kafka_topic_partition_list_add(list, topic.c_str(), 0)->offset = 0;
+    int rc = rd_kafka_assign(client.get(), list);
+    rd_kafka_topic_partition_list_destroy(list);
+    Check(!rc, "window_audit_assign");
+    std::vector<Json> values;
+    auto until = Clock::now() + std::chrono::seconds(10);
+    while (int64_t(values.size()) < high && Clock::now() < until) {
+        std::unique_ptr<rd_kafka_message_t, decltype(&rd_kafka_message_destroy)> message(
+            rd_kafka_consumer_poll(client.get(), 100), rd_kafka_message_destroy);
+        if (!message) continue;
+        Check(!message->err && message->key && message->payload, "window_audit_message");
+        auto row = Parse(std::string(static_cast<char*>(message->payload), message->len));
+        Check(row["entity"] == "app_5min" && row["record_kind"] == "event" && row["revision"].IsNull() &&
+                  row["result_id"].Size() == 2 && row["envelope_version"].GetInt() == 1,
+              "window_event");
+        Check(row["result_id"][0]["value"] == row["data"]["app"] &&
+                  row["result_id"][1]["value"] == row["data"]["window_start"],
+              "window_result_key");
+        values.push_back(std::move(row));
+    }
+    Check(int64_t(values.size()) == high, "window_log_count");
+    rd_kafka_consumer_close(client.get());
+    return values;
+}
+
+void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const std::string& group,
+             const std::string& servers) {
+    const auto output = topic + "_out";
+    broker.Topic(topic, 2);
+    broker.Topic(output, 1);
+    auto source = Parse(
+        R"({"name":"requests","connection_name":"real","role":"source","payload_kind":"structured","payload_options":{"source":{"encoding":"json","entity":"requests","max_batch_rows":1,"fields":[{"name":"ts","path":"/ts","type":"int64","nullable":false},{"name":"app","path":"/app","type":"utf8","nullable":false},{"name":"ms","path":"/ms","type":"int64","nullable":true,"unit":"ms"}]}}})");
+    String(source, "topic", topic, source.GetAllocator());
+    for (std::string name : {"requests", "replay", "failure", "occupied", "rebalance"}) {
+        String(source, "name", name, source.GetAllocator());
+        String(source, "consumer_group", group + name, source.GetAllocator());
+        String(source["payload_options"]["source"], "commit_policy", name == "replay" ? "none" : "after_success",
+               source.GetAllocator());
+        runtime.Call("/channels/kafka/channels/add", source);
+    }
+    auto sink = Parse(
+        R"({"connection_name":"real","role":"sink","payload_kind":"structured","payload_options":{"sink":{"encoding":"json","entity":"app_5min","schema_version":1,"record_kind":"event","key_fields":["app","window_start"]}}})");
+    for (std::string name : {"results", "loop", "small"}) {
+        String(sink, "name", name, sink.GetAllocator());
+        String(sink, "topic", name == "loop" ? topic : output, sink.GetAllocator());
+        if (name == "small") sink["payload_options"]["sink"].AddMember("max_message_bytes", 1024, sink.GetAllocator());
+        runtime.Call("/channels/kafka/channels/add", sink);
+    }
+    const std::string projection =
+        "SELECT app, window_start, window_end, window_status, COUNT(*) AS n, COUNT(ms) AS valid_n, SUM(ms) AS "
+        "total_ms, AVG(ms) AS avg_ms FROM ";
+    const std::string suffix =
+        " WHERE ms IS NULL OR ms >= 0 GROUP BY app WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE)";
+    auto submit = [&](const std::string& name, const std::string& target, bool sync = false) {
+        auto req = Parse("{}");
+        String(req, "sql_text",
+               projection + "kafka." + name + suffix + " WATERMARK DELAY INTERVAL 0 SECOND INTO kafka." + target,
+               req.GetAllocator());
+        String(req, "mode", sync ? "sync" : "async", req.GetAllocator());
+        auto reply = runtime.Call("/tasks/batch/execute", req, sync ? error::BAD_REQUEST : error::OK);
+        if (sync)
+            Check(reply["error_code"] == "ASYNC_EXECUTION_REQUIRED" && !reply.HasMember("task_id"), "window_sync");
+        return reply;
+    };
+    auto wait = [&](const Json& task, const std::string& state, auto ready, Reader* peer = nullptr) {
+        auto req = Parse("{}");
+        String(req, "task_id", Text(task, "task_id"), req.GetAllocator());
+        auto deadline = Clock::now() + std::chrono::seconds(20);
+        do {
+            if (peer) {
+                auto event = (*peer)->PollBlock(20);
+                if (event.kind == BlockPollEvent::kData)
+                    peer->Ack(event);
+                else
+                    Check(event.kind == BlockPollEvent::kTimeout, "peer_poll");
+            }
+            auto detail = runtime.Call("/tasks/detail", req);
+            if (detail["status"] == state.c_str() && detail.HasMember("result") &&
+                detail["result"].HasMember("window")) {
+                const auto& w = detail["result"]["window"];
+                const auto& p = detail["result"]["publication"];
+                Check(
+                    p["confirmed_rows"] == detail["rows_affected"] &&
+                        w["closed_rows"].GetUint64() + w["stopped_rows"].GetUint64() == p["confirmed_rows"].GetUint64(),
+                    "window_balanced");
+                if (ready(w)) return detail;
+            }
+            if (detail["status"] == "failed") {
+                std::cerr << "window failure code=" << Text(detail, "error_code")
+                          << " stage=" << Text(detail, "error_stage") << '\n';
+                throw std::runtime_error("unexpected_window_failure");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        } while (Clock::now() < deadline);
+        throw std::runtime_error("window_wait_" + state);
+    };
+    auto any = [](const auto&) { return true; };
+    auto close = [&](const Json& task, bool cancel = false) {
+        auto req = Parse("{}");
+        if (cancel) {
+            String(req, "task_id", Text(task, "task_id"), req.GetAllocator());
+            runtime.Call("/tasks/cancel", req);
+        } else {
+            String(req, "runtime_task_id", Text(task, "runtime_task_id"), req.GetAllocator());
+            String(req, "mode", "stop", req.GetAllocator());
+            runtime.Call("/scheduler/batch/stop", req);
+        }
+        return wait(task, cancel ? "cancelled" : "stopped", any);
+    };
+    submit("requests", "results", true);
+    auto loop = wait(submit("requests", "loop"), "failed", any);
+    Check(loop["error_code"] == "WINDOW_SAME_TOPIC", "window_same_topic");
+    const auto other = topic + "_other";
+    broker.Topic(other, 1);
+    broker.Produce(other, 0, R"({"v":1})");
+    runtime.Add("peer", other, group + "occupied");
+    {
+        // This other member holds no partition of the input Topic. Assignment alone cannot detect it.
+        Reader peer(runtime, "peer");
+        auto event = peer.Next();
+        Check(event.kind == BlockPollEvent::kData, "peer_join");
+        peer.Ack(event);
+        auto occupied = wait(submit("occupied", "results"), "failed", any, &peer);
+        Check(occupied["error_code"] == "WINDOW_ASSIGNMENT_FAILED" && occupied["rows_affected"].GetInt() == 0,
+              "window_dedicated_group");
+    }
+    runtime.Add("entrant", other, group + "rebalance");
+    {
+        auto epoch = submit("rebalance", "results");
+        wait(epoch, "running", any);
+        Reader entrant(runtime, "entrant");
+        auto lost = wait(epoch, "failed", any, &entrant);
+        Check(lost["error_code"] == "WINDOW_ASSIGNMENT_LOST" && lost["rows_affected"].GetInt() == 0,
+              "window_rebalanced");
+    }
+    std::cout << "PASS: shared group rejected and live rebalance failed without publication\n" << std::flush;
+    auto task = submit("requests", "results");
+    auto start = wait(task, "running", any);
+    const auto& initial = start["result"]["window"];
+    Check(initial["commit_policy"] == "after_success" && initial["partition_count"].GetInt() == 2 &&
+              initial["partitions_without_progress"].GetInt() == 2 && initial["watermark_ms"].IsNull(),
+          "window_empty_assignment");
+    const std::vector<std::string> rows = {R"({"ts":0,"app":"a","ms":10})",      R"({"ts":1000,"app":"a","ms":20})",
+                                           R"({"ts":2000,"app":"b","ms":null})", R"({"ts":299999,"app":"a","ms":null})",
+                                           R"({"ts":300000,"app":"a","ms":7})",  R"({"ts":300000,"app":"a","ms":5})"};
+    const int partitions[] = {0, 0, 1, 1, 0, 1};
+    std::vector<KafkaMessage> sample;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        KafkaMessage m;
+        m.partition = partitions[i];
+        m.value = rows[i];
+        m.topic = topic;
+        sample.push_back(m);
+        broker.Produce(topic, partitions[i], rows[i]);
+        if (i == 4) {
+            auto idle = wait(task, "running", [](const auto& w) {
+                return w["watermark_ms"].IsInt64() && w["watermark_ms"].GetInt64() == 299999 &&
+                       w["active_groups"].GetInt() == 3;
+            });
+            Check(!idle["rows_affected"].GetInt64() && broker.Committed(topic, group + "requests", 0) == 3 &&
+                      broker.Committed(topic, group + "requests", 1) == 2,
+                  "window_no_output_commit");
+        }
+    }
+    auto closed = [](const auto& w) { return w["closed_rows"].GetInt() == 2; };
+    auto first = wait(task, "running", closed);
+    Check(first["result"]["window"]["watermark_ms"].GetInt64() == 300000 &&
+              first["result"]["window"]["active_groups"].GetInt() == 1,
+          "window_sealed");
+    Check(ReadWindows(servers, output, group + "audit").size() == 2, "window_before_stop");
+    auto stopped = close(task);
+    Check(stopped["rows_affected"].GetInt64() == 3 && stopped["result"]["window"]["stopped_rows"].GetInt() == 1 &&
+              stopped["result"]["publication"]["state"] == "finished",
+          "window_drain");
+    const auto messages = ReadWindows(servers, output, group + "audit");
+    Check(messages.size() == 3, "window_results");
+    auto query = SqlParser().Parse(projection + "dataframe.requests" + suffix);
+    auto config = ParseStructuredConfig(source["payload_options"]["source"]);
+    config.max_batch_rows = 6;
+    auto batch = DecodeStructured(config, sample).ValueOrDie();
+    AggregatePlan plan;
+    std::string error;
+    Check(query.aggregation && BindAggregation(query.aggregation, batch->schema(), &plan, &error),
+          "window_finite_bind");
+    auto reference =
+        ComputeAggregation(
+            plan, [&]() -> AggregateBatch { return std::exchange(batch, {}); }, 65536, [] { return false; })
+            .ValueOrDie();
+    Check(reference->num_rows() == 3, "window_finite_count");
+    const char* types[] = {"utf8", "int64", "int64", "utf8", "int64", "int64", "int64", "float64"};
+    for (int i = 0; i < 3; ++i) {
+        const auto& message = messages[i];
+        Check(message["publication_id"] == stopped["result"]["publication"]["publication_id"], "window_publication");
+        const auto& data = message["data"];
+        for (int c = 0; c < reference->num_columns(); ++c) {
+            auto field = reference->schema()->field(c)->name();
+            Check(message["schema"]["fields"][c]["type"] == types[c], "window_type");
+            auto scalar = reference->column(c)->GetScalar(i).ValueOrDie();
+            const auto& value = data[field.c_str()];
+            if (c == 3)
+                Check(value == (i < 2 ? "watermark" : "stopped"), "window_status");
+            else if (!scalar->is_valid)
+                Check(value.IsNull(), "window_null");
+            else if (c == 7)
+                Check(value.GetDouble() == std::static_pointer_cast<arrow::DoubleScalar>(scalar)->value, "window_avg");
+            else
+                Check(value == scalar->ToString().c_str(), "window_value");
+        }
+    }
+    std::cout
+        << "PASS: verified 2 watermark rows and 1 stopped row against finite SQL, including types, keys and receipts\n"
+        << std::flush;
+    for (int p : {0, 1}) Check(broker.Committed(topic, group + "requests", p) == 3, "window_offsets");
+    auto resume = submit("requests", "results");
+    wait(resume, "running", any);
+    broker.Produce(topic, 0, R"({"ts":600000,"app":"ignored","ms":-1})");
+    auto deadline = Clock::now() + std::chrono::seconds(10);
+    while (broker.Committed(topic, group + "requests", 0) != 4 && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    Check(broker.Committed(topic, group + "requests", 0) == 4, "window_filtered_offset");
+    auto resumed = close(resume);
+    Check(resumed["result"]["window"]["watermark_ms"].IsNull() && !resumed["rows_affected"].GetInt64(),
+          "window_resume_empty");
+    for (bool cancel : {true, false}) {
+        auto replay = submit("replay", "results");
+        wait(replay, "running", closed);
+        auto end = close(replay, cancel);
+        Check(end["rows_affected"].GetInt() == (cancel ? 2 : 3) &&
+                  end["result"]["window"]["active_groups"].GetInt() == int(cancel),
+              "window_replay");
+        for (int p : {0, 1})
+            Check(broker.Committed(topic, group + "replay", p) == RD_KAFKA_OFFSET_INVALID, "window_none");
+    }
+    auto failed = wait(submit("failure", "small"), "failed", any);
+    Check(failed["error_stage"] == "sink_encode" && failed["result"]["publication"]["not_sent_rows"].GetInt64() == 2 &&
+              !failed["rows_affected"].GetInt64(),
+          "window_write_failure");
+    Check(broker.Committed(topic, group + "failure", 0) < 3 || broker.Committed(topic, group + "failure", 1) < 3,
+          "window_failed_offset");
+    Check(ReadWindows(servers, output, group + "audit").size() == 8, "window_replay_visible");
+    std::cout << "PASS: after_success resume, none replay, cancellation without tail, failed Write without source "
+                 "acknowledgement\n";
+}
+
 void Run(const Json& plan) {
     auto profiles = ReadJson(Text(plan, "manifest"));
     const auto label = Text(plan, "profile"), topic = Text(plan, "topic"), group = Text(plan, "group"),
                workspace = Text(plan, "workspace");
     Broker broker(profiles["PLAINTEXT"]);
+    if (plan["windows"].GetBool()) {
+        Runtime runtime(profiles[label.c_str()], workspace);
+        Windows(runtime, broker, topic, group, profiles["PLAINTEXT"]["connection"]["bootstrap_servers"][0].GetString());
+        return;
+    }
     broker.Topic(topic);
     broker.Produce(topic, 0, R"({"v":1,"t":1700000000000})");
     broker.Produce(topic, 1, R"({"v":2,"t":1700000000000})");

@@ -633,6 +633,80 @@ Kafka 是持续 source。在任务执行 API `/api/tasks/batch/execute` 使用 `
 
 确认只覆盖当前批次处理及当次结果投递，不代表算子最终 Flush、DataFrame 最终发布或数据库事务已经落盘。后续任务失败/取消可能使尚未发布的内存结果丢失；Kafka 位点不会与最终输出原子提交。此能力不提供 Exactly-once、有状态算子崩溃恢复或端到端事务保证。需要重做整段分析时使用 `commit_policy=none` 或独立消费组，并按目标系统契约管理最终结果；无在线 seek/reset 功能。
 
+## 结构化流时间窗口
+
+使用同一份[有限聚合定义](sql-workflow.md#有限数据聚合与时间窗口)持续统计 Kafka JSON 事件。每个非空窗口的每个键只发一行。窗口按 UTC Unix 纪元对齐，左闭右开。`window_start`、`window_end` 使用 Unix 毫秒，`window_status` 说明该行为什么发出。
+
+### 运行五分钟窗口
+
+复用[手动测试环境](#docker-手动测试环境)的单分区 `manual_source` 和 `manual_sink`。前者把 `/time` 映射到 `time_ms`，类型为 int64、单位为 `unix_ms`，另有 `host` 和 `value`。先结束占用该 source 的任务，给本例分配专用消费组，确保可以读取来源 Topic、查询组成员及写入结果 Topic。两端必须是不同的 Topic 或属于不同集群。结果通道选择结构化 JSON 和 `record_kind=event`。
+
+```sql
+SELECT host, window_start, window_end, window_status,
+       COUNT(*) AS n, SUM(value) AS total, AVG(value) AS mean_value
+FROM kafka.manual_source
+WHERE host = 'window-demo-01'
+GROUP BY host
+WINDOW TUMBLING (time_ms UNIT unix_ms, INTERVAL 5 MINUTE)
+WATERMARK DELAY INTERVAL 10 SECOND
+INTO kafka.manual_sink;
+```
+
+在 SQL 工作台运行以上语句，或使用下面的 API。两种提交方式任选其一。重复演示时，请将 SQL 和消息中的 `window-demo-01` 一起换成新的标记，以免读到上次的同名事件。
+
+```bash
+API=http://127.0.0.1:8081
+SCHEDULER=http://127.0.0.1:18803
+curl --fail-with-body -sS "$API/api/tasks/batch/execute" \
+  -H 'Content-Type: application/json' -d @- <<'JSON'
+{"mode":"async","sql_text":"SELECT host, window_start, window_end, window_status, COUNT(*) AS n, SUM(value) AS total, AVG(value) AS mean_value FROM kafka.manual_source WHERE host = 'window-demo-01' GROUP BY host WINDOW TUMBLING (time_ms UNIT unix_ms, INTERVAL 5 MINUTE) WATERMARK DELAY INTERVAL 10 SECOND INTO kafka.manual_sink"}
+JSON
+
+TASK_ID='替换为提交返回的 task_id'
+RUNTIME_ID='替换为提交返回的 runtime_task_id'
+window_result() {
+  curl --fail-with-body -sS "$API/api/tasks/result" -H 'Content-Type: application/json' \
+    -d "{\"task_id\":\"$TASK_ID\"}"
+}
+window_result
+```
+
+等到任务为 `running` 且 `result.window.partition_count` 为 1，另开终端执行 `./tools/kafka-manual.sh read sink`。在原终端写入以下消息。
+
+```bash
+./tools/kafka-manual.sh produce <<'JSON'
+{"host":"window-demo-01","time":0,"value":10.0}
+{"host":"window-demo-01","time":1000,"value":20.0}
+{"host":"window-demo-01","time":300000,"value":7.0}
+{"host":"window-demo-01","time":310000,"value":5.0}
+JSON
+window_result
+```
+
+等 `closed_rows` 变为 1。第三条消息落在第二窗，水位只到 290000 ms。第四条消息使水位到达 300000 ms，首窗这时才封闭。用正常 Stop 发布尾窗。下面的 Scheduler 地址采用原生单机默认配置，需从可访问内部调度路由的位置调用。
+
+```bash
+curl --fail-with-body -sS "$SCHEDULER/scheduler/batch/stop" -H 'Content-Type: application/json' \
+  -d "{\"runtime_task_id\":\"$RUNTIME_ID\",\"mode\":\"stop\"}"
+window_result
+```
+
+若仍处于 `stopping`，再次执行 `window_result`，直到看到终态。成功排空后应为 `stopped`，结果 Topic 中本次 `publication_id` 对应两条信封。下表展示 `data` 中的值，int64 按信封规则编码为十进制字符串。
+
+| window_start | window_end | window_status | n | total | mean_value |
+| --- | --- | --- | --- | --- | --- |
+| `"0"` | `"300000"` | `watermark` | `"2"` | 30 | 15 |
+| `"300000"` | `"600000"` | `stopped` | `"2"` | 12 | 6 |
+
+### 判断完成程度与重放风险
+
+- 只支持一个具名结构化 Kafka 来源和一个 `INTO kafka.<name>` 事件出口，须异步执行。可省略分组，须保留固定窗口、三列窗口字段和至少一个聚合。不能接 packet、USING 或 THEN。允许指定输出中的业务键，例如 `host` 与 `window_start`，未指定时使用发布身份和行号。不会自动生成 revision。
+- `WATERMARK DELAY` 可省略，默认 0。间隔是非负整数，单位为 SECOND、MINUTE 或 HOUR。每个分区只用通过 WHERE 的最大事件时间推进进度。全部分区都有进度后，水位等于其中最小值减去延迟。逐条判断，保留原始时间精度。空闲、过滤掉的消息、轮询超时或读到当前末尾都不会推进水位。
+- `result.window.watermark_ms` 是向下取整的毫秒值，未知时为 null。结合 `partition_count`、`partitions_without_progress` 和 `active_groups` 判断积压。任务必须独占消费组并持有完整分区集合，无法核实归属、重平衡或分区变更都会失败。活动组默认最多 65,536 个，分组状态预算 64 MiB，实际限制见 `max_groups` 和 `max_state_bytes`。超限失败，不驱逐活动组。
+- 事件早于水位但所属窗口尚未封闭时仍能计入。若窗口右端已到达或早于此前水位，任务以 `WINDOW_LATE` 失败，即使是新键。`watermark` 只说明按本次乱序等待规则封窗，无法证明上游历史齐全。正常 Stop 会处理已接收批次，随后按 `stopped` 交付未封闭组，不抬高水位。立即取消可用 `/api/tasks/cancel` 或 Scheduler 的 `mode=cancel`，不补发尾窗。
+- `closed_rows + stopped_rows` 等于 `result.publication.confirmed_rows` 和 `rows_affected`。同一窗可能部分投递，结合 `not_sent_rows`、`unknown_rows`、终态 `active_groups` 和 `error_stage` 核对。`sink_encode`、`sink_deliver`、`sink_finish` 分别表示编码、投递、排空失败，`source_ack` 表示来源位点确认失败。`WINDOW_COMMIT_UNKNOWN` 表示无法断定位点是否已提交。失败或取消不会撤回已交付行。
+- 成功批次在当批的全部投递确认后才确认来源。没有封窗的成功批次也会按策略确认。`after_success` 保存位点，但活动窗口只在内存中。中断或尾窗写入失败后，同组续读可能缺少先前数据。`none` 不提交新位点。复算时用独立组从仍可读取的历史重放，自行处理重复，勿拼接不同运行的半窗。持续发布不保存逐行任务快照。
+
 ## 分析结果 JSON sink
 
 适用于把一次数据库查询、DataFrame 快照或兼容算子输出交给告警系统、SIEM 或订阅者。先准备 Topic 及实际发布身份的权限，关闭自动创建；保存 sink 配置后能力应为 `ready`。未配置的旧 sink 可以保存，能力为 `configuration_required`。ready 和“连接验证通过”均不代表写权限已经验证；空结果也不会发布权限探测消息。
@@ -883,7 +957,7 @@ UTF8(stream_id).bytes + 56 + 32 × max_packets_per_batch
 
 `capture_counters` 按输入报告 received/delivered、source_dropped_packets、queue_dropped_packets 和 backpressure_events，并携带 generation/available_mask；不可获取或 generation 不匹配的计数为 null。binding 还给出队列和编码峰值，delivery_waits/delivery_wait_ns 表示逐次发送等待次数与总耗时。背压会暂停取包，网卡/内核仍可能丢包；未拉取的包不计入 writer input，unknown、序号缺口和 TCP 重传均不能冒充实测采集丢包。一个同步在途 poll、编码消息和客户端队列分别有界，这些 payload 预算不等于整个进程 RSS 上限。
 
-既有任务页面的“取消”和 `/api/tasks/cancel`（`{"task_id":"返回的ID"}`）对活动异步batch请求的是正常stop：停止新输入、等待当前发送和Finish，排空成功为stopped，失败为failed。需要区分立即cancel时，调用Scheduler的 `POST /scheduler/batch/stop`，请求 `{"runtime_task_id":"任务详情中的runtime_task_id","mode":"cancel"}`；mode=stop或省略为正常stop。立即cancel中断等待且不Finish，终态cancelled，已确认可见、在途可未知。错误阶段区分sink_resolve/open/encode/deliver/finish和source_capture，源故障不会被当成idle。探针stop、cancel或崩溃不向远端发送EOF，集中NPM须自行stop/cancel；不能根据Kafka暂时无消息宣布分析完成。
+任务页面的“取消”和 `/api/tasks/cancel`（`{"task_id":"返回的ID"}`）请求立即取消。正常停止时，调用 Scheduler 的 `POST /scheduler/batch/stop`，请求 `{"runtime_task_id":"任务详情中的runtime_task_id","mode":"stop"}`，停止新输入并等待当前发送及 Finish。立即cancel中断等待且不Finish，终态cancelled，已确认可见、在途可未知。错误阶段区分sink_resolve/open/encode/deliver/finish和source_capture，源故障不会被当成idle。探针stop、cancel或崩溃不向远端发送EOF，集中NPM须自行stop/cancel；不能根据Kafka暂时无消息宣布分析完成。
 
 新 epoch 会使旧接收 run 失败且不确认边界消息；after_success 同组重启可从有效边界建立新 run、空会话状态。需要跨历史段重算时按 source 的重放约束隔离 Topic/组，不拼接旧 session/revision。此能力不提供磁盘 outbox、断点续发、跨系统事务、Exactly-once 或端到端零丢包保证。
 

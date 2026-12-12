@@ -157,6 +157,14 @@ int SchedulerBatchRuntime::Query(const std::string& runtime_task_id, BatchRuntim
     if (it == tasks_.end() || !it->second) return ENOENT;
     *out = it->second->snapshot;
     out->managed_result_json = it->second->control->Snapshot();
+    if (!out->managed_result_json.empty() && !IsTerminalBatchRuntimeStatus(out->status)) {
+        rapidjson::Document result;
+        result.Parse(out->managed_result_json.c_str());
+        if (result.IsObject() && result.HasMember("window")) {
+            out->result_row_count = result["publication"]["confirmed_rows"].GetInt64();
+            out->result_target = result["publication"]["target"].GetString();
+        }
+    }
     return 0;
 }
 
@@ -342,7 +350,10 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
 
             std::lock_guard<std::mutex> lock(mu_);
             const bool cancelled = task->control->cancel_requested.load();
-            const bool stopped = task->control->stop_requested.load();
+            // A window Stop requests a drain. An explicit execution failure during that drain is terminal.
+            const bool failed_window = execution.IsObject() && execution.HasMember("result") &&
+                                       execution["result"].IsObject() && execution["result"].HasMember("window");
+            const bool stopped = task->control->stop_requested.load() && !failed_window;
             task->snapshot.status = cancelled ? BatchRuntimeStatus::kCancelled
                                     : stopped ? BatchRuntimeStatus::kStopped
                                               : BatchRuntimeStatus::kFailed;

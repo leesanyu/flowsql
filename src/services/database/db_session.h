@@ -68,6 +68,8 @@ interface IResultSet {
      * @return true 表示成功移动到下一行。
      */
     virtual bool Next() = 0;
+    // Buffered result sets have no I/O at Next(). A cursor reports a failed fetch separately from EOF.
+    virtual const char* ReadError() const { return nullptr; }
 
     /**
      * @brief 获取当前行 int 值。

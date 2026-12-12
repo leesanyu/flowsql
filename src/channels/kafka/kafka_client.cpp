@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -268,6 +269,8 @@ int Client::StartConsumer(const char* reset, uint32_t max_message_bytes) {
             Set(config.get(), "fetch.max.bytes", std::to_string(max_message_bytes));
             Set(config.get(), "receive.message.max.bytes", std::to_string(max_message_bytes + 65536));
             rd_kafka_conf_set_rebalance_cb(config.get(), PacketRebalance);
+        } else {
+            rd_kafka_conf_set_rebalance_cb(config.get(), StructuredRebalance);
         }
         char error[512];
         consumer_ = rd_kafka_new(RD_KAFKA_CONSUMER, config.get(), error, sizeof(error));
@@ -295,6 +298,11 @@ int Client::PollMessage(uint32_t timeout_ms, KafkaMessage* message) {
     std::lock_guard<std::mutex> operation(operation_mutex_);
     *message = {};
     if (!consumer_) return EBADF;
+    if (first_message_ && !cancelled_) {
+        *message = std::move(*first_message_);
+        first_message_.reset();
+        return 0;
+    }
     if (binding_.snapshot.payload_kind == "packet" && Clock::now() - packet_metadata_at_ > std::chrono::seconds(1)) {
         const int topology = CheckPacketTopology(250);
         if (topology) return topology;
@@ -310,6 +318,10 @@ int Client::PollMessage(uint32_t timeout_ms, KafkaMessage* message) {
             return EACCES;
         auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
         auto* record = rd_kafka_consumer_poll(consumer_, std::max<int64_t>(0, std::min<int64_t>(25, remaining)));
+        if (windows_ && windows_->error) {
+            if (record) rd_kafka_message_destroy(record);
+            return windows_->error;
+        }
         if (record) {
             std::unique_ptr<rd_kafka_message_t, decltype(&rd_kafka_message_destroy)> owner(record,
                                                                                            rd_kafka_message_destroy);
@@ -397,7 +409,127 @@ void Client::PacketRebalance(rd_kafka_t* consumer, rd_kafka_resp_err_t reason,
         rd_kafka_assign(consumer, nullptr);
     }
 }
+std::string Client::ClusterId() const {
+    char* id = rd_kafka_clusterid(client_, 2000);
+    if (!id) return {};
+    std::string result(id);
+    rd_kafka_mem_free(client_, id);
+    return result;
+}
+int WindowAssignment::Assign(std::vector<int32_t> partitions) {
+    std::sort(partitions.begin(), partitions.end());
+    if (error || assigned || expected.empty() || partitions != expected) return error = ESTALE;
+    assigned = true;
+    return 0;
+}
+int WindowAssignment::Check(const std::vector<int32_t>& partitions, bool lost) {
+    if (error || !assigned || lost || partitions != expected) return error = ESTALE;
+    return 0;
+}
+void Client::StructuredRebalance(rd_kafka_t* consumer, rd_kafka_resp_err_t reason,
+                                 rd_kafka_topic_partition_list_t* partitions, void* opaque) {
+    auto* self = static_cast<Client*>(opaque);
+    const bool assign = reason == RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS;
+    if (!self->windows_) {
+        rd_kafka_assign(consumer, assign ? partitions : nullptr);
+        return;
+    }
+    auto& epoch = *self->windows_;
+    std::vector<int32_t> ids;
+    if (assign) {
+        for (int i = 0; i < partitions->cnt; ++i) {
+            const auto& p = partitions->elems[i];
+            if (p.topic != self->binding_.snapshot.topic || p.err) epoch.error = ESTALE;
+            ids.push_back(p.partition);
+        }
+    }
+    if (epoch.Assign(std::move(ids)) || rd_kafka_assign(consumer, partitions)) {
+        epoch.error = ESTALE;
+        rd_kafka_assign(consumer, nullptr);
+    }
+    rd_kafka_yield(consumer);
+}
+int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions) {
+    if (windows_) return EALREADY;
+    if (binding_.snapshot.topic == target.topic) {
+        const auto id = ClusterId();
+        if (id.empty() || target.cluster_id.empty() || id == target.cluster_id) return ELOOP;
+    }
+    auto& epoch = windows_.emplace();
+    int rc = ReadPartitions(3000, &epoch.expected);
+    if (rc) return rc;
+    const auto deadline = Clock::now() + std::chrono::seconds(15);
+    while (!epoch.assigned) {
+        if (Clock::now() >= deadline) return ETIMEDOUT;
+        KafkaMessage first;
+        rc = PollMessage(100, &first);
+        if (epoch.error) return epoch.error;
+        if (!rc)
+            first_message_ = std::move(first);
+        else if (rc != EAGAIN)
+            return rc;
+    }
+    rc = CheckAssignment();
+    if (!rc) *partitions = epoch.expected;
+    return rc;
+}
+int Client::CheckDedicatedGroup() {
+    const char* group = binding_.snapshot.consumer_group.c_str();
+    auto* queue = rd_kafka_queue_new(client_);
+    auto* options = rd_kafka_AdminOptions_new(client_, RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS);
+    char error[512];
+    rd_kafka_AdminOptions_set_request_timeout(options, 3000, error, sizeof(error));
+    rd_kafka_DescribeConsumerGroups(client_, &group, 1, options, queue);
+    rd_kafka_AdminOptions_destroy(options);
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    int rc = ETIMEDOUT;
+    while (!cancelled_ && Clock::now() < deadline) {
+        auto* event = rd_kafka_queue_poll(queue, 25);
+        if (!event) continue;
+        rc = ESTALE;
+        if (!rd_kafka_event_error(event)) {
+            size_t count = 0;
+            auto** groups = rd_kafka_DescribeConsumerGroups_result_groups(
+                rd_kafka_event_DescribeConsumerGroups_result(event), &count);
+            if (count == 1 && !rd_kafka_ConsumerGroupDescription_error(groups[0]) &&
+                rd_kafka_ConsumerGroupDescription_state(groups[0]) == RD_KAFKA_CONSUMER_GROUP_STATE_STABLE &&
+                rd_kafka_ConsumerGroupDescription_member_count(groups[0]) == 1) {
+                auto* member = rd_kafka_ConsumerGroupDescription_member(groups[0], 0);
+                char* id = rd_kafka_memberid(consumer_);
+                if (id && std::strcmp(id, rd_kafka_MemberDescription_consumer_id(member)) == 0) rc = 0;
+                if (id) rd_kafka_mem_free(consumer_, id);
+            }
+        }
+        rd_kafka_event_destroy(event);
+        break;
+    }
+    rd_kafka_queue_destroy(queue);
+    return cancelled_ ? ECANCELED : rc;
+}
+int Client::CheckAssignment() {
+    auto& epoch = *windows_;
+    if (epoch.error) return epoch.error;
+    rd_kafka_topic_partition_list_t* actual = nullptr;
+    if (rd_kafka_assignment(consumer_, &actual)) return epoch.error = ESTALE;
+    std::vector<int32_t> ids;
+    for (int i = 0; i < actual->cnt; ++i) ids.push_back(actual->elems[i].partition);
+    rd_kafka_topic_partition_list_destroy(actual);
+    std::sort(ids.begin(), ids.end());
+    if (epoch.Check(ids, rd_kafka_assignment_lost(consumer_))) return epoch.error;
+    std::vector<int32_t> topology;
+    int rc = ReadPartitions(1000, &topology);
+    if (rc) return rc;
+    return epoch.Check(topology, rd_kafka_assignment_lost(consumer_));
+}
 int Client::CheckPacketTopology(uint32_t timeout_ms) {
+    std::vector<int32_t> ids;
+    int rc = ReadPartitions(timeout_ms, &ids);
+    if (rc) return rc;
+    if (ids.size() != 1 || ids.front() != 0) return EPROTO;
+    packet_metadata_at_ = Clock::now();
+    return 0;
+}
+int Client::ReadPartitions(uint32_t timeout_ms, std::vector<int32_t>* partitions) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     auto* topic = rd_kafka_topic_new(client_, binding_.snapshot.topic.c_str(), nullptr);
     if (!topic) return EIO;
@@ -437,15 +569,22 @@ int Client::CheckPacketTopology(uint32_t timeout_ms) {
                 result = EHOSTUNREACH;
             } else if (found.err)
                 result = found.err == RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED ? EACCES : ENOENT;
-            else if (found.partition_cnt == 1 && found.partitions[0].id == 0 && !found.partitions[0].err)
+            else if (found.partition_cnt > 0) {
                 result = 0;
+                for (int j = 0; j < found.partition_cnt; ++j) {
+                    const auto& p = found.partitions[j];
+                    if (p.err || p.id < 0) result = EPROTO;
+                    partitions->push_back(p.id);
+                }
+                std::sort(partitions->begin(), partitions->end());
+                if (std::adjacent_find(partitions->begin(), partitions->end()) != partitions->end()) result = EPROTO;
+            }
         }
         rd_kafka_metadata_destroy(metadata);
         if (retry) continue;
         break;
     } while (Clock::now() < deadline);
     rd_kafka_topic_destroy(topic);
-    if (!result) packet_metadata_at_ = Clock::now();
     return result;
 }
 int Client::CheckPacketTopicPolicy(uint32_t timeout_ms) {

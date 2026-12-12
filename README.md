@@ -417,9 +417,13 @@ INTO dataframe.out;
 
 ## SQL 过滤能力
 
+[有限数据聚合与时间窗口](docs/sql-workflow.md#有限数据聚合与时间窗口)支持在 DataFrame、SQLite、MySQL、PostgreSQL、ClickHouse 单表间复用
+`WHERE`、`GROUP BY`、`COUNT/SUM/AVG/MIN/MAX` 和固定事件时间窗口。可先运行指引 E02 对照 CSV 和 SQLite 的结果。
+[结构化 Kafka 流时间窗口](docs/kafka.md#结构化流时间窗口)复用这些指标定义，按分区事件时间水位封窗，正常停止时单独发布尾窗。
+
 FlowSQL 的 statement 语法允许在 source 输出和每一级 operator 输出后分别写 `WHERE`。完整的类型化表达式、
 Arrow residual 和精确下推当前用于单 block source（包括 `pcapfile`）以及提供输出 Schema 的 block transform
-链路；旧 DataFrame、database 和 stream 路径继续遵守各自已有的过滤能力，不能假定都支持本节全部表达式。
+链路。有限聚合在分组前使用类型化过滤，普通投影、数据库原生 SQL 和 stream 路径遵守各自的过滤能力。
 
 每个 `WHERE` 只绑定紧邻其前的数据生产阶段：`FROM` 是 stage 0，第一个 `USING` 是 stage 1，后续 `THEN`
 依次递增。字段必须存在于该阶段的输出 Arrow Schema 中；在类型化过滤链路中，未知字段、类型不兼容、未知

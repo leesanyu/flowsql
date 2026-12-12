@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--location', choices=('native', 'docker'), required=True)
     parser.add_argument('--config')
+    parser.add_argument('--windows', action='store_true')
     args = parser.parse_args()
     config = Config(args.config)
     manifest = prepare_kafka(config, args.location)
@@ -31,7 +32,8 @@ def main():
         raise EnvironmentError('config_invalid', 'source_profiles', 'kafka')
     root = STATE / config.data['project'] / ('source-' + args.location + '-' + uuid.uuid4().hex)
     root.mkdir(parents=True, mode=0o700)
-    for profile in profiles:
+    selected = ['PLAINTEXT'] if args.windows else list(profiles)
+    for profile in selected:
         # From the actual process/container: authentication and metadata only, before data fixtures.
         kafka_probe(config, args.location, profile, manifest)
         case = root / profile
@@ -41,7 +43,7 @@ def main():
         private_write(plan, json.dumps({'manifest': str(manifest), 'profile': profile,
             'topic': config.data['kafka']['topic'] + '_source_' + suffix,
             'group': config.data['kafka']['group'] + '_source_' + suffix,
-            'workspace': str(case)}))
+            'workspace': str(case), 'windows': args.windows}))
         binary = REPO / 'build/output/kafka_source_real'
         command = runtime_command(config, [str(binary), str(plan)], location=args.location)
         try:
@@ -54,7 +56,7 @@ def main():
         if result.returncode:
             raise EnvironmentError('test_failed', 'structured_source', 'kafka', profile)
         print(json.dumps({'profile': profile, 'location': args.location, 'status': 'passed'}), flush=True)
-    print(json.dumps({'location': args.location, 'profiles': len(profiles), 'status': 'passed'}))
+    print(json.dumps({'location': args.location, 'profiles': len(selected), 'status': 'passed'}))
 
 
 if __name__ == '__main__':

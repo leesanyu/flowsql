@@ -69,7 +69,7 @@ SELECT value AS plotted_value FROM dataframe.samples;
 点击结果列头“说明”，在同一套 JSON 弹框查看该列的本次来源、定义与精确版本；“本次结果说明 · JSON”显示全部输出。
 历史任务结果使用相同窗口。别名保留来源身份，重复列名按位置区分，零行也显示实际结构。
 任务历史直接提供查看结果、取消和运行拓扑，删除位于“更多”菜单；执行说明与错误详情按需查看。拓扑以运行图为主，任务标识、SQL 对照及节点完整信息从各自入口打开，关闭后保留图形与当前快照。
-四库单表的已有聚合会显示实际计数/函数；DataFrame 沿用现有投影能力，不因说明增强而增加计算能力。
+DataFrame 和四库单表都可使用[有限数据聚合与时间窗口](#有限数据聚合与时间窗口)。结果列说明保留计算函数、分组和空值处理。
 未知表达式/多源不继承同名字段含义；说明失败与执行失败分别显示。
 同步、异步和历史结果保留各自执行时捕获的依据，修改当前说明后重新执行才取得新版本。
 详细语法、HTTP 示例和状态含义见[就地阅读说明](data-semantics.md#在工作台与探索中阅读说明)。
@@ -90,14 +90,51 @@ SQL 字符串中的单引号写成两个单引号，JSON 参数作为完整字�
 不要把一种算子的选项或出口套用到其他算子。
 
 WHERE 属于紧邻的生产阶段：FROM 后是来源过滤，USING/THEN 后是相应算子输出过滤。
-类型化过滤只适用于已支持的 block 路径和提供可绑定输出 Schema 的 block transform；旧 DataFrame、
-IStreamChannel 与数据库路径遵循各自能力。数据库原生 SQL 的 WHERE/GROUP BY/聚合由源库执行，
-不能据此推断所有通道都支持 JOIN、聚合或同一套表达式。详见 [SQL 阶段过滤](../README.md#sql-过滤能力)。
+有限聚合在分组前执行类型化 WHERE。算子链中的类型化过滤适用于已支持的 block 路径和提供可绑定输出 Schema 的 block transform。
+其他普通投影和流式路径遵循各自通道能力。详见 [SQL 阶段过滤](../README.md#sql-过滤能力)。
 
 `sqlite.work.samples` 表示表，`sqlite.work` 是数据库通道；两段目标的语义由算子决定。
 `npm.basic` 的两段数据库出口保存多个启用实体，普通 DataFrame 只保存显式 observing 的一个实体。
 持续 NPM 必须写两段托管数据库，不能直接写普通 DataFrame。
 Baseliner 从独立的已发布快照或数据库结果读取；不要写 `npm.basic THEN explore.baseliner` 来替代两次任务。
+
+## 有限数据聚合与时间窗口
+
+要核对各应用每五分钟的请求量和平均耗时，可先读取已登记的 CSV 快照，再把 FROM 换成相同数据的数据库表。
+[本地示例](#本地示例的准备与执行)提供可执行的两份输入和对照请求。每条语句选择一个 DataFrame、SQLite、MySQL、PostgreSQL 或 ClickHouse 单表。
+
+```sql
+SELECT app, window_start, window_end, window_status, COUNT(*) AS n, AVG(ms) AS avg_ms
+FROM dataframe.requests
+WHERE ms >= 0
+GROUP BY app
+WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE)
+INTO dataframe.app_5min;
+```
+
+- 每行是一条事实。`WHERE` 只保留 TRUE，支持比较、逻辑、IN、BETWEEN、IS NULL 和布尔字段。需要统计缺失值时写 `WHERE ms IS NULL OR ms >= 0`。
+- 去掉 `GROUP BY` 和 `app` 可按时间汇总所有应用。去掉 `WINDOW` 和三列窗口输出可按应用汇总全部时间。
+  两者都省略时为全局统计，例如 `SELECT COUNT(*), SUM(ms) FROM dataframe.requests`。
+- 至少选择一个聚合。`GROUP BY` 用源字段，多个键用逗号分开。每个键在 SELECT 中列一次，键和函数可用 `AS` 起唯一输出名。
+  布尔、整数和 UTF-8 文本可作键。文本区分大小写及尾部空格，NULL 单独成组。结果无行序保证，按键与窗口起点对照。
+- `COUNT(*)` 计行，`COUNT(ms)` 计非空值，返回 int64。`SUM`、`AVG`、`MIN`、`MAX` 接受整数或有限浮点数，忽略 NULL，全 NULL 返回 NULL。
+  整数和保留符号并扩展到 64 位，浮点和及平均值为 float64，最值保留输入类型。溢出或超出任务预算会失败，不截断分组。
+  空集的全局结果保留一行，计数为 0，其余为 NULL。分组或窗口结果为零行并保留字段结构。
+- 时间字段使用带时区的 Arrow timestamp，或 int64 搭配 `unix_s`、`unix_ms`、`unix_us`、`unix_ns`。
+  timestamp 直接采用自身单位。整数列的 Arrow 元数据已有单位时可省略 UNIT，重复指定须一致。过滤后保留的行必须有时间值。
+- 宽度为正整数个 SECOND、MINUTE 或 HOUR，从 UTC Unix 纪元对齐，左闭右开，不补空桶。三列窗口输出均须显式选择且名称固定。
+  边界单位为 Unix 毫秒。示例中 `-1` 落在 `[-300000,0)`，`300000` 落在 `[300000,600000)`。
+  `input_end` 表示本次输入已读完，首尾桶的实际观测时间可能不足五分钟。
+- 省略 INTO 仍可从任务读取结果。具名输出使用 `INTO dataframe.<name>`。如需继续使用算子，先物化结果，再写下一条语句。
+  提交多语句任务时，所有来源须已登记。若下一条读取本次新建的通道，请等第一条任务完成后再单独提交。
+  CSV 沿用现有类型推断，带空单元格的数值列可能读为文本。请先检查 Schema，不能将文本数字或 Decimal 直接当作数值聚合。
+
+跨来源比较需要相同的事件、逻辑类型和单位。查询不合并多个来源，也不会对累计值求差或自动去重。
+单表无过滤的独立 `COUNT(*)` 由四库各自在源端计算。其他查询在可证明等价时下推，或只读必需明细列后本地计算。
+含 HAVING、原生函数等超出共同语法的数据库 SQL 仍按源库语义执行。统一聚合的绑定或执行错误不会切换路径重试。
+有限查询不接受 `WATERMARK DELAY`。`WINDOW TUMBLING` 不与 USING、THEN 或原生扩展混用。计算位置与时间口径见[任务结果](task-results.md)。
+
+持续来源中仅[结构化 Kafka 流时间窗口](kafka.md#结构化流时间窗口)可复用这组定义。必须异步提交并指定 Kafka event 出口，可在窗口后、INTO 前添加 `WATERMARK DELAY INTERVAL 10 SECOND`。按分区水位封窗与正常停止分别产生 `watermark`、`stopped` 行。
 
 ## 选择执行入口
 
@@ -155,8 +192,12 @@ from pathlib import Path
 root = Path(os.environ['FLOWSQL_EXAMPLE_DIR'])
 (root / 'dataframes').mkdir(parents=True, exist_ok=True)
 (root / 'dataframes/samples.csv').write_text('name,value\nalpha,1\nbeta,2\ngamma,3\n')
+requests = [(0, 'a', 10), (1000, 'a', 20), (299999, 'b', 8), (300000, 'a', 7), (300000, 'a', 5)]
+(root / 'dataframes/requests.csv').write_text('ts,app,ms\n' + ''.join(f'{t},{app},{ms}\n' for t, app, ms in requests))
 (root / 'dataframes/series.csv').write_text('id,t,v\n' + ''.join(f'1,{t},{100 + t % 3}.0\n' for t in range(40)))
 with sqlite3.connect(root / 'work.db') as db:
+    db.execute('CREATE TABLE requests(ts INTEGER, app TEXT, ms INTEGER)')
+    db.executemany('INSERT INTO requests VALUES(?,?,?)', requests)
     db.execute('CREATE TABLE samples(name TEXT, value INTEGER)')
     db.executemany('INSERT INTO samples VALUES(?,?)', [('alpha', 1), ('beta', 2), ('gamma', 3)])
 
@@ -199,17 +240,36 @@ SQL 在 body.sql_text 中，不能把请求记录整个作为 API body。
 用 `POST /api/channels/dataframe/preview`，body `{"name":"csv_copy","page":1,"page_size":100}`。
 预期 columns 为 name/value，rows=3，内容 alpha/1、beta/2、gamma/3。等待 EOF，不需 Stop。
 
-### E02：SQLite 原生过滤与聚合
+### E02：SQLite 整数求和与跨来源窗口对照
 
-本例的 WHERE、SUM 由 SQLite 执行。聚合表达式在当前通道返回字符串列，结果为单行 `"5"`；
-投影不使用 AS 别名。它不证明其他来源支持聚合。
+本例的 WHERE 和 SUM 由 SQLite 执行。过滤后只剩整数 2、3，结果为 int64 数值 `5`。
 
 <!-- workflow:E02 -->
 ```json
 {"method":"POST","path":"/api/tasks/batch/execute","body":{"mode":"sync","sql_text":"SELECT SUM(value) FROM sqlite.work.samples WHERE value >= 2 INTO dataframe.sqlite_total"}}
 ```
 
-按 E01 的 preview 方法查看 sqlite_total，预期 rows=1、columns=[SUM(value)]、data=[["5"]]。
+按 E01 的 preview 方法查看 sqlite_total，预期 rows=1、columns=[SUM(value)]、data=[[5]]。
+
+再对准备好的 CSV 和 SQLite 表执行相同的五分钟统计，分别查看 app_5min 和 db_5min。
+
+<!-- workflow:E02-WINDOW -->
+```json
+{"method":"POST","path":"/api/tasks/batch/execute","body":{"mode":"sync","sql_text":"SELECT app, window_start, window_end, window_status, COUNT(*) AS n, AVG(ms) AS avg_ms FROM dataframe.requests WHERE ms >= 0 GROUP BY app WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE) INTO dataframe.app_5min"}}
+```
+
+<!-- workflow:E02-RECHECK -->
+```json
+{"method":"POST","path":"/api/tasks/batch/execute","body":{"mode":"sync","sql_text":"SELECT app, window_start, window_end, window_status, COUNT(*) AS n, AVG(ms) AS avg_ms FROM sqlite.work.requests WHERE ms >= 0 GROUP BY app WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE) INTO dataframe.db_5min"}}
+```
+
+两份结果各有三行。按 app 和 window_start 对齐后如下表所示。
+
+| app | window_start | window_end | window_status | n | avg_ms |
+| --- | ---: | ---: | --- | ---: | ---: |
+| a | 0 | 300000 | input_end | 2 | 15 |
+| a | 300000 | 600000 | input_end | 2 | 6 |
+| b | 0 | 300000 | input_end | 1 | 8 |
 
 ### E03：固定 PCAP 的 Basic、Session 与 DNS
 

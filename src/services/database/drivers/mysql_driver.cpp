@@ -447,7 +447,10 @@ std::shared_ptr<arrow::Schema> MysqlSession::InferSchema(IResultSet* result, std
                 type = arrow::utf8();
                 break;
         }
-        arrow_fields.push_back(arrow::field(fields[i].name, type, (fields[i].flags & NOT_NULL_FLAG) == 0));
+        const bool decimal = fields[i].type == MYSQL_TYPE_DECIMAL || fields[i].type == MYSQL_TYPE_NEWDECIMAL;
+        arrow_fields.push_back(
+            arrow::field(fields[i].name, type, (fields[i].flags & NOT_NULL_FLAG) == 0,
+                         decimal ? arrow::key_value_metadata({"native_type"}, {"decimal"}) : nullptr));
     }
     return arrow::schema(arrow_fields);
 }

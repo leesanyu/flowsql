@@ -52,6 +52,7 @@
 #include "framework/core/packet_codec.h"
 #include "framework/core/pipeline.h"
 #include "framework/core/ring_stream_channel.h"
+#include "framework/core/sql_aggregation.h"
 #include "framework/core/sql_parser.h"
 #include "framework/core/sql_text_splitter.h"
 #include "framework/interfaces/iblock_stream_channel.h"
@@ -74,6 +75,7 @@
 #include "framework/interfaces/istream_manager.h"
 #include "scheduler_internal_utils.h"
 #include "scheduler_json_codec.h"
+#include "scheduler_stream_window.h"
 
 namespace flowsql {
 namespace scheduler {
@@ -1984,6 +1986,12 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     const auto control = SchedulerBatchRuntime::CurrentControl();
     std::unique_ptr<IResultSinkWriter> writer;
     std::string contract_checks = "[]";
+    StreamWindowExecution window;
+    auto summary = [&](const ResultSinkReport& report) {
+        auto json = "{\"publication\":" + PublicationJson(report, stmt.dest);
+        if (window.plan.query) json += ",\"window\":" + window.Summary();
+        return json + "}";
+    };
     ResultSinkReport fallback;
     fallback.state = "failed";
     fallback.code = "SINK_RESOLVE_FAILED";
@@ -1994,8 +2002,13 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             report.code = fallback_code;
             report.stage = "sink_deliver";
         }
-        const auto publication = PublicationJson(report, stmt.dest);
-        if (control) control->Publish("{\"publication\":" + publication + "}");
+        if (!window.code.empty() && (report.state != "failed" || report.code.empty())) {
+            report.state = status;
+            report.code = window.code;
+            report.stage = window.stage;
+        }
+        const auto result = summary(report);
+        if (control) control->Publish(result);
         rapidjson::StringBuffer b;
         rapidjson::Writer<rapidjson::StringBuffer> w(b);
         w.StartObject();
@@ -2012,10 +2025,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         w.Key("result_target");
         w.String(stmt.dest.c_str());
         w.Key("result");
-        w.StartObject();
-        w.Key("publication");
-        w.RawValue(publication.data(), publication.size(), rapidjson::kObjectType);
-        w.EndObject();
+        w.RawValue(result.data(), result.size(), rapidjson::kObjectType);
         if (rc) {
             w.Key("error");
             w.String(report.code.c_str());
@@ -2105,6 +2115,25 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                 }
             });
     };
+    if (stmt.aggregation && stmt.aggregation->streaming) {
+        control->BindWake([control, block, p = writer.get()] {
+            if (control->cancel_requested.load()) {
+                p->Cancel();
+                block->Cancel();
+            }
+        });
+        int rc;
+        try {
+            rc = window.Open(stmt.aggregation, block, writer.get(), control.get());
+            if (!rc)
+                rc = window.Run(block, writer.get(), control.get(),
+                                [&] { control->Publish(summary(writer->Report())); });
+        } catch (const std::exception&) {
+            rc = window.Fail(EIO, "WINDOW_EXECUTION_FAILED", "execute");
+        }
+        if (control->cancel_requested.load()) return finish_response(0, "cancelled");
+        return finish_response(rc, rc ? "failed" : "stopped");
+    }
     bind_writer();
     int rc = 0;
     bool stopped = false;
@@ -2888,6 +2917,15 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
         }
 
         const std::string source_type = source_ch->Type() ? source_ch->Type() : "";
+        if (stmt.aggregation && stmt.aggregation->streaming) {
+            if (source_type != ChannelType::kBlockStream ||
+                !BlockSourceArrowSchema(source_ch)->GetFieldByName("__kafka_partition"))
+                return fail(error::BAD_REQUEST, "WINDOW_SOURCE_UNSUPPORTED");
+            AggregatePlan plan;
+            std::string reason;
+            if (!BindAggregation(stmt.aggregation, BlockSourceArrowSchema(source_ch), &plan, &reason))
+                return fail(error::BAD_REQUEST, reason);
+        }
         if (source_type == ChannelType::kBlockStream) {
             if (ref.has_selector) {
                 return fail(error::BAD_REQUEST, "block stream source does not support selector",
@@ -3708,7 +3746,8 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
     }
     *task_kind = source_resolved.has_stream_source ? "stream" : "batch";
     if (requires_async) {
-        *requires_async = source_resolved.has_stream_source || operator_requires_async;
+        *requires_async = (stmt.aggregation && stmt.aggregation->streaming) || source_resolved.has_stream_source ||
+                          operator_requires_async;
         if (querier_ && !source_resolved.block_channels.empty()) {
             querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
                 static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {

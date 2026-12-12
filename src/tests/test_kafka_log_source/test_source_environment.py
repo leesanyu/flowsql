@@ -8,10 +8,11 @@ import sys
 import tempfile
 
 with tempfile.TemporaryDirectory() as directory:
-    result = subprocess.run([sys.executable, str(Path(__file__).with_name('real_source.py')),
-                             '--location', 'native', '--config', directory + '/missing.json'],
-                            capture_output=True, text=True, timeout=10)
-    assert result.returncode != 0
-    report = json.loads(result.stdout)
-    assert report['category'] == 'config_missing' and report['stage'] == 'load'
+    for options in ([], ['--windows']):
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name('real_source.py')),
+                                 *options, '--location', 'native', '--config', directory + '/missing.json'],
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0
+        report = json.loads(result.stdout)
+        assert report['category'] == 'config_missing' and report['stage'] == 'load'
 print('PASS: missing shared source configuration fails without a skip')

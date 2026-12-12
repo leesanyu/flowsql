@@ -5,11 +5,14 @@
 #define _FLOWSQL_FRAMEWORK_CORE_SQL_PARSER_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace flowsql {
+
+struct AggregateQuery;
 
 struct StageFilterClause {
     uint32_t after_stage = 0;
@@ -34,6 +37,8 @@ struct SqlStatement {
     std::string sql_part;  // 完整 SQL 部分（不含 USING/WITH/INTO），数据库通道直接使用
     std::string error;     // 解析错误信息（空表示成功）
 
+    std::shared_ptr<const AggregateQuery> aggregation;
+
     // 是否有算子
     bool HasOperator() const { return !operators.empty(); }
 };
@@ -49,6 +54,8 @@ class SqlParser {
     static bool ValidateWhereClause(const std::string& clause);
 
  private:
+    void ParseAggregation(const char* begin, const char* end, SqlStatement* stmt);
+
     // 词法辅助
     void SkipWhitespace();
     bool MatchKeyword(const char* keyword);

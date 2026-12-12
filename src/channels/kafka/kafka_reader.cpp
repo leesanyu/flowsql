@@ -26,6 +26,23 @@ int StructuredReader::Open() {
     if (!rc) opened_ = true;
     return rc;
 }
+int StructuredReader::AcquireWindows(const KafkaWindowTarget& target, KafkaWindowBinding* binding) {
+    auto* client = dynamic_cast<Client*>(session_.get());
+    if (!client || !opened_ || outstanding_) return ENOTSUP;
+    int rc = client->AcquireWindows(target, &binding->partitions);
+    if (!rc) rc = client->CheckDedicatedGroup();
+    if (rc) return rc;
+    const auto& snapshot = session_->Snapshot();
+    binding->commit_policy = config_.commit_policy;
+    binding->offset_reset = config_.offset_reset;
+    binding->channel_revision = snapshot.channel_revision;
+    binding->connection_revision = snapshot.connection_revision;
+    windowed_ = true;
+    return 0;
+}
+int StructuredReader::CheckAssignment() {
+    return windowed_ ? static_cast<Client*>(session_.get())->CheckAssignment() : EINVAL;
+}
 int StructuredReader::Close() {
     Cancel();
     outstanding_.reset();

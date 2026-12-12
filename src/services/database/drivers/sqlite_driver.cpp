@@ -115,15 +115,11 @@ bool SqliteResultSet::Next() {
     if (rc == SQLITE_ROW) {
         fetched_ = true;
         return true;
-    } else if (rc == SQLITE_DONE) {
-        has_next_ = false;
-        fetched_ = false;
-        return false;
-    } else {
-        has_next_ = false;
-        fetched_ = false;
-        return false;
     }
+    if (rc != SQLITE_DONE) read_error_ = sqlite3_errmsg(sqlite3_db_handle(stmt_));
+    has_next_ = false;
+    fetched_ = false;
+    return false;
 }
 
 int SqliteResultSet::GetInt(int index, int* value) {
@@ -458,6 +454,7 @@ std::shared_ptr<arrow::Schema> SqliteSession::InferSchema(IResultSet* result, st
         const char* name = sqlite3_column_name(stmt, i);
         const char* decl = sqlite3_column_decltype(stmt, i);
         std::shared_ptr<arrow::DataType> type = arrow::utf8();
+        bool decimal = false;
         if (decl) {
             std::string t = decl;
             for (auto& c : t) c = static_cast<char>(toupper(c));
@@ -466,9 +463,10 @@ std::shared_ptr<arrow::Schema> SqliteSession::InferSchema(IResultSet* result, st
             else if (t.find("REAL") != std::string::npos || t.find("FLOAT") != std::string::npos ||
                      t.find("DOUBLE") != std::string::npos)
                 type = arrow::float64();
-            else if (t.find("NUMERIC") != std::string::npos || t.find("DECIMAL") != std::string::npos)
+            else if (t.find("NUMERIC") != std::string::npos || t.find("DECIMAL") != std::string::npos) {
                 type = arrow::float64();
-            else if (t.find("BOOL") != std::string::npos)
+                decimal = true;
+            } else if (t.find("BOOL") != std::string::npos)
                 type = arrow::boolean();
             else if (t.find("BLOB") != std::string::npos)
                 type = arrow::binary();
@@ -485,7 +483,8 @@ std::shared_ptr<arrow::Schema> SqliteSession::InferSchema(IResultSet* result, st
             else if (runtime_type == SQLITE_BLOB)
                 type = arrow::binary();
         }
-        fields.push_back(arrow::field(name ? name : "", type));
+        fields.push_back(arrow::field(name ? name : "", type, true,
+                                      decimal ? arrow::key_value_metadata({"native_type"}, {"decimal"}) : nullptr));
     }
     return arrow::schema(fields);
 }

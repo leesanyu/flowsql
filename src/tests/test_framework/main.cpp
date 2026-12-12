@@ -4406,7 +4406,8 @@ void test_flow_labeling_public_contract() {
 // ============================================================
 void test_describe_sql_command() {
     SqlParser parser;
-    auto aliased = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples");
+    assert(!parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples").error.empty());
+    auto aliased = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples GROUP BY latency");
     assert(aliased.error.empty());
     assert((aliased.columns == std::vector<std::string>{"latency", "count(*)"}));
     assert((aliased.column_aliases == std::vector<std::string>{"value", "total"}));
@@ -4454,6 +4455,8 @@ void test_describe_sql_command() {
     assert(!ParseSqlCommand(std::string("DESC CHANNEL dataframe.x\0junk", 29)).error.message.empty());
 }
 
+void TestSqlAggregation();
+
 int main(int argc, char* argv[]) {
     printf("=== FlowSQL Framework Tests ===\n\n");
 
@@ -4465,6 +4468,7 @@ int main(int argc, char* argv[]) {
     test_dataframe_channel();
     test_dataframe_channel_append();
     test_sql_parser();
+    TestSqlAggregation();
     test_filter_expression_parser();
     test_filter_schema_binding();
     test_filter_mask_evaluation();

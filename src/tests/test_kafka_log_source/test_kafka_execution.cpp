@@ -60,7 +60,9 @@ struct Transform final : IBlockTransformTask {
     void Cancel() override {}
     std::string LastError() const override { return "failure"; }
 };
+void TestStreamWindow();
 int main() {
+    TestStreamWindow();
     auto schema = arrow::schema({arrow::field("value", arrow::int64())});
     arrow::Int64Builder builder;
     assert(builder.Append(42).ok());

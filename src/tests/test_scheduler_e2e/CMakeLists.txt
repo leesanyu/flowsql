@@ -22,6 +22,8 @@ add_executable(test_scheduler_mutation_guard
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_runtime_retention.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_runtime_graph.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_stream_executor.cpp
+    ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_aggregation.cpp
+    ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_stream_window.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_stream_shared_source.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_routes.cpp
     ${CMAKE_SOURCE_DIR}/services/scheduler/operator_contract_preflight.cpp

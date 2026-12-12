@@ -29,6 +29,7 @@ add_library(${PROJECT_NAME} SHARED
     core/scheduler_control_client.cpp
     core/sql_text_splitter.cpp
     core/stream_channel_adapter.cpp
+    core/sql_aggregation.cpp
     core/sql_parser.cpp
 )
 

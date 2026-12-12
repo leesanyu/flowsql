@@ -35,7 +35,6 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | [x] | 内置 Python 算子自动部署 (`builtin-python-operators`) | P1 | 让部署 Worker 的用户无需上传源码、执行专用安装器或逐项激活，即可使用随包交付的标准 Python 算子；首次自动注册激活、内置源码只读、重启保留停用选择，自定义算子继续独立管理。 | [规格](archive/feat-builtin-python-operators.md) |
 | [x] | Web 页面统一整改 (`web-ui-consistency`) | P1 | 让使用管理控制台、SQL、探索、诊断和报告的用户，在全部现有页面及独立、嵌入入口中获得简洁一致的操作体验；消除补充信息常驻挤占、控件不齐与同类操作分散的问题，保留必要目标内容、功能和操作上下文，补充信息按需查看，统一明暗主题并完成全部页面的浏览器验收后整体交付。 | [规格](archive/feat-web-ui-consistency.md) |
 | [x] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关、检验及机器学习探索方法，减少重复编写 Python 和手工配图；依赖任务结果快照与图表展示，交付可发现、可配置、可编排的生产算子及配套默认图表、可追查明细、明确统计口径和适用条件，算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | [规格](archive/feat-statistical-exploration-operators.md) |
-| [ ] | SQL 跨通道聚合与时间窗口 (`sql-aggregation-windows`) | P2 | 让处理 DataFrame、数据库结果和结构化流的分析用户，以一致的分组、聚合和时间窗口表达获得可比较的指标，减少依赖源库方言及专用算子配置；交付声明支持范围内的计算能力和清晰的时间、NULL、窗口完成及结果口径，保留可用的源端执行能力，不将 SQL 简写或任意原始包来源视为已有聚合支持。 | 待创建 |
 | [ ] | 分析结果与后续算子衔接 (`analysis-result-composition`) | P2 | 让从 NPM 事实继续进行基线或统计分析的用户，在支持的链路中减少手工落库、另起任务和字段整理；交付可显式选择结果实体并衔接后续算子的 SQL 编排能力，使 Schema、累计/增量口径、时间进度和结束条件可核对，优先核实 NPM 与 Baseliner 的衔接，不承诺任意算子直接串联。 | 待创建 |
 | [ ] | SQL 直接来源引用与通道简写 (`sql-source-shorthand`) | P2 | 让使用已部署采集能力的 SQL 用户，可直接引用执行节点可见的网卡，例如 `FROM netadapter.eth0`，减少先到管理页创建来源的步骤；交付沿用当前 SQL 的按需通道准备、可查看的实际来源/配置及明确失败反馈，既有具名通道优先，自动创建的配置来源和生命周期可解释，不把简写扩大为任意出口兼容或网卡能力保证。 | 待创建 |
 | [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P2 | 让已经完成查询与绘图的分析用户，能够在刷新、重启或再次分析时恢复并复用成果，减少重复配置；交付可保存、恢复和复用的分析方案，包含来源、查询、参数、图表及相关版本引用，并明确来源或结构变化对复用的影响；复用已有诊断证据/报告能力的可用基础，保持普通探索方案自身的轻量使用和独立访问、升级边界。 | 待创建 |
@@ -65,6 +64,8 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
+| [x] | SQL 跨通道聚合与时间窗口（有限数据） (`sql-aggregation-windows`) | P2 | 让分析用户在 DataFrame 和四种数据库单表之间复用分组、聚合与固定时间窗口定义，得到可比较、可重读的指标，明确时间、空值和输入结束口径，保留等价的源端计算能力。 | [归档](archive/feat-sql-aggregation-windows.md) |
+| [x] | SQL 结构化流时间窗口 (`sql-stream-windows`) | P2 | 让持续监测 Kafka 结构化事件的用户复用有限查询的指标定义，逐窗接收可核对的分析结果，区分事件时间封窗和停止时的未完成窗口，掌握迟到、位点确认及部分交付的影响。依赖 `sql-aggregation-windows`。 | [归档](archive/feat-sql-stream-windows.md) |
 | [x] | DataFrame 启动恢复优化 (`dataframe-lazy-loading`) | P1 | 让持久化 DataFrame 数量多、数据量大的部署避免在进程启动和目录查询时全量读取 CSV；交付快速可用的服务与通道目录、首次访问时按需加载的数据，以及一致的并发读取、探索快照和通道管理行为。 | [归档](archive/feat-dataframe-lazy-loading.md) |
 | [x] | Python 算子与 Web 管理 (`python-web`) | P0 | 打通 C++ 与 Python 算子桥接，并提供算子、任务和通道的 Web 管理入口。 | [归档](archive/feat-python-web.md) |
 | [x] | Web 控制台 (`web-console`) | P1 | 提供可操作的任务、通道和系统状态管理界面。 | [归档](archive/feat-web-console.md) |

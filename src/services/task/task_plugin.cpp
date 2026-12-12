@@ -60,6 +60,8 @@ int SavePublication(TaskStoreSqlite* store, const std::string& task_id, const ra
     if (publication) {
         if (!summary.HasMember("publication")) summary.AddMember("publication", rapidjson::Value(), allocator);
         summary["publication"].CopyFrom(response[member]["publication"], allocator);
+        if (response[member].HasMember("window"))
+            dataset::Set(summary, "window", dataset::Copy(response[member]["window"], allocator), allocator);
     }
     if (checks) {
         if (!summary.HasMember("contract_checks"))
@@ -110,6 +112,10 @@ void WritePublication(TaskStoreSqlite* store, const std::string& task_id,
             writer.StartObject();
             writer.Key("publication");
             doc["publication"].Accept(writer);
+            if (doc.HasMember("window")) {
+                writer.Key("window");
+                doc["window"].Accept(writer);
+            }
             writer.EndObject();
         }
     }
@@ -1094,8 +1100,11 @@ int TaskPlugin::SyncBatchRuntimeTask(TaskRecord* rec) {
     if (mapped != rec->status) {
         should_update = true;
     }
-    if ((IsTerminal(mapped)) && (result_rows != rec->result_row_count || result_cols != rec->result_col_count ||
-                                 result_target != rec->result_target)) {
+    const bool window = runtime_doc.HasMember("managed_result") && runtime_doc["managed_result"].IsObject() &&
+                        runtime_doc["managed_result"].HasMember("window");
+    if ((IsTerminal(mapped) || window) &&
+        (result_rows != rec->result_row_count || result_cols != rec->result_col_count ||
+         result_target != rec->result_target)) {
         should_update = true;
     }
     if ((mapped == TaskStatus::kFailed || mapped == TaskStatus::kTimeout) &&

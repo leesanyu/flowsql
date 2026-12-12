@@ -5,7 +5,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstring>
+#include <set>
+
+#include "filter_expression.h"
+#include "sql_aggregation.h"
 
 namespace flowsql {
 
@@ -18,7 +23,7 @@ bool SqlParser::MatchKeyword(const char* keyword) {
     size_t len = strlen(keyword);
 
     // 剩余输入不足以容纳关键字
-    if (pos_ + len > end_) return false;
+    if (static_cast<size_t>(end_ - pos_) < len) return false;
 
     // 大小写不敏感匹配
     for (size_t i = 0; i < len; ++i) {
@@ -141,7 +146,7 @@ static const char* SkipAsciiWhitespace(const char* pos, const char* end) {
 
 static bool KeywordAt(const char* pos, const char* begin, const char* end, const char* keyword) {
     const size_t length = std::strlen(keyword);
-    if (pos + length > end || (pos > begin && IsSqlWordChar(pos[-1]))) return false;
+    if (static_cast<size_t>(end - pos) < length || (pos > begin && IsSqlWordChar(pos[-1]))) return false;
     for (size_t i = 0; i < length; ++i) {
         if (std::toupper(static_cast<unsigned char>(pos[i])) != std::toupper(static_cast<unsigned char>(keyword[i]))) {
             return false;
@@ -227,12 +232,185 @@ static bool HasDatabaseReferenceShape(const std::string& source) {
 
 static bool HasNativeSqlClause(const std::string& text) {
     static const char* keywords[] = {
-        "GROUP", "HAVING", "ORDER", "LIMIT", "JOIN", "UNION", "OFFSET", "FETCH", "FOR",
+        "GROUP", "WINDOW", "HAVING", "ORDER", "LIMIT", "JOIN", "UNION", "OFFSET", "FETCH", "FOR",
     };
     for (const char* keyword : keywords) {
         if (FindTopLevelKeyword(text.data(), text.data() + text.size(), keyword)) return true;
     }
     return false;
+}
+
+static bool SimpleName(const std::string& name) {
+    return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
+           std::all_of(name.begin(), name.end(), IsSqlWordChar);
+}
+
+static std::string Upper(std::string text) {
+    for (auto& c : text) c = std::toupper(static_cast<unsigned char>(c));
+    return text;
+}
+
+void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatement* stmt) {
+    const auto* group = FindTopLevelKeyword(begin, end, "GROUP");
+    const auto* window = FindTopLevelKeyword(begin, end, "WINDOW");
+    const auto* watermark = FindTopLevelKeyword(begin, end, "WATERMARK");
+    const auto& source = stmt->sources.front();
+    const bool db = HasDatabaseReferenceShape(source);
+    const bool dataframe = source.rfind("dataframe.", 0) == 0;
+    const bool kafka = source.rfind("kafka.", 0) == 0;
+    const bool df_output = stmt->dest.empty() || stmt->dest.rfind("dataframe.", 0) == 0;
+    auto fail = [&](const std::string& msg) { stmt->error = "aggregate_parse: " + msg; };
+    // A database named WINDOW clause and table aliases belong to native SQL. Only WINDOW TUMBLING
+    // explicitly opts into the shared contract, even in combination with otherwise native clauses.
+    if (db && !dataframe) {
+        if (window && !KeywordAt(SkipAsciiWhitespace(window + std::strlen("WINDOW"), end), begin, end, "TUMBLING"))
+            return;
+        const auto* tail = SkipAsciiWhitespace(begin, end);
+        if (!window && tail < end && tail != group && !KeywordAt(tail, begin, end, "WHERE")) return;
+    }
+    if (watermark && !kafka && window) return fail("WATERMARK is unavailable on finite inputs");
+    if (kafka && !window && (watermark || group)) return fail("Kafka aggregation requires WINDOW TUMBLING");
+    if (!kafka && !window && (stmt->HasOperator() || !df_output || stmt->sources.size() != 1) && !dataframe) return;
+    bool native = false;
+    for (const char* word : {"HAVING", "LIMIT", "ORDER", "JOIN", "UNION", "OFFSET", "FETCH", "FOR"}) {
+        if (FindTopLevelKeyword(begin, end, word)) native = true;
+    }
+    if (native && !window && !dataframe) return;
+    auto query = std::make_shared<AggregateQuery>();
+    static const std::unordered_map<std::string, AggregateKind> functions = {{"COUNT", AggregateKind::Count},
+                                                                             {"SUM", AggregateKind::Sum},
+                                                                             {"AVG", AggregateKind::Avg},
+                                                                             {"MAX", AggregateKind::Max},
+                                                                             {"MIN", AggregateKind::Min}};
+    static const std::unordered_map<std::string, AggregateKind> generated = {{"window_start", AggregateKind::Start},
+                                                                             {"window_end", AggregateKind::End},
+                                                                             {"window_status", AggregateKind::Status}};
+    bool aggregate = false;
+    bool expression = false;
+    for (size_t i = 0; i < stmt->columns.size(); ++i) {
+        const auto& raw = stmt->columns[i];
+        const auto& alias = stmt->column_aliases[i];
+        const auto open = raw.find('(');
+        if (open == std::string::npos) {
+            const auto it = generated.find(raw);
+            if (window && it != generated.end()) {
+                if (!alias.empty()) return fail("window columns cannot be renamed");
+                query->columns.push_back({it->second, "", raw});
+            } else {
+                if (!SimpleName(raw)) expression = true;
+                query->columns.push_back({AggregateKind::Key, raw, alias.empty() ? raw : alias});
+            }
+            continue;
+        }
+        const auto fn = Upper(raw.substr(0, open));
+        const auto it = functions.find(fn);
+        if (it == functions.end()) {
+            expression = true;
+            continue;
+        }
+        aggregate = true;
+        if (raw.back() != ')') return fail("incomplete aggregate");
+        auto arg = TrimRange(raw.data() + open + 1, raw.data() + raw.size() - 1);
+        const bool star = arg == "*" && fn == "COUNT";
+        if (!star && !SimpleName(arg)) expression = true;
+        query->columns.push_back({it->second, star ? "" : arg, alias.empty() ? fn + "(" + arg + ")" : alias});
+    }
+    if (!window && !aggregate && !group) {
+        if (dataframe && native) return fail("unsupported DataFrame projection or clause");
+        return;
+    }
+    if (kafka && !window) return fail("Kafka aggregation requires WINDOW TUMBLING");
+    if (!window && !dataframe && (expression || !aggregate)) return;
+    query->streaming = kafka;
+    const bool valid_io = kafka ? source.size() > 6 && stmt->dest.rfind("kafka.", 0) == 0 && stmt->dest.size() > 6
+                                : (db || dataframe) && df_output;
+    if (!aggregate || expression || native || stmt->HasOperator() || !valid_io || stmt->sources.size() != 1)
+        return fail("unsupported aggregation source, projection, clause or destination");
+    const char* first = Earlier(group, window);
+    if (!first) first = end;
+    pos_ = begin;
+    end_ = first;
+    stmt->stage_filters.clear();
+    if (MatchKeyword("WHERE")) {
+        stmt->where_clause = TrimRange(pos_, first);
+        std::string reason;
+        if (!ParseFilterExpression(stmt->where_clause, &query->filter, &reason)) {
+            if (db && !window) return;  // Native predicate outside the shared filter grammar.
+            return fail("WHERE: " + reason);
+        }
+        if (window) {
+            const auto reserved = [&](const auto& visit, const FilterExpr& expr) -> bool {
+                if (expr.kind == FilterExprKind::kField && generated.count(expr.field_name)) return true;
+                for (const auto& child : expr.operands)
+                    if (visit(visit, *child)) return true;
+                return false;
+            };
+            if (reserved(reserved, *query->filter)) return fail("WHERE cannot refer to window output");
+        }
+    } else if (pos_ != first)
+        return fail("unexpected source clause");
+    pos_ = first;
+    end_ = end;
+    std::set<std::string> keys, outputs;
+    if (MatchKeyword("GROUP")) {
+        if (!MatchKeyword("BY")) return fail("expected GROUP BY");
+        for (;;) {
+            auto key = ReadIdentifier();
+            if (!SimpleName(key) || !keys.insert(key).second) return fail("invalid or repeated key: " + key);
+            query->keys.push_back(key);
+            SkipWhitespace();
+            if (pos_ == end_ || *pos_ != ',') break;
+            ++pos_;
+        }
+    }
+    if (window) {
+        auto take = [&](char ch) {
+            SkipWhitespace();
+            if (pos_ == end_ || *pos_ != ch) return false;
+            ++pos_;
+            return true;
+        };
+        if (!MatchKeyword("WINDOW") || !MatchKeyword("TUMBLING") || !take('('))
+            return fail("expected WINDOW TUMBLING (");
+        query->time_field = ReadIdentifier();
+        if (!SimpleName(query->time_field) || generated.count(query->time_field)) return fail("invalid time field");
+        if (MatchKeyword("UNIT")) {
+            query->unit = ReadIdentifier();
+            if (query->unit.empty()) return fail("missing UNIT");
+        }
+        auto interval = [&](int64_t minimum, int64_t* ms) {
+            if (!MatchKeyword("INTERVAL")) return false;
+            SkipWhitespace();
+            int64_t value = 0;
+            auto number = std::from_chars(pos_, end_, value);
+            if (number.ec != std::errc{} || value < minimum || *pos_ == '-' || number.ptr == end_ ||
+                !std::isspace(static_cast<unsigned char>(*number.ptr)))
+                return false;
+            pos_ = number.ptr;
+            const auto scale = Upper(ReadIdentifier());
+            const int64_t factor = scale == "SECOND" ? 1000 : scale == "MINUTE" ? 60000 : scale == "HOUR" ? 3600000 : 0;
+            if (!factor || value > INT64_MAX / factor) return false;
+            *ms = value * factor;
+            return true;
+        };
+        if (!take(',') || !interval(1, &query->width_ms) || !take(')')) return fail("invalid window interval");
+        if (kafka && MatchKeyword("WATERMARK") && (!MatchKeyword("DELAY") || !interval(0, &query->delay_ms)))
+            return fail("invalid WATERMARK DELAY interval");
+    }
+    SkipWhitespace();
+    if (pos_ != end_) return fail("unexpected aggregation clause");
+    for (const auto& col : query->columns) {
+        if (!outputs.insert(col.name).second) return fail("duplicate output " + col.name);
+        if (col.kind == AggregateKind::Key && !keys.erase(col.field))
+            return fail("ungrouped or repeated column " + col.field);
+        if (window && (generated.count(col.field) || (generated.count(col.name) && col.kind != generated.at(col.name))))
+            return fail("ambiguous window column");
+    }
+    if (!keys.empty()) return fail("missing group key in SELECT");
+    if (window)
+        for (const auto& item : generated)
+            if (!outputs.count(item.first)) return fail("missing " + item.first);
+    stmt->aggregation = std::move(query);
 }
 
 SqlStatement SqlParser::Parse(const std::string& sql) {
@@ -527,6 +705,7 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
         return stmt;
     }
 
+    ParseAggregation(source_tail_begin, source_tail_end, &stmt);
     return stmt;
 }
 
