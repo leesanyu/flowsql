@@ -10,6 +10,25 @@ export const formatTaskResult = (result, runningMessage = '') => ({
     : `任务${result.status === 'completed' ? '完成' : result.status || '状态未知'}（${result.rows ?? result.rows_affected ?? 0} 行）`
 })
 
+// Fill one UI page using smaller HTTP batches when the response byte budget is reached.
+export async function readResultPage(read, args) {
+  const rows = [], row_indices = []
+  let limit = args.limit
+  while (true) {
+    let page
+    limit = Math.min(limit, args.limit - rows.length)
+    try {
+      page = await read({ ...args, offset: args.offset + rows.length, limit })
+    } catch (error) {
+      if (error.code !== 'RESULT_PAGE_LIMIT' || limit === 1) throw error
+      limit = Math.max(1, Math.floor(limit / 2))
+      continue
+    }
+    rows.push(...page.rows); row_indices.push(...page.row_indices)
+    if (rows.length === args.limit || !page.has_more) return { ...page, offset: args.offset, rows, row_indices }
+  }
+}
+
 // Reading configuration for one saved dataset. Draw existing rows; never aggregate or infer statistics.
 export function createQueryChart(dataset, { kind = 'bar', x = '', y = '' } = {}) {
   if (!['bar', 'line', 'scatter'].includes(kind)) throw Error('Unsupported query chart kind')

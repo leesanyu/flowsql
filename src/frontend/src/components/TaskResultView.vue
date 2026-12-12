@@ -99,7 +99,7 @@
 <script setup>
 import { ref, shallowRef, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { InfoFilled, DocumentAdd } from '@element-plus/icons-vue'
-import { createQueryChart } from '../utils/taskResult.js'
+import { createQueryChart, readResultPage } from '../utils/taskResult.js'
 import { parseJson, prettyJson } from '../utils/dataSemantics.js'
 import { renderBlock, formatCell } from '../../../artifacts/src/component.js'
 import UiDetails from './UiDetails.vue'
@@ -137,7 +137,7 @@ async function call(operation, args, identity = { task_id: props.taskId, result_
   const response = await fetch('/api/tasks/results/' + operation, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...identity, ...args }), cache: 'no-store' })
   const body = parseJson(await response.text())
-  if (!response.ok || body.error) throw Error(typeof body.error === 'string' ? body.error : body.error?.message || `读取失败 (${response.status})`)
+  if (!response.ok || body.error) throw Object.assign(Error(typeof body.error === 'string' ? body.error : body.error?.message || `读取失败 (${response.status})`), { code: body.error?.code })
   return body
 }
 async function release(old = lease) {
@@ -175,10 +175,11 @@ async function load() {
 async function loadPage() {
   if (!manifest.value || !lease) return
   const own = generation, pageOwn = ++pageGeneration
+  const identity = { task_id: props.taskId, result_id: resultId.value }, operation = selection.value ? 'select' : 'read'
   readingPage.value = true
   if (errorRetry.value === loadPage) error.value = ''
   try {
-    const body = await call(selection.value ? 'select' : 'read', { dataset_id: datasetId.value,
+    const body = await readResultPage(args => call(operation, args, identity), { dataset_id: datasetId.value,
       lease_id: lease.lease_id, offset: (pageNumber.value - 1) * 100, limit: 100, ...selection.value })
     if (own === generation && pageOwn === pageGeneration) page.value = body
   } catch (e) { if (own === generation && pageOwn === pageGeneration) { error.value = e.message; errorRetry.value = loadPage } }
@@ -189,7 +190,7 @@ async function renderChart() {
   chartError.value = ''
   controller?.dispose(); controller = null
   if (tab.value !== 'chart' || !currentView.value || !lease) return
-  const own = generation, view = currentView.value
+  const own = generation, view = currentView.value, identity = { task_id: props.taskId, result_id: resultId.value }
   await nextTick()
   if (own !== generation || chartOwn !== chartGeneration || !chartHost.value) return
   chartHost.value.replaceChildren()
@@ -201,7 +202,7 @@ async function renderChart() {
     if (dataset.row_count > 5000) throw Error('此图表超过 5,000 行展示预算，请由算子发布带采样依据的独立展示表；完整结果可在数据页分页读取。')
     const rows = [], indices = []; let offset = 0, fields = []
     do {
-      const body = await call('read', { dataset_id: view.dataset_id, lease_id: lease.lease_id, offset, limit: 1000 })
+      const body = await readResultPage(args => call('read', args, identity), { dataset_id: view.dataset_id, lease_id: lease.lease_id, offset, limit: 1000 })
       if (own !== generation || chartOwn !== chartGeneration) return
       rows.push(...body.rows); indices.push(...body.row_indices); fields = body.fields; offset += body.rows.length
       if (!body.has_more) break

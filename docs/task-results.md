@@ -68,6 +68,7 @@ SQLite索引和文件系统元数据有存储开销；部署应为配置预算�
 
 Web入口为POST `/api/tasks/results/describe|read|lease|select`，请求包含task_id/result_id；read再指定dataset_id及offset/limit。
 默认100行，最多1000行/1MiB。NULL单独编码，其他单元格使用type和文本value，精确整数不经浏览器Number转换。
+1MiB 是单次读取响应的大小预算，用于约束每次传输和解码的资源占用，不是 SQL 查询的总数据量限制。数据页与图表遇到此预算时自动减小传输批次，并按实际收到的行数连续读取；数据页仍按100行分页，图表在既有5000行预算内读取完整数据，不需要修改SQL或手工重试。单行本身超过预算或出现过期等其他错误时仍明确失败，不跳过记录。
 lease acquire最多300000ms，release传lease_id；过期时已有有效租约继续读取同份数据。
 错误引用、超限、越任务、过期及损坏使用非成功HTTP状态；结果引用沿用当前任务访问边界，不构成产物访问权限。
 

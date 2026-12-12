@@ -46,6 +46,12 @@ def main():
                 for i, name in enumerate(['intervaltime', 'smalltimebins', 'leastpoints', 'scaled', 'xfields_l']
                                          + [f'metric_{i}' for i in range(11)])))
         (directory / 'frames/large.csv').write_text('x,y\n' + ''.join(f'{i},{2*i}\n' for i in range(5001)))
+        (directory / 'frames/wide.csv').write_text(
+            'id,x,' + ','.join(f'metric_{i}' for i in range(108)) + '\n' + ''.join(
+                f'{9007199254740993+i},{i},' + ','.join(str(i * 108 + j) for j in range(108)) + '\n'
+                for i in range(1905)))
+        (directory / 'frames/wide_rows.csv').write_text(
+            'id,x,payload\n' + ''.join(f'{9007199254740993+i},{i},' + 'w' * 18000 + '\n' for i in range(120)))
         geometry = dict(x=['A','B'], value=[3.,7.], lower=[0.,1.], upper=[1.,2.], q1=[.2,1.2], median=[.5,1.5], q3=[.8,1.8], count=[3,7], numeric_x=[.5,1.5])
         views = []
         mappings = dict(table={}, text={}, bar=dict(x='f0',y='f1'), line=dict(x='f8',y='f1'),
