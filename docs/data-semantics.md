@@ -727,7 +727,7 @@ NPM 的完整结构由生产 descriptor 生成后随 `.so` 发布；模板本身
 ### 随仓库交付算子的核查边界
 
 核查以仓库注册/导出、生产参数解析和实际输出构造为依据；Schema 或调用检查通过不能单独证明作者声明正确。
-当前核查覆盖 9 个产品算子身份、1 个仓库提供的 Python 样例，另用卡方测试组件验证复杂行语义。
+当前通用核查覆盖下表中的产品算子及一个 Python 样例，另用专用卡方测试组件验证上传及复杂行语义；十一项内置统计与探索算子的输入、结果、口径与默认图表见[标准统计与探索说明](statistical-exploration-operators.md)。
 
 | 算子或来源 | 已核实的行为与保留缺口 |
 | --- | --- |
@@ -736,7 +736,7 @@ NPM 的完整结构由生产 descriptor 生成后随 `.so` 发布；模板本身
 | `builtin.dataframe_dispatch_stream`、`builtin.concat`、`builtin.hstack`、`builtin.passthrough_stream`、`builtin.count_window_stream`、`builtin.tcp_service_merge_stream` | 未发布结构化作者契约；登记身份与缺口，不据执行能力推断输入、参数或输出语义 |
 | `npm.basic` | 两个执行 ABI 发布同一作者契约；包含报文输入、WITH/JSON 参数、12 种 IPv4/IPv6 实体结构及主输出/托管结果区别。字段、类型、可空性、元数据和数值默认/范围取自生产定义。基础声明见[随算子嵌入的模板](../src/operators/npm_basic/npm_data_contract.json)，运行语义见[NPM 说明](npm.md) |
 | `explore.link_timestamp` | [仓库 Python 样例](../samples/python_operator/explore_link_timestamp.py)，未发布结构化作者契约，也不等于自动注册的生产算子 |
-| `explore.chisquare` | [仅测试组件](../src/tests/test_config_channel/fixtures/description_chisquare.py)，验证显式/默认字段、独立 2×2 样本、混合行 NULL、动态分类列和 error 行；不计为生产算子覆盖，不保证其他统计异常或字段名冲突 |
+| `fixture.description_chisquare` | [仅测试组件](../src/tests/test_config_channel/fixtures/description_chisquare.py)，验证上传、显式/默认字段、独立 2×2 样本、混合行 NULL、动态分类列和 error 行；该样例独立于生产内置 `explore.chisquare`，不计为生产算子覆盖 |
 
 无声明不等于声明不可读取：前者返回 `contract_state=missing` 和缺口，后者明确报错。
 已有声明的身份/输入、参数/解码、输出/限制分别由注册、真实解析及最小执行断言验证；

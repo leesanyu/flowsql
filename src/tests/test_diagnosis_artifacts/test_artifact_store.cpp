@@ -27,7 +27,52 @@ void Error(const std::string& code, F action) {
     }
     assert(rejected);
 }
+void CheckStatisticalDisplays() {
+    auto curves = Parse(R"({"fields":[{"field_id":"f0","logical_type":"string"},
+        {"field_id":"f1","logical_type":"number"},{"field_id":"f2","logical_type":"number"},
+        {"field_id":"f3","logical_type":"number"}],"rows":[
+        [{"type":"string","value":"train"},{"type":"int64","value":"0"},{"type":"float64","value":"0"},{"type":"float64","value":"0"}],
+        [{"type":"string","value":"train"},{"type":"int64","value":"1"},{"type":"float64","value":"0"},{"type":"float64","value":"1"}],
+        [{"type":"string","value":"validation"},{"type":"int64","value":"0"},{"type":"float64","value":"0"},{"type":"float64","value":"0"}],
+        [{"type":"string","value":"validation"},{"type":"int64","value":"1"},{"type":"float64","value":"0"},{"type":"float64","value":"1"}]],"basis":{}})");
+    auto ordered = Parse(R"({"kind":"line","mapping":{"x":"f2","y":"f3","order":"f1"},
+        "options":{"x_type":"value","line_step":"start"},
+        "filters":[{"field_id":"f0","op":"eq","value":{"type":"string","value":"validation"}}],
+        "controls":[{"control_id":"partition","kind":"filter","field_id":"f0","label":"分区","default":1,
+          "options":[{"label":"train","value":{"type":"string","value":"train"}},
+                     {"label":"validation","value":{"type":"string","value":"validation"}}]}]})");
+    ValidateDisplay(ordered, curves);
+    auto unordered = Parse(Canonical(ordered));
+    unordered["mapping"].RemoveMember("order");
+    Error("INVALID_CHART", [&] { ValidateDisplay(unordered, curves); });
+    auto duplicate = Parse(Canonical(curves));
+    duplicate["rows"].PushBack(Copy(duplicate["rows"][0], duplicate.GetAllocator()), duplicate.GetAllocator());
+    Error("INVALID_CHART", [&] { ValidateDisplay(ordered, duplicate); });
+    auto wrong = Parse(Canonical(ordered));
+    wrong["controls"][0]["default"].SetUint(2);
+    Error("INVALID_CHART", [&] { ValidateDisplay(wrong, curves); });
+    auto histogram = Parse(R"({"kind":"histogram","mapping":{"lower":"f1","upper":"f2","count":"f3"},
+        "filters":[{"field_id":"f0","op":"eq","value":{"type":"string","value":"varying"}}]})");
+    auto bins = Parse(R"({"fields":[{"field_id":"f0","logical_type":"string"},{"field_id":"f1","logical_type":"number"},
+        {"field_id":"f2","logical_type":"number"},{"field_id":"f3","logical_type":"number"}],"rows":[
+        [{"type":"string","value":"varying"},{"type":"float64","value":"0"},{"type":"float64","value":"1"},{"type":"int64","value":"2"}],
+        [{"type":"string","value":"constant"},{"type":"float64","value":"5"},{"type":"float64","value":"5"},{"type":"int64","value":"2"}]],
+        "basis":{"calculation":{"parameters":{"kind":"histogram"}}}})");
+    ValidateDisplay(histogram, bins);
+    histogram.RemoveMember("filters");
+    Error("INVALID_CHART", [&] { ValidateDisplay(histogram, bins); });
+    auto timeline = Parse(R"({"kind":"scatter","mapping":{"x":"f0","y":"f1"},
+        "options":{"x_type":"time","time_unit":"us","timezone":"Asia/Shanghai"}})");
+    auto timed =
+        Parse(R"({"fields":[{"field_id":"f0","logical_type":"string","native_type":"timestamp[us, tz=Asia/Shanghai]"},
+        {"field_id":"f1","logical_type":"number"}],"rows":[
+        [{"type":"string","value":"2026-12-12T00:00:00Z"},{"type":"float64","value":"0.5"}]],"basis":{}})");
+    ValidateDisplay(timeline, timed);
+    Set(timeline["options"], "time_unit", "ms", timeline.GetAllocator());
+    Error("INVALID_CHART", [&] { ValidateDisplay(timeline, timed); });
+}
 int main() {
+    CheckStatisticalDisplays();
     char directory[] = "/tmp/flowsql-artifact-store-XXXXXX";
     assert(mkdtemp(directory));
     const std::string path = std::string(directory) + "/artifacts.db";
@@ -73,7 +118,23 @@ int main() {
         auto& r = report_args["report"];
         r["evidence_ids"].PushBack(Value(evidence_id.c_str(), report_args.GetAllocator()), report_args.GetAllocator());
         Set(r["blocks"][0], "evidence_id", evidence_id, report_args.GetAllocator());
+        auto selection_declaration = Parse(R"({"evidence_id":"","source_field":"f0","target_field":"f0",
+             "lookup":{"evidence_id":"","source_field":"f0","target_field":"f0"}})");
+        Set(selection_declaration, "evidence_id", evidence_id, selection_declaration.GetAllocator());
+        Set(selection_declaration["lookup"], "evidence_id", evidence_id, selection_declaration.GetAllocator());
+        Set(r["blocks"][0], "selection", Copy(selection_declaration, report_args.GetAllocator()),
+            report_args.GetAllocator());
         Set(r["findings"][0]["claims"][0], "evidence_id", evidence_id, report_args.GetAllocator());
+        auto invalid_reference = Parse(Canonical(report_args));
+        Set(invalid_reference, "request_id", "invalid-reference", invalid_reference.GetAllocator());
+        Set(invalid_reference["report"]["blocks"][0]["selection"], "evidence_id", "not-listed",
+            invalid_reference.GetAllocator());
+        Error("INVALID_EVIDENCE", [&] { store.SaveReport("alice", invalid_reference, quota); });
+        auto invalid_field = Parse(Canonical(report_args));
+        Set(invalid_field, "request_id", "invalid-field", invalid_field.GetAllocator());
+        Set(invalid_field["report"]["blocks"][0]["selection"]["lookup"], "target_field", "missing",
+            invalid_field.GetAllocator());
+        Error("INVALID_FIELD", [&] { store.SaveReport("alice", invalid_field, quota); });
         auto receipt = store.SaveReport("alice", report_args, quota);
         report_id = Get(receipt, "report_id");
         assert(receipt["revision"].GetUint64() == 1);

@@ -776,7 +776,10 @@
       "services": [],
       "role": "source",
       "location": "native",
-      "resources": ["semantics_http", "visualization_browser"]
+      "resources": [
+        "semantics_http",
+        "visualization_browser"
+      ]
     },
     "test_metadata_channel_browser": {
       "services": [],
@@ -1251,6 +1254,14 @@
       ]
     },
     "test_task_result_browser": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": [
+        "visualization_browser"
+      ]
+    },
+    "test_statistical_browser": {
       "services": [],
       "role": "source",
       "location": "native",

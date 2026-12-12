@@ -6,6 +6,7 @@
 #include <framework/core/dataframe_channel.h>
 #include <framework/interfaces/ichannel_registry.h>
 #include <framework/interfaces/idatabase_factory.h>
+#include <framework/interfaces/ioperator_cancellation.h>
 #include <framework/interfaces/ioperator_catalog.h>
 #include <framework/interfaces/ioperator_registry.h>
 #include <framework/interfaces/irouter_handle.h>
@@ -53,18 +54,22 @@ class FailureFixture : public AnalysisFixture {
     int Work(IChannel*, IChannel*) override { return -1; }
     std::string LastError() override { return "controlled downstream failure"; }
 };
-std::atomic<bool> slow_started{false}, slow_release{false};
-class CancellationFixture : public AnalysisFixture {
+std::atomic<bool> slow_started{false}, slow_released_by_probe{false};
+class CancellationFixture : public AnalysisFixture, public IOperatorCancellation {
  public:
+    void SetCancellationProbe(std::function<bool()> probe) override { probe_ = std::move(probe); }
     std::string Name() override { return "slow"; }
-    int Work(IChannel* input, IChannel* output) override {
+    int Work(IChannel*, IChannel*) override {
         slow_started = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!slow_release && std::chrono::steady_clock::now() < deadline)
+        while ((!probe_ || !probe_()) && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        assert(slow_release);
-        return AnalysisFixture::Work(input, output);
+        slow_released_by_probe = probe_ && probe_();
+        return -1;
     }
+
+ private:
+    std::function<bool()> probe_;
 };
 
 Json Call(PluginLoader* loader, const std::string& path, Json request, int expected = 0) {
@@ -216,13 +221,12 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         assert(slow_started);
         Call(loader, "/tasks/cancel", Object({{"task_id", cancelled_id}}));
-        slow_release = true;
         do {
             detail = Call(loader, "/tasks/detail", Object({{"task_id", cancelled_id}}));
             if (Get(detail, "status") == "cancelled") break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } while (std::chrono::steady_clock::now() < cancel_deadline);
-        assert(Get(detail, "status") == "cancelled" && detail["results"].Size() == 1);
+        assert(Get(detail, "status") == "cancelled" && detail["results"].Size() == 1 && slow_released_by_probe);
         Call(loader, "/tasks/results/read",
              Object({{"task_id", async_id}, {"result_id", result_id}, {"dataset_id", "primary"}}), 404);
         auto* databases = static_cast<IDatabaseFactory*>(loader->First(IID_DATABASE_FACTORY));

@@ -26,12 +26,12 @@ with tempfile.TemporaryDirectory(prefix='flowsql_chisquare_audit_') as temporary
                     directory / 'chisquare.py')
     worker.registry = OperatorRegistry()
     worker.registry.discover(directory)
-    metadata, = worker.registry.list_operators()
-    assert (metadata['category'], metadata['name']) == ('explore', 'chisquare')
+    metadata, = [item for item in worker.registry.list_operators() if not item['builtin']]
+    assert (metadata['category'], metadata['name']) == ('fixture', 'description_chisquare')
     contract = metadata['data_contract']
     jsonschema.Draft202012Validator(json.loads(
         (ROOT / 'config/semantics/documents.schema.json').read_text())).validate(contract)
-    assert contract['operator'] == dict(category='explore', name='chisquare', version='1')
+    assert contract['operator'] == dict(category='fixture', name='description_chisquare', version='1')
     assert contract['inputs'][0]['min_count'] == contract['inputs'][0]['max_count'] == 1
     for name in ('col1', 'col2'):
         role = next(role for role in contract['inputs'][0]['roles'] if role['role_id'] == name)
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='flowsql_chisquare_audit_') as temporary
         worker.registry.reload(directory)
         for key, value in parameters.items():
             assert isinstance(value, str)
-            assert worker.registry.configure('explore', 'chisquare', key, value)
+            assert worker.registry.configure('fixture', 'description_chisquare', key, value)
         input_path = directory / 'sample_in.arrow'
         encode_arrow_ipc_file(frame, str(input_path))
         assert isinstance(decode_arrow_ipc_file(str(input_path)), pl.DataFrame)
@@ -54,9 +54,11 @@ with tempfile.TemporaryDirectory(prefix='flowsql_chisquare_audit_') as temporary
             return {'type': 'http.request', 'body': body, 'more_body': False}
 
         request = Request({'type': 'http', 'method': 'POST', 'path': '/'}, receive=receive)
-        response = await worker.work('explore', 'chisquare', request)
+        response = await worker.work('fixture', 'description_chisquare', request)
         assert response.status_code == 200
-        return decode_arrow_ipc_file(json.loads(response.body)['output']).to_pandas()
+        manifest = json.loads(response.body)
+        primary = next(dataset for dataset in manifest['datasets'] if dataset['dataset_id'] == 'primary')
+        return decode_arrow_ipc_file(primary['path']).to_pandas()
 
     # Independent balanced 2x2 table: each observed and expected cell is 2.
     frame = pl.DataFrame({'region': ['a'] * 4 + ['b'] * 4,

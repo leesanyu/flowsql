@@ -37,15 +37,9 @@ setup(
     cmdclass={'build_py': BuildPy, 'sdist': Sdist},
     package_data={'flowsql': ['_build_info.json']},
     packages=find_packages(),
-    python_requires=">=3.10",
-    install_requires=[
-        "fastapi>=0.104.0",
-        "uvicorn>=0.24.0",
-        "pyarrow==22.0.0",
-        "pandas>=2.0.0",
-        "polars>=1.0.0",
-        "httpx>=0.25.0",
-    ],
+    python_requires=">=3.11",
+    install_requires=[line.strip() for line in (HERE / 'requirements.txt').read_text().splitlines()
+                      if line.strip() and not line.lstrip().startswith('#')],
     entry_points={
         "console_scripts": [
             "flowsql-worker=flowsql.worker:main",

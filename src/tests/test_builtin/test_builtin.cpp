@@ -647,7 +647,40 @@ static void TestOperatorCatalog() {
                                                R"({"type":"builtin","name":"builtin.passthrough"})", rsp),
               error::BAD_REQUEST);
 
-    std::puts("[PASS] T18-T23 operator catalog");
+    querier.publisher = nullptr;
+    const std::vector<OperatorMeta> internal{
+        {"statistic", "basic", "python", "builtin", "built-in statistics", "data"}};
+    ASSERT_EQ(p.UpsertBatch(internal).success_count, 1);
+    ASSERT_EQ(p.QueryStatus("statistic", "basic"), OperatorStatus::kActive);
+    ASSERT_EQ(routes["POST:/operators/detail"]("/operators/detail", R"({"name":"statistic.basic"})", rsp), error::OK);
+    rapidjson::Document internal_detail;
+    internal_detail.Parse(rsp.c_str());
+    ASSERT_EQ(internal_detail["editable"].GetInt(), 0);
+    ASSERT_EQ(std::string(internal_detail["source"].GetString()), "builtin");
+    ASSERT_EQ(p.SetActive("statistic", "basic", false), 0);
+    ASSERT_EQ(p.UpsertBatch(internal).success_count, 1);
+    ASSERT_EQ(p.QueryStatus("statistic", "basic"), OperatorStatus::kDeactivated);
+    for (const auto& content : {R"({"name":"statistic.basic","description":"overwrite"})",
+                                R"({"name":"statistic.basic","content":"overwrite"})"}) {
+        ASSERT_EQ(routes["POST:/operators/update"]("/operators/update", content, rsp), error::BAD_REQUEST);
+        internal_detail.Parse(rsp.c_str());
+        ASSERT_EQ(std::string(internal_detail["error"]["code"].GetString()), "BUILTIN_READ_ONLY");
+    }
+    ASSERT_EQ(
+        routes["POST:/operators/delete"]("/operators/delete", R"({"type":"python","name":"statistic.basic"})", rsp),
+        error::BAD_REQUEST);
+    ASSERT_EQ(p.QueryStatus("statistic", "basic"), OperatorStatus::kDeactivated);
+    {
+        CatalogPlugin restarted;
+        ASSERT_EQ(restarted.Option(opt.c_str()), 0);
+        ASSERT_EQ(restarted.Load(&querier), 0);
+        ASSERT_EQ(restarted.Start(), 0);
+        ASSERT_EQ(restarted.UpsertBatch(internal).success_count, 1);
+        ASSERT_EQ(restarted.QueryStatus("statistic", "basic"), OperatorStatus::kDeactivated);
+        ASSERT_EQ(restarted.SetActive("statistic", "basic", true), 0);
+    }
+    ASSERT_EQ(p.QueryStatus("statistic", "basic"), OperatorStatus::kActive);
+    std::puts("[PASS] T18-T23 operator catalog; built-in Python default activation, read-only and persisted status");
 }
 
 static void TestCppOperatorPluginContracts() {

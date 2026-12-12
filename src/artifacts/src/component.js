@@ -1,6 +1,7 @@
 import * as echarts from "echarts";
 import { chartAppearance } from "./theme.js";
 import { detailEntry, setFeedback } from "../../webui/details.js";
+import { resolveView, filteredEvidence, memberIndices } from "./view.js";
 import {
   buildModel,
   formatCell,
@@ -150,7 +151,7 @@ function dataTable(host, block, evidence, select) {
       return;
     }
     let rows = evidence.rows
-      .map((row, rowIndex) => ({ row, rowIndex }))
+      .map((row, index) => ({ row, rowIndex: evidence.source_row_indices?.[index] ?? index }))
       .filter(({ row }) => {
         const candidates = field.value === "" ? columns : [Number(field.value)];
         return candidates.some((c) => {
@@ -185,7 +186,7 @@ function dataTable(host, block, evidence, select) {
     table.replaceChildren();
     const head = element("thead"),
       header = element("tr");
-    header.append(element("th", "选择"));
+    if (select) header.append(element("th", "选择"));
     for (const c of columns) {
       const th = element("th"),
         f = evidence.fields[c],
@@ -202,14 +203,21 @@ function dataTable(host, block, evidence, select) {
     table.append(head);
     const body = element("tbody");
     for (const item of rows.slice(page * pageSize, (page + 1) * pageSize)) {
-      const tr = element("tr"),
-        td = element("td"),
-        choose = element("button", "选择此行", {
-          "data-row-index": item.rowIndex,
-        });
-      choose.onclick = () => select([item.rowIndex]);
-      td.append(choose);
-      tr.append(td);
+      const tr = element("tr");
+      if (select) {
+        const td = element("td"),
+          choose = element("button", "选择此行", {
+            "data-row-index": item.rowIndex,
+          });
+        if (block.mapping?.row_id) {
+          const index = evidence.fields.findIndex(f => f.field_id === block.mapping.row_id);
+          choose.disabled = item.row[index] === null;
+        }
+        if (block.kind === "tree") choose.textContent = "查看成员";
+        choose.onclick = () => select([item.rowIndex]);
+        td.append(choose);
+        tr.append(td);
+      }
       for (const c of columns)
         tr.append(
           element(
@@ -254,6 +262,28 @@ export function renderBlock(
   evidence,
   { onSelection = () => {}, showDataTable = true } = {},
 ) {
+  if (block.controls?.length) {
+    const controls = element("div", undefined, { class: "chart-controls" });
+    const content = element("div"), values = {};
+    let current;
+    const draw = () => {
+      current?.dispose(); content.replaceChildren();
+      current = renderBlock(content, resolveView(block, values), evidence, { onSelection, showDataTable });
+      host.artifactView = current;
+    };
+    for (const control of block.controls) if (control.options.length > 1) {
+      const label = element("label", control.label),
+        select = element("select", undefined, { "aria-label": control.label, "data-view-control": control.control_id });
+      control.options.forEach((option, index) => select.append(element("option", option.label, { value: index })));
+      select.value = String(control.default);
+      select.onchange = () => { values[control.control_id] = Number(select.value); draw(); };
+      label.append(select); controls.append(label);
+    }
+    host.append(controls, content); draw();
+    return { get chart() { return current.chart; }, get model() { return current.model; }, dispose() { current.dispose(); } };
+  }
+  block = resolveView(block);
+  const visible = evidence ? filteredEvidence(block, evidence) : null;
   const title = element("h2", block.title || block.kind);
   host.append(title);
   if (block.kind === "text") {
@@ -267,7 +297,7 @@ export function renderBlock(
       rows: [...new Set(rows)].sort((a, b) => a - b),
     });
   if (block.kind === "table") {
-    dataTable(host, block, evidence, pick);
+    dataTable(host, block, visible, pick);
     return { dispose() {} };
   }
   const model = buildModel(block, evidence),
@@ -275,10 +305,12 @@ export function renderBlock(
       class: "artifact-chart",
       "data-kind": block.kind,
     });
-  const scope = element("p", `保存范围：${evidence.basis.scope} · ${evidence.rows.length} 行`, { class: "scope-note" });
+  const sample = block.options?.sample;
+  const scope = element("p", sample ? `展示 ${sample.displayed}/${sample.total} · ${sample.method}` :
+    `保存范围：${evidence.basis.scope} · ${visible.rows.length} 行`, { class: "scope-note" });
   scope.append(detailEntry("图表计算说明", model.note));
   host.append(scope, canvas);
-  if (!evidence.rows.length)
+  if (!visible.rows.length)
     host.append(
       element("p", "保存结果为空，无可绘制数据", { class: "empty-state" }),
     );
@@ -309,14 +341,15 @@ export function renderBlock(
   };
   host.artifactView = controller;
   chart.on("click", (event) => {
-    if (event.data?.rowIndex !== undefined) pick([event.data.rowIndex]);
+    if (block.kind !== "tree" && event.data?.selectable !== false && event.data?.rowIndex !== undefined)
+      pick([event.data.rowIndex]);
   });
   chart.on("legendselectchanged", (event) => {
     const data = chart
       .getOption()
       .series.filter((s) => event.selected[s.name] !== false)
       .flatMap((s) => s.data || []);
-    const rows = data.map((v) => v.rowIndex).filter((v) => v !== undefined);
+    const rows = data.filter(v => v.selectable !== false).map((v) => v.rowIndex).filter((v) => v !== undefined);
     if (rows.length) pick(rows);
   });
   const tools = element("div", undefined, { class: "chart-controls" }),
@@ -385,10 +418,11 @@ export function renderBlock(
   const observer = new ResizeObserver(() => chart.resize());
   observer.observe(canvas);
   if (tools.childElementCount) host.append(tools);
-  if (showDataTable) {
+  if (showDataTable || !["text", "table"].includes(block.kind)) {
     const data = element("div");
-    dataTable(data, block, evidence, pick);
-    host.append(detailEntry("对应完整数据（分页）", data));
+    dataTable(data, block, visible, pick);
+    host.append(detailEntry(block.kind === "tree" ? "查看成员" :
+      showDataTable ? "对应完整数据（分页）" : "选择图形记录", data));
   }
   return controller;
 }
@@ -498,8 +532,12 @@ export async function renderReport(
   };
   exports.append(...exportButtons, cancel, exportStatus, detailEntry("导出详情", exportInfo));
   host.append(exports);
-  const cache = new Map(),
+  const cache = new Map(), overrides = new Map(), reloadBlocks = new Map(),
     controllers = new Set();
+  const savedEvidence = async id => {
+    if (!cache.has(id)) cache.set(id, await client.evidence(id));
+    return cache.get(id);
+  };
   for (const block of report.blocks) {
     const section = element("section", undefined, {
       "data-block-id": block.block_id,
@@ -517,8 +555,7 @@ export async function renderReport(
           controllers.add(blockController);
           return;
         }
-        if (!cache.has(block.evidence_id))
-          cache.set(block.evidence_id, await client.evidence(block.evidence_id));
+        await savedEvidence(block.evidence_id);
         if (disposed) return;
         const evidence = cache.get(block.evidence_id);
         const select = async (selection) => {
@@ -528,6 +565,32 @@ export async function renderReport(
             return;
           }
           try {
+            if (block.drilldown && selection.rows.length === 1) {
+              const target = report.blocks.find(value => value.block_id === block.drilldown.view_id);
+              const row = evidence.rows[selection.rows[0]];
+              const axis = role => row[evidence.fields.findIndex(f => f.field_id === block.drilldown[role + "_field"])].value;
+              const resolved = { ...target, mapping: { ...target.mapping }, options: { ...target.options },
+                controls: target.controls?.map(control => ({ ...control })) };
+              const data = await savedEvidence(target.evidence_id);
+              for (const role of ["x", "y"]) {
+                resolved.mapping[role] = axis(role);
+                const control = resolved.controls?.find(value => value.kind === "mapping" && value.role === role);
+                if (control) control.default = control.options.findIndex(option => option.value === axis(role));
+                resolved.options[role + "_label"] = control?.options[control.default].label ||
+                  data.fields.find(f => f.field_id === axis(role)).name;
+              }
+              overrides.set(target.block_id, resolved);
+              await reloadBlocks.get(target.block_id)();
+              host.querySelector(`[data-block-id="${target.block_id}"]`).scrollIntoView({ block: "start" });
+            }
+            let members;
+            if (block.selection) {
+              const declaration = block.selection;
+              const intermediate = await savedEvidence(declaration.evidence_id);
+              const final = declaration.lookup ? await savedEvidence(declaration.lookup.evidence_id) : intermediate;
+              const indices = memberIndices(evidence, selection.rows, intermediate, declaration, final);
+              members = { ...final, rows: indices.map(i => final.rows[i]) };
+            }
             const saved = await client.call("save_selection", {
               request_id: crypto.randomUUID(),
               report_id: report.report_id,
@@ -539,11 +602,17 @@ export async function renderReport(
               selection_id: saved.selection_id,
             });
             await onSelection(exact, evidence);
+            if (members) {
+              const data = element("div");
+              dataTable(data, { kind: "table", mapping: {} }, members, null);
+              const entry = detailEntry(`成员明细 · ${members.rows.length} 行`, data);
+              feedback.append(entry); entry.querySelector("button").click();
+            }
           } catch (error) {
             setFeedback(feedback, "选区保存未完成", error.message, () => select(selection));
           }
         };
-        blockController = renderBlock(section, block, evidence, { onSelection: select });
+        blockController = renderBlock(section, overrides.get(block.block_id) || block, evidence, { onSelection: select });
         controllers.add(blockController);
         const provenance = element("div", undefined, {
           class: "evidence-provenance",
@@ -588,6 +657,7 @@ export async function renderReport(
         setFeedback(feedback, "内容读取未完成", error.message, loadBlock);
       }
     };
+    reloadBlocks.set(block.block_id, loadBlock);
     await loadBlock();
   }
   const findings = element("section");

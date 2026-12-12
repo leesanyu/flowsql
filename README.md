@@ -21,7 +21,7 @@ Linux 网卡与 Kafka 数据通道，提供 `npm.basic` 网络会话和协议分
 常用入口：[快速开始](#快速开始) · [SQL 采集、分析与输出指引](docs/sql-workflow.md) · [SQL 与阶段过滤](#sql-过滤能力) ·
 [实时网卡采集](#netadapter-实时网卡采集) · [Kafka 接入与发布](#kafka-接入与发布) ·
 [NPM 分析](#npmbasic-网络会话与协议分析) · [基线分析](#explorebaseliner-基线分析) ·
-[通道与算子说明](docs/data-semantics.md) · [任务能力与入口](#sql-任务能力矩阵当前) · [测试](#测试) · [文档索引](#文档)
+[标准统计与探索](docs/statistical-exploration-operators.md) · [通道与算子说明](docs/data-semantics.md) · [任务能力与入口](#sql-任务能力矩阵当前) · [测试](#测试) · [文档索引](#文档)
 
 ## 核心特性
 
@@ -1344,6 +1344,8 @@ INTO dataframe.VNAT_COPY;
 ### Python 算子扩展
 
 Python 算子以 `.py` 文件形式扩展，运行在独立 Python Worker 进程中，通过 BridgePlugin 与 C++ 调度面协作。
+
+[标准统计与探索算子](docs/statistical-exploration-operators.md)随 Worker 包内置，启动自动注册、首次部署默认激活，无需动态上传。内置源码只读，重启保留用户停用状态；上传与源码编辑用于自定义 Python 算子。
 
 开发方式：
 

@@ -8,6 +8,7 @@ import copy
 import json
 
 import polars as pl
+import pyarrow as pa
 
 
 @dataclass
@@ -34,10 +35,12 @@ class OperatorBase(ABC):
         raise NotImplementedError("Must use @register_operator decorator or override attribute() method")
 
     @abstractmethod
-    def work(self, df_in: pl.DataFrame) -> pl.DataFrame:
-        """核心处理方法：接收输入 Polars DataFrame，返回输出 Polars DataFrame
+    def work(self, df_in: pl.DataFrame | pa.Table) -> pl.DataFrame | pa.Table:
+        """核心处理方法：接收有限表，返回 Polars DataFrame 或原生 Arrow Table。
 
-        如需使用 pandas，可在算子内部调用 df_in.to_pandas() 转换"""
+        普通算子接收Polars；标准统计入口保留Arrow源类型与可空性。
+        如需使用 pandas，可在算子内部调用 df_in.to_pandas() 转换。
+        """
         ...
 
     def configure(self, key: str, value: str):

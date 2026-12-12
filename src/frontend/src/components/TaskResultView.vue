@@ -48,6 +48,12 @@
             <el-select v-if="manifest.views.length > 1" v-model="viewId" aria-label="选择图表" class="preset-picker" size="small">
               <el-option v-for="v in manifest.views" :key="v.view_id" :value="v.view_id" :label="v.title || v.view_id" />
             </el-select>
+            <label v-for="control in currentView?.controls?.filter(c => c.options.length > 1) || []" :key="control.control_id">{{ control.label }}
+              <el-select :model-value="controlValues[viewId + ':' + control.control_id] ?? control.default" :aria-label="control.label" size="small"
+                @update:model-value="value => setViewControl(control, value)">
+                <el-option v-for="(option,index) in control.options" :key="index" :value="index" :label="option.label" />
+              </el-select>
+            </label>
             <template v-if="!manifest.views.length">
               <label v-if="manifest.datasets.length > 1">数据集
                 <el-select v-model="chartDatasetId" aria-label="图表数据集" size="small">
@@ -102,6 +108,7 @@ import { InfoFilled, DocumentAdd } from '@element-plus/icons-vue'
 import { createQueryChart, readResultPage } from '../utils/taskResult.js'
 import { parseJson, prettyJson } from '../utils/dataSemantics.js'
 import { renderBlock, formatCell } from '../../../artifacts/src/component.js'
+import { resolveView } from '../../../artifacts/src/view.js'
 import UiDetails from './UiDetails.vue'
 import UiFeedback from './UiFeedback.vue'
 import ResultSemanticPanel from './ResultSemanticPanel.vue'
@@ -115,12 +122,21 @@ let reportRequest = null
 let lease = null, controller = null, generation = 0, chartGeneration = 0, pageGeneration = 0
 const tabs = [{ name: 'data', label: '数据' }, { name: 'chart', label: '图表' }]
 const chartDatasetId = ref('primary'), queryChart = reactive({ kind: 'bar', x: '', y: '' })
+const controlValues = reactive({}), axisOverrides = reactive({})
 const chartDataset = computed(() => manifest.value?.datasets.find(d => d.dataset_id === chartDatasetId.value))
 const numericFields = computed(() => chartDataset.value?.fields.filter(f => f.logical_type === 'number') || [])
 const horizontalFields = computed(() => queryChart.kind === 'scatter' ? numericFields.value : chartDataset.value?.fields || [])
 const currentView = computed(() => !manifest.value ? null : manifest.value.views.length
   ? manifest.value.views.find(v => v.view_id === viewId.value)
   : chartDataset.value ? createQueryChart(chartDataset.value, queryChart) : null)
+const resolvedView = computed(() => {
+  if (!currentView.value) return null
+  const view = resolveView(currentView.value, Object.fromEntries((currentView.value.controls || []).map(
+    control => [control.control_id, controlValues[viewId.value + ':' + control.control_id] ?? control.default])))
+  const axes = axisOverrides[viewId.value]
+  if (axes) { view.mapping = { ...view.mapping, ...axes.mapping }; view.options = { ...view.options, ...axes.options } }
+  return view
+})
 const resultLabel = result => `语句 ${result.statement_index + 1} · ${result.producer === 'sql.final' ? '查询结果' : `阶段 ${result.stage_index + 1} · ${result.producer}`}`
 const datasetLabel = dataset => dataset.dataset_id === 'primary' ? '主结果' : dataset.dataset_id
 function fieldLabel(field) {
@@ -132,6 +148,10 @@ function configureQueryChart() {
   if (!chartDataset.value) return
   const view = createQueryChart(chartDataset.value, queryChart)
   queryChart.x = view?.mapping.x || ''; queryChart.y = view?.mapping.y || ''
+}
+function setViewControl(control, value) {
+  if (control.kind === 'mapping' && ['x', 'y'].includes(control.role)) delete axisOverrides[viewId.value]
+  controlValues[viewId.value + ':' + control.control_id] = value
 }
 async function call(operation, args, identity = { task_id: props.taskId, result_id: resultId.value }) {
   const response = await fetch('/api/tasks/results/' + operation, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -154,6 +174,7 @@ async function load() {
   await release()
   if (own !== generation) return
   manifest.value = null; selection.value = null; error.value = ''; chartError.value = ''; page.value = {}; pageNumber.value = 1
+  for (const values of [controlValues, axisOverrides]) for (const key of Object.keys(values)) delete values[key]
   savedReport.value = null
   if (!resultId.value) return
   try {
@@ -189,8 +210,8 @@ async function renderChart() {
   const chartOwn = ++chartGeneration
   chartError.value = ''
   controller?.dispose(); controller = null
-  if (tab.value !== 'chart' || !currentView.value || !lease) return
-  const own = generation, view = currentView.value, identity = { task_id: props.taskId, result_id: resultId.value }
+  if (tab.value !== 'chart' || !resolvedView.value || !lease) return
+  const own = generation, view = resolvedView.value, identity = { task_id: props.taskId, result_id: resultId.value }
   await nextTick()
   if (own !== generation || chartOwn !== chartGeneration || !chartHost.value) return
   chartHost.value.replaceChildren()
@@ -199,19 +220,38 @@ async function renderChart() {
       controller = renderBlock(chartHost.value, { ...view, text: view.description || view.title }, null); return
     }
     const dataset = manifest.value.datasets.find(d => d.dataset_id === view.dataset_id)
-    if (dataset.row_count > 5000) throw Error('此图表超过 5,000 行展示预算，请由算子发布带采样依据的独立展示表；完整结果可在数据页分页读取。')
+    const filters = view.filters || []
+    const budgetError = () => Error('此图表超过 5,000 行展示预算，请由算子发布带采样依据的独立展示表；完整结果可在数据页分页读取。')
+    if (!filters.length && dataset.row_count > 5000) throw budgetError()
     const rows = [], indices = []; let offset = 0, fields = []
     do {
-      const body = await readResultPage(args => call('read', args, identity), { dataset_id: view.dataset_id, lease_id: lease.lease_id, offset, limit: 1000 })
+      const body = await readResultPage(args => call(filters.length ? 'select' : 'read', args, identity), {
+        dataset_id: view.dataset_id, lease_id: lease.lease_id, offset, limit: 1000,
+        ...(filters.length ? { conditions: filters } : {}) })
       if (own !== generation || chartOwn !== chartGeneration) return
+      if (body.total_rows > 5000) throw budgetError()
       rows.push(...body.rows); indices.push(...body.row_indices); fields = body.fields; offset += body.rows.length
       if (!body.has_more) break
     } while (offset < 5000)
-    const evidence = { evidence_kind: 'data', fields, rows, basis: manifest.value.basis }
-    controller = renderBlock(chartHost.value, { ...view, block_id: view.view_id }, evidence, { showDataTable: false, onSelection: async chosen => {
+    const evidence = { evidence_kind: 'data', fields: fields.map(field => ({ ...field, native_type: field.arrow_type })), rows, basis: manifest.value.basis }
+    const formats = Object.fromEntries(fields.filter(f => f.unit).map(f => [f.field_id, { style: 'plain', unit: f.unit }]))
+    controller = renderBlock(chartHost.value, { ...view, formats, block_id: view.view_id }, evidence, { showDataTable: false, onSelection: async chosen => {
+      if (view.drilldown && chosen.rows.length === 1) {
+        const row = rows[chosen.rows[0]], target = manifest.value.views.find(v => v.view_id === view.drilldown.view_id)
+        const axes = { mapping: {}, options: {} }
+        for (const role of ['x', 'y']) {
+          const fieldId = row[fields.findIndex(f => f.field_id === view.drilldown[role + '_field'])].value
+          const field = manifest.value.datasets.find(d => d.dataset_id === target.dataset_id).fields.find(f => f.field_id === fieldId)
+          axes.mapping[role] = fieldId
+          const control = target.controls?.find(c => c.kind === 'mapping' && c.role === role)
+          axes.options[role + '_label'] = control?.options.find(o => o.value === fieldId)?.label || field.name
+          if (control) controlValues[target.view_id + ':' + control.control_id] = control.options.findIndex(o => o.value === fieldId)
+        }
+        axisOverrides[target.view_id] = axes; viewId.value = target.view_id; return
+      }
       const mapping = view.selection
       selection.value = { row_indices: chosen.rows.map(i => indices[i]), ...(mapping ? { view_id: view.view_id } : {}) }
-      datasetId.value = mapping?.dataset_id || view.dataset_id; pageNumber.value = 1; await loadPage()
+      datasetId.value = mapping?.lookup?.dataset_id || mapping?.dataset_id || view.dataset_id; pageNumber.value = 1; await loadPage()
     } })
   } catch (e) { if (own === generation && chartOwn === chartGeneration) chartError.value = e.message }
 }
@@ -239,8 +279,8 @@ watch(() => props.results, values => { if (!values.some(r => r.result_id === res
 watch(resultId, load, { immediate: true })
 watch(() => props.taskId, load)
 watch([chartDatasetId, () => queryChart.kind], configureQueryChart)
-watch(currentView, clearSelection)
-watch([currentView, tab], renderChart)
+watch(resolvedView, clearSelection)
+watch([resolvedView, tab], renderChart)
 onBeforeUnmount(() => { ++generation; ++chartGeneration; ++pageGeneration; controller?.dispose(); release() })
 </script>
 <style scoped>
@@ -267,13 +307,14 @@ onBeforeUnmount(() => { ++generation; ++chartGeneration; ++pageGeneration; contr
 .chart-config .el-select { width: 170px; }
 .chart-config .preset-picker { width: 260px; }
 .chart-caption { margin: 10px 0; font-size: 12px; }
-.task-chart-host { min-width: 0; }
+.task-chart-host { min-width: 0; overflow-x: auto; }
 .task-chart-host :deep(h2) { font-size: 15px; font-weight: 600; margin: 16px 0 10px; }
 .task-chart-host :deep(h2:has(~ .artifact-chart)), .task-chart-host :deep(.scope-note) { display: none; }
 .task-chart-host :deep(.artifact-chart) { height: 420px; width: 100%; position: relative; }
 .task-chart-host :deep(.chart-controls) { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px; }
 .task-chart-host :deep(button), .task-chart-host :deep(input), .task-chart-host :deep(select) { font: inherit; font-size: 14px; color: var(--el-text-color-regular); background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 6px; min-height: 32px; padding: 4px 8px; }
 .task-chart-host :deep(button) { cursor: pointer; }
+.task-chart-host :deep(td button) { white-space: nowrap; }
 .task-chart-host :deep(button:hover) { color: var(--el-color-primary); border-color: var(--el-color-primary); }
 .task-chart-host :deep(.table-controls) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .task-chart-host :deep(table) { width: 100%; border-collapse: collapse; font-size: 13px; }

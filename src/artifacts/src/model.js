@@ -1,4 +1,5 @@
 // Shared data/format contract for interactive SVG and server SVG. No statistics.
+import { resolveView, viewRowIndices, timeCoordinate } from "./view.js";
 const shifts = { identity: 0, milli: -3, micro: -6, kilo: 3, mega: 6 };
 function decimal(text, format) {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
@@ -118,7 +119,10 @@ const escape = (v) =>
 export function buildModel(block, evidence) {
   if (evidence.evidence_kind !== "data")
     throw Error("Execution manifest is not plot data");
-  if (evidence.rows.length > 10000)
+  block = resolveView(block);
+  const rowIndices = viewRowIndices(block, evidence);
+  const entries = rowIndices.map(i => [i, evidence.rows[i]]);
+  if (entries.length > 10000)
     throw Error("图形超过 10,000 行预算，请保存明确范围的新证据");
   if (block.kind === "box") block = { ...block, mapping: { ...block.mapping, group: block.mapping.group || block.mapping.x } };
   const map = block.mapping,
@@ -140,7 +144,7 @@ export function buildModel(block, evidence) {
       value = Number(raw);
     if (
       !Number.isFinite(value) ||
-      Math.abs(value) > Number.MAX_SAFE_INTEGER ||
+      (c.type !== "float64" && Math.abs(value) > Number.MAX_SAFE_INTEGER) ||
       (value === 0 && !/^(-?0)(\.0*)?$/.test(raw))
     )
       throw Error("Numeric coordinate exceeds safe range / 安全范围");
@@ -151,7 +155,7 @@ export function buildModel(block, evidence) {
   const key = (row, role) => JSON.stringify(cell(row, role));
   if (kind === "tree") {
     const nodes = new Map(), roots = [];
-    evidence.rows.forEach((row, rowIndex) => {
+    entries.forEach(([rowIndex, row]) => {
       const id = key(row, "node");
       if (nodes.has(id) || cell(row, "node") === null) throw Error("树节点身份重复或为空");
       const count = q(row, "count");
@@ -159,7 +163,7 @@ export function buildModel(block, evidence) {
       nodes.set(id, { name: text(row, "label") + " · " + text(row, "count") +
         (map.summary ? " · " + text(row, "summary") : ""), value: count, rowIndex, children: [] });
     });
-    evidence.rows.forEach((row) => {
+    entries.forEach(([, row]) => {
       const node = nodes.get(key(row, "node"));
       if (cell(row, "parent") === null) roots.push(node);
       else {
@@ -207,7 +211,7 @@ export function buildModel(block, evidence) {
         type: kind === "line" ? "line" : kind === "scatter" ? "scatter" : "bar",
         connectNulls: false,
         symbolSize: 10,
-        label: { show: true, formatter: (p) => p.data.labelText },
+        label: { show: kind !== "scatter", formatter: (p) => p.data.labelText },
       };
       group.set(id, s);
       series.push(s);
@@ -216,7 +220,7 @@ export function buildModel(block, evidence) {
   };
   const coordinates = new Set(),
     boxes = new Set();
-  for (const [rowIndex, row] of evidence.rows.entries()) {
+  for (const [rowIndex, row] of entries) {
     let point, s, labelText;
     const duplicate = (k) => {
       if (coordinates.has(k)) throw Error("duplicate / 重复坐标，不能隐式合并");
@@ -334,6 +338,7 @@ export function buildModel(block, evidence) {
         series[0].data.push({
           value: values,
           rowIndex,
+          selectable: !map.row_id || cell(row, "row_id") !== null,
           labelText: ["lower", "q1", "median", "q3", "upper"]
             .map((r) => text(row, r))
             .join(" / "),
@@ -341,6 +346,7 @@ export function buildModel(block, evidence) {
         series[2].data.push({
           value: [cat, values[2]],
           rowIndex,
+          selectable: !map.row_id || cell(row, "row_id") !== null,
           labelText: [
             ["下须", "lower"],
             ["Q1", "q1"],
@@ -352,13 +358,16 @@ export function buildModel(block, evidence) {
             .join(" · "),
         });
       }
-      if (map.outlier && cell(row, "outlier") !== null)
+      if (map.outlier && cell(row, "outlier") !== null) {
         series[1].data.push({
           value: [cat, q(row, "outlier")],
           rowIndex,
           labelText: text(row, "outlier"),
         });
-      projections.push({ rowIndex, value: [cat, values[2]], seriesIndex: 0 });
+        projections.push({ rowIndex, value: [cat, q(row, "outlier")], seriesIndex: 1 });
+      } else if (values[2] !== null && (!map.row_id || cell(row, "row_id") !== null)) {
+        projections.push({ rowIndex, value: [cat, values[2]], seriesIndex: 0 });
+      }
       continue;
     }
     if (kind === "heatmap") {
@@ -383,15 +392,17 @@ export function buildModel(block, evidence) {
       continue;
     }
     s = ensureSeries(row);
-    const x =
-      (kind === "scatter" || (kind === "line" && options.x_type === "value"))
+    const x = options.x_type === "time"
+      ? timeCoordinate(cell(row, "x"), evidence.fields[column(map.x)], options)
+      : (kind === "scatter" || (kind === "line" && options.x_type === "value"))
         ? q(row, "x")
         : category(row, categoryRole, categoryKeys, categories);
     const role = kind === "stack" ? "value" : kind === "box" ? "median" : "y",
       normalized = kind === "stack" && options.normalized;
     const y = q(row, normalized ? "ratio" : role);
     if (kind !== "scatter")
-      duplicate(JSON.stringify([x, map.series ? key(row, "series") : ""]));
+      duplicate(JSON.stringify([kind === "line" && map.order ? q(row, "order") : x,
+        map.series ? key(row, "series") : ""]));
     if (kind === "stack") s.stack = "saved-geometry";
     point = {
       value:
@@ -399,6 +410,7 @@ export function buildModel(block, evidence) {
           ? [y, x]
           : [x, y],
       rowIndex,
+      order: kind === "line" && map.order ? q(row, "order") : undefined,
       labelText:
         kind === "scatter"
           ? text(row, "x") + ", " + text(row, "y")
@@ -411,6 +423,14 @@ export function buildModel(block, evidence) {
       value: point.value,
       seriesIndex: series.indexOf(s),
     });
+  }
+  if (kind === "line") for (const item of series) {
+    if (map.order) {
+      if (item.data.some(point => point.order === null)) throw Error("曲线顺序不能为空");
+      item.data.sort((a, b) => a.order - b.order);
+    }
+    item.smooth = false;
+    if (options.line_step) item.step = options.line_step;
   }
   const fieldTitle = (role) =>
     map[role]
@@ -451,7 +471,8 @@ export function buildModel(block, evidence) {
   };
   if (kind !== "pie") {
     option.xAxis = {
-      type: kind === "scatter" || kind === "histogram" || options.x_type === "value" ? "value" : "category",
+      type: options.x_type === "time" ? "time" :
+        kind === "scatter" || kind === "histogram" || options.x_type === "value" ? "value" : "category",
       data: categories,
       name: fieldTitle(
         kind === "box" ? "group" : kind === "histogram" ? "lower" : "x",
@@ -459,6 +480,12 @@ export function buildModel(block, evidence) {
       nameLocation: "middle",
       nameGap: 35,
     };
+    if (options.x_type === "time") {
+      const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: options.timezone,
+        year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+        second: "2-digit", hourCycle: "h23" });
+      option.xAxis.axisLabel = { hideOverlap: true, formatter: value => clock.format(value).replace(" ", "\n") };
+    }
     option.yAxis = {
       type: kind === "heatmap" ? "category" : "value",
       data: yCategories,
@@ -490,32 +517,47 @@ export function buildModel(block, evidence) {
   if (kind === "heatmap") {
     const values =
       series[0]?.data.map((v) => v.value[2]).filter((v) => v !== null) || [];
+    const signed = values.some(value => value < 0);
+    const magnitude = Math.max(0, ...values.map(Math.abs));
     option.visualMap = {
-      min: options.color_min ?? (values.length ? Math.min(...values) : 0),
-      max: options.color_max ?? (values.length ? Math.max(...values) : 1),
+      min: options.color_min ?? (signed ? -magnitude : values.length ? Math.min(...values) : 0),
+      max: options.color_max ?? (signed ? magnitude : values.length ? Math.max(...values) : 1),
       calculable: true,
       orient: "vertical",
       right: 0,
       top: 95,
-      inRange: { color: ["#e9f5ff", "#1763a6"] },
+      inRange: { color: (options.color_min ?? Math.min(0, ...values)) < 0
+        ? ["#2166ac", "#f7f7f7", "#b2182b"] : ["#e9f5ff", "#1763a6"] },
     };
   }
   if (option.xAxis && options.x_label) option.xAxis.name = options.x_label;
+  if (option.xAxis && options.x_type === "time") option.xAxis.name += " (" + options.timezone + ")";
   if (option.yAxis && options.y_label) option.yAxis.name = options.y_label;
+  for (const axis of ["x", "y"]) if (option[axis + "Axis"]) {
+    for (const bound of ["min", "max"]) if (options[axis + "_" + bound] !== undefined)
+      option[axis + "Axis"][bound] = options[axis + "_" + bound];
+  }
   if (options.reference_lines?.length && series.length) series[0].markLine = {
-    silent: true, symbol: "none", data: options.reference_lines.map(line => ({
-      [line.axis === "x" ? "xAxis" : "yAxis"]: line.value, name: line.label || String(line.value),
-      label: { formatter: line.label || String(line.value) } })) };
-  const nullCount = evidence.rows.filter((row) =>
+    silent: true, symbol: "none", data: options.reference_lines.map(line => {
+      if (line.diagonal) {
+        const values = projections.flatMap(point => point.value).filter(value => value !== null);
+        const low = values.length ? Math.min(...values) : 0, high = values.length ? Math.max(...values) : 1;
+        return [{ coord: [low, low], name: line.label, label: { formatter: line.label } }, { coord: [high, high] }];
+      }
+      return { [line.axis === "x" ? "xAxis" : "yAxis"]: line.value, name: line.label || String(line.value),
+        label: { formatter: line.label || String(line.value), position: "insideEndTop" } };
+    }) };
+  const nullCount = entries.filter(([, row]) =>
     Object.values(map).some((f) => row[column(f)] === null),
   ).length;
   const note =
-    `保存范围：${evidence.basis.scope}；${evidence.rows.length} 行；包含 NULL 的行 ${nullCount}。绘图位置使用近似数值，标签/数据保留精确值。` +
+    `保存范围：${evidence.basis.scope}；${entries.length} 行；包含 NULL 的行 ${nullCount}。绘图位置使用近似数值，标签/数据保留精确值。` +
+    (options.sample ? ` 展示${options.sample.displayed}/${options.sample.total}；${options.sample.method}。` : "") +
     (options.timezone ? " 时区：" + options.timezone : "") +
     (evidence.basis.calculation
       ? " 计算：" + evidence.basis.calculation.algorithm
       : "") +
-    (kind === "pie" && !evidence.rows.some((r) => q(r, "value") > 0)
+    (kind === "pie" && !entries.some(([, r]) => q(r, "value") > 0)
       ? " 总量为零或无有效值，无可用占比。"
       : "");
   option.graphic = [

@@ -19,6 +19,8 @@ import uvicorn
 
 from .arrow_codec import decode_arrow_ipc, encode_arrow_ipc, decode_arrow_ipc_file, encode_arrow_ipc_file, _ensure_arrow_table
 from .operator_base import execute_analysis
+from .statistical_operator import StatisticalOperator
+from .statistical_execution import execute_statistical
 from starlette.concurrency import run_in_threadpool
 from .config import WorkerConfig
 from .operator_registry import OperatorRegistry, ComponentChanged
@@ -110,6 +112,12 @@ async def work(category: str, name: str, request: Request):
     input_path = body.get("input")
     if not input_path:
         raise HTTPException(status_code=400, detail="Missing 'input' field in request body")
+
+    if isinstance(op, StatisticalOperator):
+        try:
+            return JSONResponse(content=await execute_statistical(op, input_path, request))
+        except Exception as error:
+            raise HTTPException(status_code=500, detail=f"Statistical operator error: {error}") from error
 
     try:
         df_in = decode_arrow_ipc_file(input_path)

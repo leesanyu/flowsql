@@ -50,7 +50,7 @@ def main():
             (evidence/'host.log').write_text(log.read_text())
             print(result.stdout+result.stderr)
             assert result.returncode==0
-            refs={name:describe(base,name=name)['basis'] for name in ['explore.chisquare','builtin.passthrough']}
+            refs={name:describe(base,name=name)['basis'] for name in ['fixture.description_chisquare','builtin.passthrough']}
             for basis in refs.values():assert basis['description_ref']
             inline_notes={name:describe(base,name=name,view='full')['description']['notes'] for name in ['npm.basic','explore.baseliner']}
             for notes in inline_notes.values():

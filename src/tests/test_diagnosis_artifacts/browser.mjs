@@ -499,6 +499,59 @@ try {
   check(
     "full pagination, exact integer sort/range filter and original row selection",
   );
+  await evaluate(`(async()=>{
+    const {renderBlock}=await import('/artifacts/component.js');
+    const n=value=>({type:'float64',value:String(value)}),s=value=>({type:'string',value});
+    const host=document.createElement('section');host.id='declared-controls';document.querySelector('main').append(host);
+    const data={evidence_kind:'data',basis:{scope:'complete'},fields:['partition','x','y','other'].map(field_id=>({field_id,name:field_id})),
+      rows:[[s('train'),n(1),n(2),n(3)],[s('validation'),n(2),n(4),n(6)],[s('validation'),n(3),n(6),n(9)]]};
+    const block={kind:'scatter',title:'已保存分区',mapping:{x:'x',y:'y'},controls:[
+      {control_id:'partition',kind:'filter',field_id:'partition',label:'评价分区',default:1,
+        options:[{label:'训练',value:s('train')},{label:'验证',value:s('validation')}]},
+      {control_id:'axis',kind:'mapping',role:'y',label:'纵轴',default:1,
+        options:[{label:'实际',value:'y'},{label:'另一字段',value:'other'}]},
+      {control_id:'single',kind:'mapping',role:'x',label:'固定横轴',default:0,options:[{label:'x',value:'x'}]}]};
+    window.__declared=renderBlock(host,block,data,{showDataTable:false,onSelection:value=>window.__declaredChosen=value});
+  })()`);
+  assert.equal(await evaluate(`document.querySelectorAll('#declared-controls [data-view-control]').length`),2);
+  assert.equal(await evaluate(`document.querySelectorAll('#declared-controls [data-view-control=single]').length`),0);
+  assert.deepEqual(await evaluate(`document.querySelector('#declared-controls').artifactView.model.option.series[0].data.map(p=>[p.rowIndex,p.value])`),[[1,[2,6]],[2,[3,9]]]);
+  await evaluate(`document.querySelector('#declared-controls [data-view-control=partition]').value='0';document.querySelector('#declared-controls [data-view-control=partition]').dispatchEvent(new Event('change'))`);
+  assert.deepEqual(await evaluate(`document.querySelector('#declared-controls').artifactView.model.option.series[0].data.map(p=>p.rowIndex)`),[0]);
+  await evaluate(`document.querySelector('#declared-controls [data-view-control=partition]').value='1';document.querySelector('#declared-controls [data-view-control=partition]').dispatchEvent(new Event('change'))`);
+  for (const width of [1366,1024,768]) for (const dark of [false,true]) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await evaluate(`document.documentElement.classList.toggle('dark',${dark})`);
+    await pause(70);
+    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth'),`declared controls overflow ${width}`);
+    assert.equal(await evaluate(`document.querySelector('#declared-controls').artifactView.model.option.series[0].data.length`),2);
+    await evaluate(`document.querySelector('#declared-controls').scrollIntoView({block:'start'})`);
+    await writeFile(path.join(evidence,`declared-${width}-${dark?'dark':'light'}.png`),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  }
+  await evaluate(`document.querySelector('#declared-controls [aria-label="选择图形记录"]').focus()`);
+  assert(await evaluate(`document.activeElement.matches('#declared-controls [aria-label="选择图形记录"]')`));
+  for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{
+    type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,...(type==='keyDown'?{text:'\r'}:{})});
+  await wait(()=>evaluate(`!!document.querySelector('#declared-controls dialog[open]')`),'keyboard record picker');
+  await evaluate(`document.querySelector('#declared-controls dialog[open] [data-row-index="1"]').focus()`);
+  for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{
+    type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,...(type==='keyDown'?{text:'\r'}:{})});
+  assert.deepEqual(await evaluate('window.__declaredChosen.rows'),[1]);
+  await evaluate(`document.querySelector('#declared-controls dialog[open]').close();window.__declared.dispose();document.querySelector('#declared-controls').remove()`);
+  check('declared controls, six viewport/theme combinations and keyboard picking retain original row identity');
+  await evaluate(`(async()=>{
+    const {renderBlock}=await import('/artifacts/component.js'),n=value=>({type:'float64',value:String(value)});
+    const host=document.createElement('section');host.id='outlier-selection';document.querySelector('main').append(host);
+    window.__outlierView=renderBlock(host,{kind:'box',mapping:{group:'g',lower:'lo',q1:'q1',median:'m',q3:'q3',upper:'hi',outlier:'o',row_id:'r'}},
+      {evidence_kind:'data',basis:{scope:'complete'},fields:['g','lo','q1','m','q3','hi','o','r'].map(field_id=>({field_id})),
+        rows:[[{type:'string',value:'A'},n(1),n(2),n(3),n(4),n(5),null,null],
+          [{type:'string',value:'A'},null,null,null,null,null,n(100),n(42)]]},
+      {showDataTable:false,onSelection:value=>window.__outlierChosen=value});
+    window.__outlierView.chart.trigger('legendselectchanged',{selected:{'箱线':true,'离群点':true}});
+  })()`);
+  assert.deepEqual(await evaluate('window.__outlierChosen.rows'),[1]);
+  await evaluate(`window.__outlierView.dispose();document.querySelector('#outlier-selection').remove()`);
+  check('box legend selection excludes summary rows without a sample identity');
   const resources = await evaluate(
     "performance.getEntriesByType('resource').map(e=>e.name)",
   );

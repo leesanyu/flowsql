@@ -552,7 +552,7 @@ UpsertResult CatalogPlugin::UpsertBatch(const std::vector<OperatorMeta>& operato
     const char* sql =
         "INSERT INTO operator_catalog("
         "category, name, type, source, description, position, active, editable, created_at, updated_at"
-        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
+        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
         "ON CONFLICT(category, name) DO UPDATE SET "
         "type=excluded.type, source=excluded.source, description=excluded.description, "
         "position=excluded.position, editable=excluded.editable, updated_at=CURRENT_TIMESTAMP;";
@@ -579,7 +579,10 @@ UpsertResult CatalogPlugin::UpsertBatch(const std::vector<OperatorMeta>& operato
         sqlite3_bind_text(stmt, 4, op.source.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 5, op.description.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 6, op.position.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int(stmt, 7, EqualsIgnoreCase(op.type, "python") ? 1 : 0);
+        const bool python = EqualsIgnoreCase(op.type, "python");
+        const bool builtin_python = python && EqualsIgnoreCase(op.source, "builtin");
+        sqlite3_bind_int(stmt, 7, builtin_python ? 1 : 0);
+        sqlite3_bind_int(stmt, 8, python && !builtin_python ? 1 : 0);
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             ++result.failed_count;
             if (result.error_message.empty()) result.error_message = sqlite3_errmsg(operator_db_);
@@ -1305,6 +1308,11 @@ int32_t CatalogPlugin::HandleOperatorDelete(const std::string&, const std::strin
             rsp = R"({"error":"delete only supports python operators or cpp plugins"})";
             return error::BAD_REQUEST;
         }
+        if (!editable) {
+            rsp =
+                R"({"error":{"code":"BUILTIN_READ_ONLY","message":"Built-in Python operators are managed by the Worker package"}})";
+            return error::BAD_REQUEST;
+        }
         if (active != 0) {
             rsp = R"({"error":"operator is active, deactivate first"})";
             return error::CONFLICT;
@@ -1601,6 +1609,11 @@ int32_t CatalogPlugin::HandleOperatorUpdate(const std::string&, const std::strin
     }
     if (content_ptr != nullptr && !EqualsIgnoreCase(meta.type, "python")) {
         rsp = R"({"error":"content update only supports python operators"})";
+        return error::BAD_REQUEST;
+    }
+    if (EqualsIgnoreCase(meta.type, "python") && !editable) {
+        rsp =
+            R"({"error":{"code":"BUILTIN_READ_ONLY","message":"Built-in Python operators are managed by the Worker package"}})";
         return error::BAD_REQUEST;
     }
 

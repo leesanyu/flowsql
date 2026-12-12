@@ -13,6 +13,7 @@ import types
 import uuid
 
 from .operator_base import OperatorBase, _registration_target
+from .builtin_operators import builtin_components
 
 
 @dataclass(frozen=True)
@@ -23,12 +24,14 @@ class Component:
     revision: str
     declaration: dict | None
     source: bytes
+    builtin: bool = False
 
     def metadata(self):
         attr = self.instance.attribute()
         return dict(category=attr.category, name=attr.name, description=attr.description,
                     position=attr.position, component_revision=self.revision,
-                    source_filename=self.filename, data_contract=copy.deepcopy(self.declaration))
+                    source_filename=self.filename, builtin=self.builtin,
+                    data_contract=copy.deepcopy(self.declaration))
 
 
 class ComponentChanged(ValueError):
@@ -46,7 +49,7 @@ class OperatorRegistry:
         self.operators_dir = None
 
     @staticmethod
-    def _compile(filename, source, directory):
+    def _compile(filename, source, directory, *, builtin=False):
         if Path(filename).name != filename or not filename.endswith('.py') or filename.startswith('_'):
             raise ValueError('invalid Python component filename')
         if len(source) > 8 * 1024 * 1024:
@@ -69,7 +72,7 @@ class OperatorRegistry:
                 if key != f'{attr.category}.{attr.name}':
                     raise ValueError('decorator and runtime operator identity differ')
                 entries[key] = Component(cls, instance, filename, digest,
-                                         copy.deepcopy(getattr(cls, '_data_contract', None)), source)
+                                         copy.deepcopy(getattr(cls, '_data_contract', None)), source, builtin)
             if not entries:
                 # Helper modules remain importable without inventing operator identities.
                 return {}
@@ -93,11 +96,16 @@ class OperatorRegistry:
         with self._lock:
             generation = self._generation
         entries = {}
+        builtins = builtin_components()
+        for filename, source in builtins.items():
+            entries.update(self._compile(filename, source, Path(__file__).parent, builtin=True))
         for path in sorted(directory.glob('*.py')):
             if path.name.startswith('_'):
                 continue
+            if path.name.casefold() in {filename.casefold() for filename in builtins}:
+                raise ValueError('built-in component filename is reserved')
             component = self._compile(path.name, path.read_bytes(), directory)
-            if entries.keys() & component.keys():
+            if {key.casefold() for key in entries} & {key.casefold() for key in component}:
                 raise ValueError('duplicate operator identity across components')
             entries.update(component)
         with self._lock:
@@ -112,6 +120,10 @@ class OperatorRegistry:
     def stage_source(self, filename, source, expected_revision=''):
         if self.operators_dir is None:
             raise ValueError('operator directory unavailable')
+        with self._lock:
+            if filename.casefold() in {entry.filename.casefold() for entry in self._components.values()
+                                       if entry.builtin}:
+                raise ValueError('built-in component is read-only; update the Worker package')
         source_bytes = source.encode('utf-8')
         candidate = self._compile(filename, source_bytes, self.operators_dir)
         if not candidate:
@@ -122,7 +134,7 @@ class OperatorRegistry:
             if expected_revision and revisions != {expected_revision}:
                 raise ComponentChanged('source component changed')
             entries = {key: entry for key, entry in self._components.items() if entry.filename != filename}
-            if entries.keys() & candidate.keys():
+            if {key.casefold() for key in entries} & {key.casefold() for key in candidate}:
                 raise ValueError('operator identity already belongs to another component')
             entries.update(candidate)
             if len(self._staged) >= 16:

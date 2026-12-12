@@ -508,9 +508,11 @@ void ArtifactStore::ValidateReport(const std::string& owner, const Value& report
         throw AccessError("INVALID_FIELD", "field is absent from saved evidence");
     };
     std::set<std::string> blocks;
+    std::map<std::string, const Value*> blocks_by_id;
     for (const auto& block : report["blocks"].GetArray()) {
         if (!blocks.insert(Get(block, "block_id")).second)
             throw AccessError("INVALID_REPORT", "duplicate block identity");
+        blocks_by_id.emplace(Get(block, "block_id"), &block);
         if (Get(block, "kind") == "text") {
             for (const auto& id : block["evidence_ids"].GetArray()) lookup(Text(id), false);
             continue;
@@ -520,8 +522,49 @@ void ArtifactStore::ValidateReport(const std::string& owner, const Value& report
         if (block.HasMember("fields"))
             for (const auto& id : block["fields"].GetArray()) field(e, Text(id));
         ValidateDisplay(block, e);
+        if (block.HasMember("selection")) {
+            const auto& selection = block["selection"];
+            const auto& target = lookup(Get(selection, "evidence_id"), true);
+            const auto match = [&](const Json& source, const Json& destination, const Value& pair) {
+                const auto a = field(source, Get(pair, "source_field"));
+                const auto b = field(destination, Get(pair, "target_field"));
+                if (Get(source["fields"][a], "native_type") != Get(destination["fields"][b], "native_type"))
+                    throw AccessError("INVALID_FIELD", "member selection field types differ");
+            };
+            match(e, target, selection);
+            if (selection.HasMember("additional_matches"))
+                for (const auto& pair : selection["additional_matches"].GetArray()) match(e, target, pair);
+            if (selection.HasMember("lookup")) {
+                const auto& join = selection["lookup"];
+                match(target, lookup(Get(join, "evidence_id"), true), join);
+            }
+        }
         if (block.HasMember("formats"))
             for (const auto& item : block["formats"].GetObject()) field(e, Text(item.name));
+    }
+    for (const auto& block : report["blocks"].GetArray()) {
+        if (!block.HasMember("drilldown")) continue;
+        const auto& drilldown = block["drilldown"];
+        const auto target = blocks_by_id.find(Get(drilldown, "view_id"));
+        if (Get(block, "kind") != "heatmap" || target == blocks_by_id.end() ||
+            Get(*target->second, "kind") != "scatter")
+            throw AccessError("INVALID_REPORT", "drilldown must target a scatter block in this report");
+        const auto& source = lookup(Get(block, "evidence_id"), true);
+        const auto& destination = lookup(Get(*target->second, "evidence_id"), true);
+        const auto& a = source["basis"];
+        const auto& b = destination["basis"];
+        if (!a.HasMember("operator_execution") || !b.HasMember("operator_execution") ||
+            Get(a["operator_execution"], "content_sha256").empty() ||
+            Get(a["operator_execution"], "content_sha256") != Get(b["operator_execution"], "content_sha256"))
+            throw AccessError("INVALID_REPORT", "drilldown must stay within the same saved analysis");
+        for (const auto* key : {"x_field", "y_field"}) {
+            const auto column = field(source, Get(drilldown, key));
+            for (const auto& row : source["rows"].GetArray()) {
+                if (row[column].IsNull() || Get(row[column], "type") != "string")
+                    throw AccessError("INVALID_FIELD", "drilldown source must contain field identities");
+                field(destination, Get(row[column], "value"));
+            }
+        }
     }
     std::set<std::string> findings;
     for (const auto& finding : report["findings"].GetArray()) {

@@ -50,3 +50,69 @@ add_test(NAME test_operator_python_compatibility COMMAND ${CMAKE_COMMAND} -E env
     PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${Python3_EXECUTABLE} -m unittest discover
     -s ${CMAKE_SOURCE_DIR}/python/tests -p test_link_timestamp.py)
 set_tests_properties(test_operator_python_compatibility PROPERTIES TIMEOUT 30)
+
+add_custom_target(statistical_contract_check
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${CMAKE_SOURCE_DIR}/python
+        ${FLOWSQL_WORKER_PYTHON} -m py_compile
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_contract.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_contract.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_input.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_input.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_process.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_process.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_descriptive.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_unsupervised.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_supervised.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_supervised.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_unsupervised.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_algorithms.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_analysis.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_operator.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/builtin_operators.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/operator_registry.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_analysis.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_child.py
+        ${CMAKE_SOURCE_DIR}/python/flowsql/statistical_execution.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_worker.py
+        ${CMAKE_SOURCE_DIR}/python/tests/test_statistical_resource.py
+    COMMENT "Check statistical operator parameter and result contracts"
+    VERBATIM)
+add_test(NAME test_statistical_contract COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_contract.py)
+set_tests_properties(test_statistical_contract PROPERTIES TIMEOUT 30)
+add_test(NAME test_statistical_input COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_input.py)
+set_tests_properties(test_statistical_input PROPERTIES TIMEOUT 30)
+add_test(NAME test_statistical_process COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_process.py)
+set_tests_properties(test_statistical_process PROPERTIES TIMEOUT 30)
+add_test(NAME test_statistical_algorithms COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_algorithms.py)
+set_tests_properties(test_statistical_algorithms PROPERTIES TIMEOUT 60)
+add_test(NAME test_statistical_analysis COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_analysis.py)
+set_tests_properties(test_statistical_analysis PROPERTIES TIMEOUT 60)
+add_test(NAME test_statistical_worker COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_worker.py)
+set_tests_properties(test_statistical_worker PROPERTIES TIMEOUT 60)
+add_test(NAME test_statistical_unsupervised COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_unsupervised.py)
+set_tests_properties(test_statistical_unsupervised PROPERTIES TIMEOUT 60)
+add_test(NAME test_statistical_supervised COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_supervised.py)
+set_tests_properties(test_statistical_supervised PROPERTIES TIMEOUT 60)
+add_test(NAME test_statistical_resource COMMAND ${CMAKE_COMMAND} -E env
+    PYTHONPATH=${CMAKE_SOURCE_DIR}/python OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    ${FLOWSQL_WORKER_PYTHON} -m unittest discover
+    -s ${CMAKE_SOURCE_DIR}/python/tests -p test_statistical_resource.py)
+set_tests_properties(test_statistical_resource PROPERTIES TIMEOUT 45)

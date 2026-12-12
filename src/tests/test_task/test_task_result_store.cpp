@@ -14,7 +14,90 @@ using namespace flowsql;
 using namespace flowsql::dataset;
 using namespace flowsql::scheduler;
 
+void CheckCompositeAndPathSelections() {
+    char directory[] = "/tmp/flowsql_result_members_XXXXXX";
+    assert(mkdtemp(directory));
+    TaskResultStorageOptions options;
+    options.directory = directory;
+    TaskResultStore store(options);
+    arrow::UInt64Builder row_ids, member_rows, counts;
+    arrow::StringBuilder groups, partitions, member_partitions, labels;
+    arrow::Int64Builder categories;
+    arrow::Int32Builder nodes, parents, member_nodes;
+    for (int64_t i = 0; i < 5001; ++i) {
+        assert(row_ids.Append(i * 2).ok());
+        assert(groups.Append(i % 2 ? "B" : "A").ok());
+        assert(categories.Append(i % 3).ok());
+        assert(partitions.Append(i % 5 ? "train" : "validation").ok());
+        for (const auto node : {0, i % 2 ? 2 : 1}) {
+            assert(member_nodes.Append(node).ok());
+            assert(member_rows.Append(i * 2).ok());
+            assert(member_partitions.Append(i % 5 ? "train" : "validation").ok());
+        }
+    }
+    assert(nodes.AppendValues({0, 1, 2}).ok());
+    assert(parents.AppendNull().ok() && parents.AppendValues({0, 0}).ok());
+    assert(labels.AppendValues({"root", "A", "B"}).ok());
+    assert(counts.AppendValues({4000, 2000, 2000}).ok());
+    auto primary = arrow::Table::Make(
+        arrow::schema({arrow::field("row_id", arrow::uint64()), arrow::field("group", arrow::utf8()),
+                       arrow::field("category", arrow::int64()), arrow::field("partition", arrow::utf8())}),
+        {row_ids.Finish().ValueOrDie(), groups.Finish().ValueOrDie(), categories.Finish().ValueOrDie(),
+         partitions.Finish().ValueOrDie()});
+    auto tree = arrow::Table::Make(
+        arrow::schema({arrow::field("node", arrow::int32()), arrow::field("parent", arrow::int32()),
+                       arrow::field("label", arrow::utf8()), arrow::field("count", arrow::uint64())}),
+        {nodes.Finish().ValueOrDie(), parents.Finish().ValueOrDie(), labels.Finish().ValueOrDie(),
+         counts.Finish().ValueOrDie()});
+    auto members =
+        arrow::Table::Make(arrow::schema({arrow::field("node", arrow::int32()), arrow::field("row_id", arrow::uint64()),
+                                          arrow::field("partition", arrow::utf8())}),
+                           {member_nodes.Finish().ValueOrDie(), member_rows.Finish().ValueOrDie(),
+                            member_partitions.Finish().ValueOrDie()});
+    TaskResultPublish request;
+    request.execution_id = "members_execution";
+    request.primary = primary;
+    request.analysis.auxiliary = {{"cells", primary->Slice(0, 6)}, {"nodes", tree}, {"members", members}};
+    request.analysis.views_json = R"([
+      {"view_id":"cells","kind":"heatmap","dataset_id":"cells","mapping":{"x":"f1","y":"f2","value":"f0"},
+       "selection":{"dataset_id":"primary","source_field":"f1","target_field":"f1",
+          "additional_matches":[{"source_field":"f2","target_field":"f2"}]}},
+      {"view_id":"tree","kind":"tree","dataset_id":"nodes","mapping":{"node":"f0","parent":"f1","label":"f2","count":"f3"},
+       "selection":{"dataset_id":"members","source_field":"f0","target_field":"f0",
+          "lookup":{"dataset_id":"primary","source_field":"f1","target_field":"f0"}}}
+    ])";
+    std::string encoded, error;
+    assert(store.Publish(request, &encoded, &error) == 0);
+    const auto manifest = task_results::Parse(encoded);
+    const auto query = [&](const std::string& tail) {
+        std::string output;
+        const auto rc = store.Query("select",
+                                    "{\"execution_id\":\"members_execution\",\"result_id\":\"" +
+                                        Get(manifest, "result_id") + "\"," + tail + "}",
+                                    &output);
+        if (rc) std::cerr << rc << ' ' << output << '\n';
+        assert(rc == 0);
+        return task_results::Parse(output);
+    };
+    const auto cell = query(R"("dataset_id":"primary","view_id":"cells","row_indices":[0],"limit":1000)");
+    assert(cell["total_rows"].GetUint64() == 834 && cell["rows"].Size() == 834);
+    assert(cell["row_indices"][1].GetInt64() == 6 && Get(cell["rows"][1][0], "value") == "12");
+    const auto filtered = query(
+        R"("dataset_id":"primary","view_id":"cells","row_indices":[0],"conditions":[{"field_id":"f3","op":"eq","value":{"type":"string","value":"validation"}}])");
+    assert(filtered["total_rows"].GetUint64() == 167);
+    const auto root = query(R"("dataset_id":"primary","view_id":"tree","row_indices":[0],"offset":5000)");
+    assert(root["total_rows"].GetUint64() == 5001 && root["rows"].Size() == 1);
+    assert(root["row_indices"][0].GetInt64() == 5000 && Get(root["rows"][0][0], "value") == "10000");
+    const auto leaf = query(R"("dataset_id":"primary","view_id":"tree","row_indices":[1])");
+    assert(leaf["total_rows"].GetUint64() == 2501 && leaf["row_indices"][1].GetInt64() == 2);
+    const auto combined = query(R"("dataset_id":"primary","view_id":"tree","row_indices":[1,2])");
+    assert(combined["total_rows"].GetUint64() == 5001);
+    const auto path = query(R"("dataset_id":"members","view_id":"tree","row_indices":[0],"offset":5000)");
+    assert(path["total_rows"].GetUint64() == 5001 && Get(path["rows"][0][1], "value") == "10000");
+}
+
 int main() {
+    CheckCompositeAndPathSelections();
     char directory[] = "/tmp/flowsql_task_result_XXXXXX";
     assert(mkdtemp(directory));
     TaskResultStorageOptions options;

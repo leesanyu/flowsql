@@ -12,8 +12,8 @@ from flowsql.operator_base import OperatorBase, register_operator
         "schema_id": "flowsql.operator-data-contract",
         "title": "卡方独立性检验",
         "operator": {
-            "category": "explore",
-            "name": "chisquare",
+            "category": "fixture",
+            "name": "description_chisquare",
             "version": "1"
         },
         "configuration": {
@@ -158,8 +158,8 @@ from flowsql.operator_base import OperatorBase, register_operator
             "Python Worker 传入单个 Polars DataFrame；组件内部转 pandas，输出经 Arrow IPC 编码。卡方适用条件、缺失值处理及动态字段名冲突不由预检保证；算法异常不保证转为 error 行。"
         ]
     },
-    category="explore",
-    name="chisquare",
+    category="fixture",
+    name="description_chisquare",
     description="卡方独立性检验：对两个分类变量构建列联表并计算卡方统计量",
     position="DATA",
 )

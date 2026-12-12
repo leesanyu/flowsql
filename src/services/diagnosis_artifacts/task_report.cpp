@@ -33,7 +33,14 @@ Json ArtifactPlugin::TaskCall(const std::string& operation, const Value& argumen
         if (!handler) throw AccessError("UNAVAILABLE", "task reader or configured task_upstream required", 503);
         status = handler(path, Encode(arguments), body);
     }
-    if (status) throw AccessError("TASK_RESULT_UNAVAILABLE", "task result read rejected", status > 0 ? status : 503);
+    if (status) {
+        Json issue;
+        if (body.size() <= 1048576 && JsonNestingWithin(body, 32)) issue.Parse(body.c_str());
+        if (issue.IsObject() && issue.HasMember("error") && issue["error"].IsObject() &&
+            !Get(issue["error"], "code").empty())
+            throw AccessError(Get(issue["error"], "code"), Get(issue["error"], "message"), status > 0 ? status : 503);
+        throw AccessError("TASK_RESULT_UNAVAILABLE", "task result read rejected", status > 0 ? status : 503);
+    }
     auto output = task_results::Parse(body);
     if (output.HasMember("error")) throw AccessError("RESULT_INTEGRITY", "task reader returned an error", 503);
     return output;
@@ -92,6 +99,7 @@ Json ArtifactPlugin::SaveTaskReport(const std::string& owner, const Value& args,
             Set(snapshot, "basis", Copy(basis, s), s);
             Value rows(rapidjson::kArrayType);
             uint64_t offset = 0;
+            uint64_t page_limit = 1000;
             auto read = task_results::Parse(Encode(request));
             read.RemoveMember("action");
             Set(read, "dataset_id", identity, read.GetAllocator());
@@ -99,8 +107,15 @@ Json ArtifactPlugin::SaveTaskReport(const std::string& owner, const Value& args,
                 if (std::chrono::steady_clock::now() >= deadline)
                     throw AccessError("ARTIFACT_TIMEOUT", "task report copy exceeded 60 seconds", 408);
                 Set(read, "offset", Value(offset), read.GetAllocator());
-                Set(read, "limit", Value(1000), read.GetAllocator());
-                auto page = TaskCall("read", read);
+                Set(read, "limit", Value(page_limit), read.GetAllocator());
+                Json page;
+                try {
+                    page = TaskCall("read", read);
+                } catch (const AccessError& issue) {
+                    if (issue.code != "RESULT_PAGE_LIMIT" || page_limit == 1) throw;
+                    page_limit = std::max<uint64_t>(1, page_limit / 2);
+                    continue;
+                }
                 if (Get(page, "content_sha256") != Get(dataset, "content_sha256") ||
                     Canonical(page["fields"]) != Canonical(dataset["fields"]) || page["offset"].GetUint64() != offset ||
                     page["total_rows"].GetUint64() != dataset["row_count"].GetUint64())
@@ -152,6 +167,30 @@ Json ArtifactPlugin::SaveTaskReport(const std::string& owner, const Value& args,
                     block["mapping"].RemoveMember("x");
                 }
                 if (view.HasMember("options")) Set(block, "options", Copy(view["options"], r), r);
+                for (const auto* key : {"filters", "controls", "drilldown"})
+                    if (view.HasMember(key)) Set(block, key, Copy(view[key], r), r);
+                if (view.HasMember("selection")) {
+                    auto selection = Copy(view["selection"], r);
+                    Set(selection, "evidence_id", saved.at(Get(selection, "dataset_id")), r);
+                    selection.RemoveMember("dataset_id");
+                    if (selection.HasMember("lookup")) {
+                        auto& join = selection["lookup"];
+                        Set(join, "evidence_id", saved.at(Get(join, "dataset_id")), r);
+                        join.RemoveMember("dataset_id");
+                    }
+                    Set(block, "selection", std::move(selection), r);
+                }
+                Value formats(rapidjson::kObjectType);
+                for (const auto& dataset : manifest["datasets"].GetArray())
+                    if (Get(dataset, "dataset_id") == Get(view, "dataset_id"))
+                        for (const auto& field : dataset["fields"].GetArray())
+                            if (!Get(field, "unit").empty()) {
+                                Value format(rapidjson::kObjectType);
+                                Set(format, "style", "plain", r);
+                                Set(format, "unit", Get(field, "unit"), r);
+                                Set(formats, Get(field, "field_id").c_str(), std::move(format), r);
+                            }
+                if (!formats.ObjectEmpty()) Set(block, "formats", std::move(formats), r);
             }
             blocks.PushBack(block, r);
         }

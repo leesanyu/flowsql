@@ -197,7 +197,10 @@ int BridgePlugin::ApplyOperators(const rapidjson::Value& items, const std::strin
             declarations.push_back({meta.category, meta.name, digest, declaration, previous.component_revision});
         } else if (!declaration.empty())
             return dataset::Fail(e, "CONTRACT_INVALID", "declared component lacks source digest");
-        rows.push_back({meta.category, meta.name, "python", "bridge", meta.description,
+        if (!item.HasMember("builtin") || !item["builtin"].IsBool())
+            return dataset::Fail(e, "CONTRACT_INVALID", "Worker builtin flag must be boolean");
+        const bool builtin = item["builtin"].GetBool();
+        rows.push_back({meta.category, meta.name, "python", builtin ? "builtin" : "bridge", meta.description,
                         meta.position == OperatorPosition::STORAGE ? "storage" : "data"});
         metadata.push_back(std::move(meta));
     }

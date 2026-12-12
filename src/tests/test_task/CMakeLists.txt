@@ -56,3 +56,6 @@ find_program(FLOWSQL_TASK_NODE node REQUIRED)
 add_test(NAME test_task_result_browser COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_task_result_browser.py ${CMAKE_BINARY_DIR}/output ${FLOWSQL_TASK_NODE})
 set_tests_properties(test_task_result_browser PROPERTIES TIMEOUT 240 RESOURCE_LOCK visualization_browser)
+add_test(NAME test_statistical_browser COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_statistical_browser.py ${CMAKE_BINARY_DIR}/output ${FLOWSQL_TASK_NODE})
+set_tests_properties(test_statistical_browser PROPERTIES TIMEOUT 600 RESOURCE_LOCK visualization_browser)

@@ -1,6 +1,6 @@
 # Arrow and the Python Worker share an exact PyArrow ABI and one interpreter.
 function(flowsql_prepare_product_runtime)
-    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
     set(requirements "${CMAKE_SOURCE_DIR}/python/requirements.txt")
     set(probe [=[
 import importlib, importlib.metadata, pathlib, re, sys

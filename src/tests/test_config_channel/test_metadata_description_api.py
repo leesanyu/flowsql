@@ -48,7 +48,7 @@ def check_usage(base,evidence):
     api(base,'operators/upload',dict(type='python',filename='usage_simple.py',content=simple))
     sizes={}
     registry_before=call(base,'list',{})
-    for name in ('builtin.passthrough','contractdemo.output','usage.simple','explore.chisquare','explore.baseliner','npm.basic'):
+    for name in ('builtin.passthrough','contractdemo.output','usage.simple','fixture.description_chisquare','explore.baseliner','npm.basic'):
         data=describe(base,name=name)
         explicit=describe(base,name=name,view='usage')
         full=describe(base,name=name,view='full')
@@ -108,7 +108,7 @@ def check_usage(base,evidence):
             assert len(outputs[0]['row_cases'][1]['field_rules'])==9
             assert outputs[0]['row_cases'][1]['field_rules']['observed']['must_be_null']
             assert outputs[0]['context_semantics'] and outputs[1]['availability']
-        if name=='explore.chisquare':
+        if name=='fixture.description_chisquare':
             assert all(p['control']=='field' and p['input_roles'] for p in data['usage']['parameters']['items'])
             assert data['usage']['outputs'][0]['fields_state']=='dynamic'
             assert 'NULL' in data['usage']['outputs'][0]['summary']
@@ -272,6 +272,12 @@ def check_result_context(base):
         assert data['status']=='completed', data
         validate('semanticContext',data['semantic_context'])
         return data
+    def read_primary(result):
+        stage = next(item for item in result['results'] if item['producer'] == 'sql.final')
+        status, table = request(base+'/api/tasks/results/read', dict(
+            task_id=result['task_id'], result_id=stage['result_id'], dataset_id='primary', offset=0, limit=1))
+        assert status == 200, table
+        return table
     locator=dict(kind='dataframe',name='input')
     current=describe(base,locator)
     field=current['structure']['fields'][0]['name']
@@ -281,7 +287,7 @@ def check_result_context(base):
     original=execute('SELECT '+field+' AS repeated, '+field+' AS repeated FROM dataframe.input')
     context=original['semantic_context']
     assert original['result_columns']==['repeated','repeated']
-    assert len(original['result_values'][0])==2
+    assert len(read_primary(original)['rows'][0])==2
     assert [f['output_index'] for f in context['fields']]==[0,1]
     assert all(f['state']=='known' and f['operation']['kind']=='alias' for f in context['fields'])
     assert context['sources'][0]['basis']['dictionary_ref']==saved['dictionary_ref']
@@ -313,7 +319,7 @@ def check_result_context(base):
         result=execute(sql)
         assert result['result_columns'] and result['semantic_context']['fields']
         assert result['semantic_context']['fields'][0]['operation']['kind']==expected, result
-        if 'WHERE 1=0' in sql: assert result['result_values']==[]
+        if 'WHERE 1=0' in sql: assert read_primary(result)['rows']==[]
         if 'count(*)' in sql: assert result['semantic_context']['fields'][0]['result_unit']=='个'
         if expected=='unknown':assert result['semantic_context']['fields'][0]['source_field_id'] is None
 

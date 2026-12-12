@@ -20,9 +20,10 @@ def port():
         listener.bind(('127.0.0.1', 0))
         return listener.getsockname()[1]
 
-def main():
+def main(*, prepare=None, browser_script=None, evidence_dir=None, activate=('fixture.analysis',), timeout=180,
+         database=False, retention_ms=45000, after_browser=None):
     output, node = Path(sys.argv[1]).resolve(), sys.argv[2]
-    evidence = ROOT / 'evidence/sql-task-result-visualization/browser'
+    evidence = evidence_dir or ROOT / 'evidence/sql-task-result-visualization/browser'
     evidence.mkdir(parents=True, exist_ok=True)
     connection = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def request(url, payload=None, expected=200):
@@ -72,6 +73,8 @@ def main():
                   f'        publish_analysis(auxiliary={{"geometry":geometry,"nodes":nodes}},basis={{"description":"受控三表测试","n":250}},views={views!r})\n'
                   '        return df\n')
         (directory / 'operators/fixture.py').write_text(source)
+        if prepare:
+            prepare(directory)
         worker_port, router_port, web_port, access_port, workspace_port = [port() for _ in range(5)]
         base = f'http://127.0.0.1:{web_port}'
         upstream = f'http://127.0.0.1:{router_port}'
@@ -99,19 +102,24 @@ def main():
                 time.sleep(.05)
         try:
             worker = launch('worker',[sys.executable,'-m','flowsql.worker','--port',str(worker_port),'--operators-dir',str(directory/'operators')])
+            env['RESULT_WORKER_PID'] = str(worker.pid)
+            env['RESULT_WORKER_URL'] = f'http://127.0.0.1:{worker_port}'
             ready(f'http://127.0.0.1:{worker_port}/operators/python/health',worker)
             def plugin(name,options=''):
                 return str(output/f'libflowsql_{name}.so')+(':'+options if options else '')
             plugins = [plugin('config_channel',f'db_path={directory}/semantics.db'),plugin('builtin'),
                        plugin('catalog',f'data_dir={directory}/frames;operator_db_path={directory}/catalog.db'),
                        plugin('bridge',f'worker_host=127.0.0.1;worker_port={worker_port}'),
-                       plugin('scheduler',f'result_dir={directory}/results;result_retention_ms=45000'),plugin('task',f'db_path={directory}/tasks.db'),
+                       *([plugin('database',f'type=sqlite;name=stats;path={directory}/source.db')] if database else []),
+                       plugin('scheduler',f'result_dir={directory}/results;result_retention_ms={retention_ms}'),plugin('task',f'db_path={directory}/tasks.db'),
                        plugin('router',f'host=127.0.0.1;port={router_port}')]
             host = launch('host',[str(output/'flowsql'),'--plugins',','.join(plugins),'--role','scheduler'])
             deadline=time.monotonic()+25
             while True:
                 try:
-                    request(upstream+'/operators/activate',{'name':'fixture.analysis'}); break
+                    for identity in activate:
+                        request(upstream+'/operators/activate',{'name':identity})
+                    break
                 except OSError:
                     pass
                 assert host.poll() is None and time.monotonic()<deadline,'SQL host startup failed'
@@ -143,7 +151,11 @@ def main():
             ready(f'http://127.0.0.1:{workspace_port}/workspace/bootstrap',workspace)
             web = launch('web',[str(output/'flowsql'),'--plugins',plugin('web',f'port={web_port};static_dir={output}/static;db_path={directory}/web.db;gateway=127.0.0.1:{router_port};workspace_upstream=http://127.0.0.1:{workspace_port}'),'--role','web'])
             ready(base+'/api/version',web)
-            subprocess.run([node,str(Path(__file__).with_name('task_result_browser.mjs')),base,str(evidence)],check=True,timeout=180,env=env)
+            subprocess.run([node,str(browser_script or Path(__file__).with_name('task_result_browser.mjs')),base,str(evidence)],check=True,timeout=timeout,env=env)
+            if after_browser:
+                after_browser(dict(directory=directory, host=host, worker=worker, env=env, evidence=evidence,
+                                   base=base, upstream=upstream, launch=launch, ready=ready, request=request,
+                                   node=node))
         finally:
             for child in reversed(children):
                 child.terminate()

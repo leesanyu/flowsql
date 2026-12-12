@@ -6,9 +6,12 @@
 #include <arrow/ipc/api.h>
 #include <common/channel_dataset.hpp>
 #include <common/task_result_contract.hpp>
+#include <condition_variable>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -21,6 +24,39 @@
 #include "shared_memory_guard.h"
 
 namespace {
+
+class HttpCancellation {
+ public:
+    HttpCancellation(httplib::Client* client, const std::function<bool()>& probe) {
+        if (probe) {
+            thread_ = std::thread([this, client, probe] {
+                std::unique_lock<std::mutex> lock(mutex_);
+                while (!finished_) {
+                    lock.unlock();
+                    if (probe()) client->stop();
+                    lock.lock();
+                    changed_.wait_for(lock, std::chrono::milliseconds(50), [this] { return finished_; });
+                }
+            });
+        }
+    }
+    ~HttpCancellation() {
+        if (thread_.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                finished_ = true;
+            }
+            changed_.notify_one();
+            thread_.join();
+        }
+    }
+
+ private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool finished_ = false;
+    std::thread thread_;
+};
 
 // 生成 UUID（Linux 标准方式）
 std::string GenerateUUID() {
@@ -140,12 +176,17 @@ int PythonOperatorBridge::Work(IChannel* in, IChannel* out) {
     json_writer.String(invocation_token_.c_str());
     json_writer.EndObject();
 
-    auto res = client_->Post(path, sb.GetString(), "application/json");
+    auto res = [&] {
+        HttpCancellation cancellation(client_.get(), cancellation_probe_);
+        return client_->Post(path, sb.GetString(), "application/json");
+    }();
     // Work consumes the token. A transport error leaves cleanup to ReleaseInvocation.
     if (res) invocation_token_.clear();
 
     if (!res) {
-        last_error_ = "HTTP POST to Python Worker failed (connection error)";
+        last_error_ = cancellation_probe_ && cancellation_probe_()
+                          ? "Python invocation cancelled"
+                          : "HTTP POST to Python Worker failed (connection error)";
         printf("PythonOperatorBridge[%s.%s]: %s\n", meta_.category.c_str(), meta_.name.c_str(), last_error_.c_str());
         return -1;
     }

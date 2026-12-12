@@ -53,7 +53,7 @@ def unit():
         registry.discover(directory)
         original = registry.get('py', 'demo')
         revision = hashlib.sha256(good.encode()).hexdigest()
-        assert registry.list_operators()[0]['component_revision'] == revision
+        assert next(item for item in registry.list_operators() if item['category'] == 'py')['component_revision'] == revision
         prepared_a = registry.prepare('py', 'demo', revision, {'factor': '3'}, [], {})
         prepared_b = registry.prepare('py', 'demo', revision, {'factor': '7'}, [], {})
         assert prepared_a['effective_parameters']['factor'] == '3'

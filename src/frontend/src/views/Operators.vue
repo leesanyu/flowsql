@@ -75,8 +75,8 @@
           </div>
 
           <el-table v-if="operatorType !== 'cpp'" :data="filteredOperators" style="width: 100%" :empty-text="listError ? '列表尚未读取' : '暂无数据'" v-loading="loading">
-            <el-table-column prop="name" label="名称" width="250" show-overflow-tooltip />
-            <el-table-column label="类别" width="150">
+            <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="类别" width="100">
               <template #default="scope">
                 {{ scope.row.category }}
               </template>
@@ -88,21 +88,21 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="position" label="位置" width="150">
+            <el-table-column prop="position" label="位置" width="110">
               <template #default="scope">
                 <el-tag :type="scope.row.position === 'STORAGE' ? 'warning' : 'info'">
                   {{ formatPosition(scope.row.position) }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="active" label="状态" width="100">
+            <el-table-column prop="active" label="状态" width="90">
               <template #default="scope">
                 <el-tag :type="scope.row.active ? 'success' : 'info'">
                   {{ scope.row.active ? '激活' : '未激活' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="320" fixed="right">
+            <el-table-column label="操作" width="240">
               <template #default="scope">
                 <template v-if="scope.row.active">
                   <div class="operator-action-group">
@@ -138,6 +138,7 @@
                       激活
                     </el-button>
                     <el-button
+                      v-if="scope.row.editable"
                       class="operator-action-link"
 
                       size="small"
@@ -147,8 +148,17 @@
                       编辑
                     </el-button>
                     <el-button
+                      v-else
                       class="operator-action-link"
-                      v-if="operatorType === 'python'"
+                      size="small"
+                      text
+                      @click="viewOperator(scope.row)"
+                    >
+                      查看
+                    </el-button>
+                    <el-button
+                      class="operator-action-link"
+                      v-if="operatorType === 'python' && scope.row.editable"
                       type="danger"
                       size="small"
                       text

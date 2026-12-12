@@ -13,6 +13,7 @@
 #include <common/log.h>
 #include <framework/interfaces/icpp_operator_contract_provider.h>
 #include <framework/interfaces/idataframe_metadata.h>
+#include <framework/interfaces/ioperator_cancellation.h>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -2663,7 +2664,21 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             if (error) *error = "execution cancelled before stage";
             return -1;
         }
-        if (ops[i]->Work(execution_inputs, actual_sink) != 0) {
+        const auto work_result = [&] {
+            struct ProbeBinding {
+                IOperatorCancellation* capability;
+                ~ProbeBinding() {
+                    if (capability) capability->SetCancellationProbe({});
+                }
+            } binding{dynamic_cast<IOperatorCancellation*>(ops[i])};
+            if (binding.capability && run_control) {
+                binding.capability->SetCancellationProbe([run_control] {
+                    return run_control->cancel_requested.load() || run_control->stop_requested.load();
+                });
+            }
+            return ops[i]->Work(execution_inputs, actual_sink);
+        }();
+        if (work_result != 0) {
             if (error && error->empty()) {
                 std::string op_error = ops[i]->LastError();
                 if (!op_error.empty()) {

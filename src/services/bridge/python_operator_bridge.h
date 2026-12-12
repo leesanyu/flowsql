@@ -4,6 +4,7 @@
 #define _FLOWSQL_BRIDGE_PYTHON_OPERATOR_BRIDGE_H_
 
 #include <framework/interfaces/ioperator_analysis_output.h>
+#include <framework/interfaces/ioperator_cancellation.h>
 #include <framework/interfaces/ioperator_contract_catalog.h>
 #include <framework/interfaces/ioperator_data_contract.h>
 #include <httplib.h>
@@ -31,7 +32,8 @@ struct OperatorMeta {
 class PythonOperatorBridge : public IOperator,
                              public IOperatorContractIdentity,
                              public IOperatorConfigAdapter,
-                             public IOperatorAnalysisOutput {
+                             public IOperatorAnalysisOutput,
+                             public IOperatorCancellation {
  public:
     PythonOperatorBridge(const OperatorMeta& meta, const std::string& host, int port);
     ~PythonOperatorBridge() override;
@@ -58,6 +60,7 @@ class PythonOperatorBridge : public IOperator,
 
     // 配置转发
     int Configure(const char* key, const char* value) override;
+    void SetCancellationProbe(std::function<bool()> probe) override { cancellation_probe_ = std::move(probe); }
 
     // 错误信息
     std::string LastError() override { return last_error_; }
@@ -71,6 +74,7 @@ class PythonOperatorBridge : public IOperator,
     std::unordered_map<std::string, std::string> parameters_;
     std::string invocation_token_;
     AnalysisOutput analysis_;
+    std::function<bool()> cancellation_probe_;
     void ReleaseInvocation();
 };
 

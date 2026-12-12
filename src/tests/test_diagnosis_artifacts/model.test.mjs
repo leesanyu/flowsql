@@ -3,6 +3,110 @@ import test from "node:test";
 import { formatCell, buildModel } from "../../artifacts/src/model.js";
 import { selectionModelContext } from "../../artifacts/src/model.js";
 import { spawnSync } from "node:child_process";
+import { resolveView, viewRowIndices, memberIndices } from "../../artifacts/src/view.js";
+
+test("field filters update saved axis names and signed heatmaps center on zero", () => {
+  const block = { kind: 'heatmap', mapping: { x: 'x', y: 'y', value: 'v' },
+    controls: [{ control_id: 'field', kind: 'filter', field_id: 'x', label: '字段', default: 0,
+      options: [{ label: '延迟', value: { type: 'string', value: 'A' }, x_label: '延迟 (ms)' }] }] };
+  assert.equal(resolveView(block).options.x_label, '延迟 (ms)');
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' }, fields: ['x', 'y', 'v'].map(field_id => ({ field_id })),
+    rows: [[{ type: 'string', value: 'A' }, { type: 'string', value: 'B' }, n(-2)],
+      [{ type: 'string', value: 'A' }, { type: 'string', value: 'C' }, n(5)]] };
+  const model = buildModel(block, evidence);
+  assert.equal(model.option.visualMap.min, -5);
+  assert.equal(model.option.visualMap.max, 5);
+  assert.equal(model.option.xAxis.name, '延迟 (ms)');
+});
+
+test("declared filters precede plotting budget and keep physical record identity", () => {
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' },
+    fields: ['partition', 'x', 'y', 'other'].map(field_id => ({ field_id })),
+    rows: Array.from({ length: 10001 }, (_, i) => [
+      { type: 'string', value: i === 10000 ? 'validation' : 'train' }, n(i), n(2 * i), n(3 * i)]) };
+  const block = { kind: 'scatter', mapping: { x: 'x', y: 'y' },
+    filters: [{ field_id: 'partition', op: 'eq', value: { type: 'string', value: 'validation' } }],
+    controls: [{ control_id: 'axis', kind: 'mapping', role: 'y', label: '纵轴', default: 1,
+      options: [{ label: '原值', value: 'y' }, { label: '另一个值', value: 'other' }] }] };
+  assert.deepEqual(viewRowIndices(resolveView(block), evidence), [10000]);
+  const model = buildModel(block, evidence);
+  assert.deepEqual(model.option.series[0].data[0].value, [10000, 30000]);
+  assert.equal(model.option.series[0].data[0].rowIndex, 10000);
+  assert.equal(resolveView(block, { axis: 0 }).mapping.y, 'y');
+  assert.throws(() => resolveView(block, { axis: 2 }), /控制/);
+});
+
+test("saved point order preserves vertical ROC segments and PR steps in SVG", () => {
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' },
+    fields: ['x', 'y', 'order'].map(field_id => ({ field_id })),
+    rows: [[n(0.5), n(1), n(2)], [n(0), n(0.5), n(1)], [n(0), n(0), n(0)]] };
+  const block = { kind: 'line', title: 'ROC有序曲线', mapping: { x: 'x', y: 'y', order: 'order' },
+    options: { x_type: 'value', x_min: 0, x_max: 1, y_min: 0, y_max: 1, line_step: 'start' } };
+  const model = buildModel(block, evidence);
+  assert.deepEqual(model.option.series[0].data.map(point => point.value), [[0, 0], [0, 0.5], [0.5, 1]]);
+  assert.deepEqual(model.option.series[0].data.map(point => point.rowIndex), [2, 1, 0]);
+  assert.equal(model.option.series[0].step, 'start');
+  assert.equal(model.option.series[0].smooth, false);
+  assert.equal(model.option.xAxis.max, 1);
+  assert.equal(model.option.yAxis.min, 0);
+  assert.match(renderSvg(block, evidence), /ROC有序曲线/);
+  evidence.rows[0][2] = n(1);
+  assert.throws(() => buildModel(block, evidence), /重复/);
+});
+
+test("outlier projections select their real coordinates and never a summary as a sample", () => {
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' },
+    fields: ['group', 'lo', 'q1', 'median', 'q3', 'hi', 'outlier', 'row'].map(field_id => ({ field_id })),
+    rows: [[{ type: 'string', value: 'A' }, n(1), n(2), n(3), n(4), n(5), null, null],
+      [{ type: 'string', value: 'A' }, null, null, null, null, null, n(100), n(42)],
+      [{ type: 'string', value: 'A' }, null, null, null, null, null, n(120), n(45)]] };
+  const model = buildModel({ kind: 'box', mapping: { group: 'group', lower: 'lo', q1: 'q1',
+    median: 'median', q3: 'q3', upper: 'hi', outlier: 'outlier', row_id: 'row' } }, evidence);
+  assert.deepEqual(model.projections.map(p => [p.rowIndex, p.value]), [[1, [0, 100]], [2, [0, 120]]]);
+  assert.equal(model.option.series[0].data[0].selectable, false);
+});
+
+test("explicit temporal units retain duplicate instants and use a real time axis", () => {
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' },
+    fields: [{ field_id: 'time', native_type: 'timestamp[us, tz=Asia/Shanghai]' }, { field_id: 'y' }],
+    rows: [[{ type: 'string', value: '2026-12-12 00:00:00.123456Z' }, n(1)],
+      [{ type: 'string', value: '2026-12-12 00:00:00.123456Z' }, n(2)]] };
+  const block = { kind: 'scatter', mapping: { x: 'time', y: 'y' }, options: {
+    x_type: 'time', time_unit: 'us', timezone: 'Asia/Shanghai', y_min: 0, y_max: 3 } };
+  const model = buildModel(block, evidence);
+  assert.equal(model.option.xAxis.type, 'time');
+  assert.equal(model.option.xAxis.axisLabel.formatter(Date.parse('2026-12-12T00:00:00Z')),
+    '2026-12-12\n08:00:00');
+  assert.equal(model.option.series[0].data[0].value[0], Date.parse('2026-12-12T00:00:00.123Z'));
+  assert.equal(model.option.series[0].data.length, 2);
+  assert.equal(model.option.series[0].label.show, false);
+  assert.match(renderSvg(block, evidence), /<svg/);
+  assert.throws(() => buildModel({ ...block, options: { ...block.options, time_unit: 'ms' } }, evidence), /时间/);
+});
+
+test("diagonal references use data extents while finite float64 coordinates remain usable", () => {
+  const evidence = { evidence_kind: 'data', basis: { scope: 'complete' },
+    fields: ['x', 'y'].map(field_id => ({ field_id })),
+    rows: [[{ type: 'float64', value: '1e20' }, { type: 'float64', value: '2e20' }]] };
+  const model = buildModel({ kind: 'scatter', mapping: { x: 'x', y: 'y' }, options: {
+    reference_lines: [{ axis: 'y', value: 0, diagonal: true, label: '实际=预测' }] } }, evidence);
+  assert.deepEqual(model.option.series[0].markLine.data[0].map(p => p.coord), [[1e20, 1e20], [2e20, 2e20]]);
+});
+
+test("member reading resolves full typed composite categories and complete tree paths", () => {
+  const fields = ['group', 'category', 'row'].map(field_id => ({ field_id }));
+  const source = { fields, rows: [[{ type: 'string', value: 'A' }, n(1), null]] };
+  const target = { fields, rows: Array.from({ length: 5001 }, (_, i) => [
+    { type: 'string', value: i % 2 ? 'B' : 'A' }, n(i % 3), n(i * 2)]) };
+  const selection = { source_field: 'group', target_field: 'group',
+    additional_matches: [{ source_field: 'category', target_field: 'category' }] };
+  assert.equal(memberIndices(source, [0], target, selection).length, 833);
+  const nodes = { fields: [{ field_id: 'node' }], rows: [[n(0)]] };
+  const members = { fields: [{ field_id: 'node' }, { field_id: 'row' }],
+    rows: target.rows.map(row => [n(0), row[2]]) };
+  assert.equal(memberIndices(nodes, [0], members, { source_field: 'node', target_field: 'node',
+    lookup: { source_field: 'row', target_field: 'row' } }, target).length, 5001);
+});
 test("Apps selection carries bounded real source bindings without full verification payload", () => {
   const selection = { selection_id: "chosen", evidence_id: "saved", rows: [0] };
   const source_ref = { source_id: "source", source_revision: "revision" };

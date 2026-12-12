@@ -151,7 +151,7 @@
       "request": {
         "target": {
           "kind": "operator",
-          "name": "explore.chisquare"
+          "name": "fixture.description_chisquare"
         },
         "view": "usage"
       },
@@ -159,7 +159,7 @@
         "data": {
           "subject": {
             "kind": "operator",
-            "name": "explore.chisquare"
+            "name": "fixture.description_chisquare"
           },
           "view": "usage",
           "basis": {
@@ -168,14 +168,14 @@
             "schema_fingerprint": null,
             "binding_ref": null,
             "dictionary_ref": null,
-            "component_revision": "shape-fixture:explore.chisquare",
-            "contract_ref": "operator_contract.explore.chisquare@1",
+            "component_revision": "shape-fixture:fixture.description_chisquare",
+            "contract_ref": "operator_contract.fixture.description_chisquare@1",
             "description_ref": null
           },
           "contract_state": "declared",
           "usage": {
             "identity": {
-              "name": "explore.chisquare",
+              "name": "fixture.description_chisquare",
               "title": "卡方独立性检验",
               "author_version": "1",
               "purposes": []
@@ -406,7 +406,7 @@
           "details": [
             {
               "section": "outputs",
-              "exact_reference": "operator_contract.explore.chisquare@1",
+              "exact_reference": "operator_contract.fixture.description_chisquare@1",
               "resource_pointer": "/resources/results",
               "reason": "输出声明结构；动态字段与条件仍以所属输出规则解释"
             }

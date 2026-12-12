@@ -1,15 +1,10 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
-#include <cstdio>
-#include <cstring>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
@@ -18,13 +13,80 @@
 #include <arrow/api.h>
 #include <httplib.h>
 
+#include "framework/core/dataframe.h"
+#include "framework/core/dataframe_channel.h"
+#include "framework/interfaces/ioperator_cancellation.h"
+#include "framework/interfaces/ioperator_catalog.h"
 #include "services/bridge/arrow_ipc_serializer.h"
 #include "services/bridge/bridge_plugin.h"
-#include "framework/interfaces/ioperator_catalog.h"
-#include "framework/core/dataframe.h"
+#include "services/bridge/python_operator_bridge.h"
 
 using namespace flowsql;
 using namespace flowsql::bridge;
+
+int test_bridge_cancellation() {
+    httplib::Server server;
+    std::atomic<bool> entered{false}, cancelled{false}, released{false}, finished{false};
+    server.Post("/operators/python/invocations/prepare/fixture/slow", [](const auto&, auto& response) {
+        response.set_content(
+            R"({"invocation_token":"run","component_revision":"fixture-revision","effective_parameters":{},"inputs":[],"config_refs":[]})",
+            "application/json");
+    });
+    server.Post("/operators/python/invocations/release",
+                [](const auto&, auto& response) { response.set_content("{}", "application/json"); });
+    server.Post("/operators/python/work/fixture/slow", [&](const auto&, auto& response) {
+        entered = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!released && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        response.status = 500;
+    });
+    const auto port = server.bind_to_any_port("127.0.0.1");
+    if (port <= 0) return -1;
+    std::thread listener([&] { server.listen_after_bind(); });
+    server.wait_until_ready();
+    int result = -1;
+    {
+        flowsql::bridge::OperatorMeta metadata;
+        metadata.category = "fixture";
+        metadata.name = "slow";
+        metadata.contract.component_revision = "fixture-revision";
+        PythonOperatorBridge bridge(metadata, "127.0.0.1", port);
+        IOperator* base = &bridge;
+        auto* cancellation = dynamic_cast<IOperatorCancellation*>(base);
+        if (cancellation) {
+            cancellation->SetCancellationProbe([&] { return cancelled.load(); });
+            DataFrameChannel input("fixture", "in"), output("fixture", "out");
+            input.Open();
+            output.Open();
+            DataFrame frame;
+            frame.SetSchema({{"x", DataType::INT32, 0, ""}});
+            frame.AppendRow({int32_t(1)});
+            input.Write(&frame);
+            int work_result = 0;
+            std::thread invocation([&] {
+                work_result = bridge.Work(&input, &output);
+                finished = true;
+            });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!entered && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            const auto started = std::chrono::steady_clock::now();
+            cancelled = true;
+            while (!finished && std::chrono::steady_clock::now() - started < std::chrono::seconds(1))
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            const bool interrupted = entered && finished;
+            released = true;
+            invocation.join();
+            cancellation->SetCancellationProbe({});
+            result = interrupted && work_result != 0 ? 0 : -1;
+        }
+    }
+    server.stop();
+    listener.join();
+    printf("%s: Bridge cancels a real pending HTTP request within one second\n", result ? "FAIL" : "PASS");
+    return result;
+}
 
 // ============================================================
 // 测试 1: Arrow IPC 序列化/反序列化
@@ -231,15 +293,11 @@ int test_error_handling() {
     return 0;
 }
 
-static bool GuidEqual(const Guid& a, const Guid& b) {
-    return std::memcmp(&a, &b, sizeof(Guid)) == 0;
-}
+static bool GuidEqual(const Guid& a, const Guid& b) { return std::memcmp(&a, &b, sizeof(Guid)) == 0; }
 
 class MockOperatorCatalog : public IOperatorCatalog {
  public:
-    OperatorStatus QueryStatus(const std::string&, const std::string&) override {
-        return OperatorStatus::kNotFound;
-    }
+    OperatorStatus QueryStatus(const std::string&, const std::string&) override { return OperatorStatus::kNotFound; }
 
     UpsertResult UpsertBatch(const std::vector<flowsql::OperatorMeta>& operators) override {
         UpsertResult result;
@@ -248,9 +306,7 @@ class MockOperatorCatalog : public IOperatorCatalog {
         return result;
     }
 
-    int SetActive(const std::string&, const std::string&, bool) override {
-        return 0;
-    }
+    int SetActive(const std::string&, const std::string&, bool) override { return 0; }
 
     std::vector<std::vector<flowsql::OperatorMeta>> batches;
 };
@@ -287,12 +343,11 @@ int test_bridge_sync_catalog() {
 
     httplib::Server server;
     std::string payload = R"([
-        {"category":"ml","name":"clean","description":"clean rows"},
-        {"category":"ml","name":"enrich","description":"enrich rows"}
+        {"builtin":false,"category":"ml","name":"clean","description":"clean rows"},
+        {"builtin":false,"category":"ml","name":"enrich","description":"enrich rows"}
     ])";
-    server.Get("/operators/python/list", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_content(payload, "application/json");
-    });
+    server.Get("/operators/python/list",
+               [&](const httplib::Request&, httplib::Response& res) { res.set_content(payload, "application/json"); });
 
     int worker_port = server.bind_to_any_port("127.0.0.1");
     if (worker_port <= 0) {
@@ -345,7 +400,7 @@ int test_bridge_sync_catalog() {
         return -1;
     }
 
-    payload = R"([{"category":"ml","name":"clean","description":"clean rows v2"}])";
+    payload = R"([{"builtin":false,"category":"ml","name":"clean","description":"clean rows v2"}])";
     if (plugin.Refresh() != 0) {
         printf("FAIL: BridgePlugin::Refresh failed\n");
         server.stop();
@@ -381,12 +436,11 @@ int test_bridge_concurrent_refresh_find() {
 
     httplib::Server server;
     const std::string payload = R"([
-        {"category":"ml","name":"clean","description":"clean rows"},
-        {"category":"ml","name":"enrich","description":"enrich rows"}
+        {"builtin":false,"category":"ml","name":"clean","description":"clean rows"},
+        {"builtin":false,"category":"ml","name":"enrich","description":"enrich rows"}
     ])";
-    server.Get("/operators/python/list", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_content(payload, "application/json");
-    });
+    server.Get("/operators/python/list",
+               [&](const httplib::Request&, httplib::Response& res) { res.set_content(payload, "application/json"); });
 
     int worker_port = server.bind_to_any_port("127.0.0.1");
     if (worker_port <= 0) {
@@ -462,13 +516,12 @@ int test_bridge_refresh_no_accumulation() {
 
     httplib::Server server;
     const std::string payload = R"([
-        {"category":"ml","name":"clean","description":"clean rows"},
-        {"category":"ml","name":"clean","description":"clean rows duplicated"},
-        {"category":"ml","name":"enrich","description":"enrich rows"}
+        {"builtin":false,"category":"ml","name":"clean","description":"clean rows"},
+        {"builtin":false,"category":"ml","name":"clean","description":"clean rows duplicated"},
+        {"builtin":false,"category":"ml","name":"enrich","description":"enrich rows"}
     ])";
-    server.Get("/operators/python/list", [&](const httplib::Request&, httplib::Response& res) {
-        res.set_content(payload, "application/json");
-    });
+    server.Get("/operators/python/list",
+               [&](const httplib::Request&, httplib::Response& res) { res.set_content(payload, "application/json"); });
 
     int worker_port = server.bind_to_any_port("127.0.0.1");
     if (worker_port <= 0) {
@@ -557,6 +610,7 @@ int main() {
     if (test_bridge_sync_catalog() != 0) failures++;
     if (test_bridge_concurrent_refresh_find() != 0) failures++;
     if (test_bridge_refresh_no_accumulation() != 0) failures++;
+    if (test_bridge_cancellation() != 0) failures++;
 
     printf("\n========================================\n");
     if (failures == 0) {

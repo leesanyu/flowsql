@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
     auto* contracts = static_cast<IOperatorContractCatalog*>(loader->First(IID_OPERATOR_CONTRACT_CATALOG));
     auto* publisher = static_cast<IPythonOperatorPublisher*>(loader->First(IID_PYTHON_OPERATOR_PUBLISHER));
     auto* bridge = static_cast<IBridge*>(loader->First(IID_BRIDGE));
+    auto* directory = static_cast<IOperatorCatalog*>(loader->First(IID_OPERATOR_CATALOG));
     assert(contracts && publisher && bridge);
     auto invoke = [&](const std::string& uri, const Value& request, std::string* response) {
         fnRouterHandler handler;
@@ -74,7 +75,35 @@ int main(int argc, char** argv) {
         if (rc != expected) std::cerr << response << '\n';
         assert(rc == expected);
     };
+    assert(directory);
+    for (const auto& identity : {"statistic.basic", "statistic.hist", "statistic.correlation", "explore.anova",
+                                 "explore.chisquare", "explore.pca", "explore.kmeans", "explore.isolation_forest",
+                                 "explore.regression", "explore.logit", "explore.decisiontree"}) {
+        const std::string full_name = identity;
+        const auto dot = full_name.find('.');
+        const auto category = full_name.substr(0, dot), name = full_name.substr(dot + 1);
+        assert(directory->QueryStatus(category, name) == OperatorStatus::kActive);
+        OperatorComponentContract association;
+        DataSemanticsError issue;
+        assert(contracts->Lookup(category.c_str(), name.c_str(), &association, &issue) == 0);
+        assert(association.contract_state == "declared" && association.component_revision.size() == 64);
+        auto request = Parse("{}");
+        Set(request, "name", full_name, request.GetAllocator());
+        std::string response;
+        assert(invoke("/operators/detail", request, &response) == error::OK);
+        const auto detail = Parse(response);
+        assert(Get(detail, "type") == "python" && Get(detail, "source") == "builtin");
+        assert(detail["active"].GetInt() == 1 && detail["editable"].GetInt() == 0);
+    }
+    assert(directory->SetActive("statistic", "basic", false) == 0 && bridge->Refresh() == 0);
+    assert(directory->QueryStatus("statistic", "basic") == OperatorStatus::kDeactivated);
+    auto protected_request = Parse(R"({"name":"statistic.basic","content":"overwrite","type":"python"})");
+    std::string protected_response;
+    assert(invoke("/operators/update", protected_request, &protected_response) == error::BAD_REQUEST);
+    assert(invoke("/operators/delete", protected_request, &protected_response) == error::BAD_REQUEST);
+    assert(bridge->FindOperator("statistic", "basic") && directory->SetActive("statistic", "basic", true) == 0);
     upload("good.py", "py_demo.py", error::OK);
+    assert(directory->QueryStatus("py", "demo") == OperatorStatus::kDeactivated);
     DataSemanticsError issue;
     OperatorComponentContract first, current;
     assert(contracts->Lookup("py", "demo", &first, &issue) == 0);
@@ -175,7 +204,6 @@ int main(int argc, char** argv) {
     assert(bridge->Refresh() == 0);
     auto* channels = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));
     auto* scheduler = static_cast<ISchedulerControlService*>(loader->First(IID_SCHEDULER_CONTROL_SERVICE));
-    auto* directory = static_cast<IOperatorCatalog*>(loader->First(IID_OPERATOR_CATALOG));
     assert(channels && scheduler);
     assert(directory && directory->SetActive("py", "demo", true) == 0);
     auto registered_input = std::make_shared<DataFrameChannel>("dataframe", "input");

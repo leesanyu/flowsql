@@ -420,21 +420,46 @@ Json TaskResultStore::Dispatch(const std::string& operation, const Value& reques
         }
     }
     std::set<std::string> members;
-    int target_column = -1;
+    std::vector<int> target_columns;
+    const auto member_key = [](const std::shared_ptr<arrow::Table>& data, const std::vector<int>& columns,
+                               int64_t row) {
+        Json tuple(rapidjson::kArrayType);
+        for (const auto column : columns)
+            tuple.PushBack(Cell(Arrow(data->column(column)->GetScalar(row)), tuple.GetAllocator()),
+                           tuple.GetAllocator());
+        return Canonical(tuple);
+    };
     if (request.HasMember("view_id")) {
         const Value* selected = nullptr;
         for (const auto& view : manifest["views"].GetArray())
             if (Get(view, "view_id") == Get(request, "view_id")) selected = &view;
-        task_results::Require(
-            selected && selected->HasMember("selection") && Get((*selected)["selection"], "dataset_id") == id,
-            "view selection does not target dataset");
+        task_results::Require(selected && selected->HasMember("selection"), "view has no member selection");
         auto source = Load(manifest, Get(*selected, "dataset_id"));
         const auto& mapping = (*selected)["selection"];
-        const auto source_column = task_results::FieldIndex(*source, Get(mapping, "source_field"));
-        target_column = task_results::FieldIndex(*table, Get(mapping, "target_field"));
+        const auto first_target = Get(mapping, "dataset_id");
+        const bool lookup = mapping.HasMember("lookup") && Get(mapping["lookup"], "dataset_id") == id;
+        task_results::Require(id == first_target || lookup, "view selection does not target dataset");
+        auto target = lookup ? Load(manifest, first_target) : table;
+        std::vector<int> source_columns{task_results::FieldIndex(*source, Get(mapping, "source_field"))};
+        target_columns.push_back(task_results::FieldIndex(*target, Get(mapping, "target_field")));
+        if (mapping.HasMember("additional_matches"))
+            for (const auto& pair : mapping["additional_matches"].GetArray()) {
+                source_columns.push_back(task_results::FieldIndex(*source, Get(pair, "source_field")));
+                target_columns.push_back(task_results::FieldIndex(*target, Get(pair, "target_field")));
+            }
         for (const auto row : indices) {
             task_results::Require(row < static_cast<uint64_t>(source->num_rows()), "selection row out of range");
-            members.insert(Canonical(Cell(Arrow(source->column(source_column)->GetScalar(row)), a)));
+            members.insert(member_key(source, source_columns, row));
+        }
+        if (lookup) {
+            const auto& join = mapping["lookup"];
+            const std::vector<int> source_key{task_results::FieldIndex(*target, Get(join, "source_field"))};
+            std::set<std::string> resolved;
+            for (int64_t row = 0; row < target->num_rows(); ++row)
+                if (members.count(member_key(target, target_columns, row)))
+                    resolved.insert(member_key(target, source_key, row));
+            members = std::move(resolved);
+            target_columns = {task_results::FieldIndex(*table, Get(join, "target_field"))};
         }
     } else {
         for (const auto row : indices)
@@ -448,7 +473,7 @@ Json TaskResultStore::Dispatch(const std::string& operation, const Value& reques
     for (int64_t row = 0; row < table->num_rows(); ++row) {
         if (operation == "select") {
             if (request.HasMember("view_id")) {
-                if (!members.count(Canonical(Cell(Arrow(table->column(target_column)->GetScalar(row)), a)))) continue;
+                if (!members.count(member_key(table, target_columns, row))) continue;
             } else if (request.HasMember("row_indices") && !indices.count(row))
                 continue;
             bool match = true;
