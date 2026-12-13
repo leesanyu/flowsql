@@ -1,6 +1,6 @@
 # 即时工作台
 
-- WIP=0。2026-12-12 已完成并归档 [SQL 结构化流时间窗口](archive/feat-sql-stream-windows.md) T1～T4，需求池已同步。没有正在执行的切片。
-- 原生终验 `20261212T153718Z-12249816` 通过 26/26。20 项指定测试加 6 项环境检查全部执行，零跳过，源码及产物前后摘要一致。覆盖 SQL 与有限聚合、流式执行和终态、任务查询与存储、Kafka 结构化读写、共享客户端和真实窗口链路。
-- 窗口数据面为隔离双分区 PLAINTEXT，普通来源和出口各 11 种配置。已修复夹具的结果目录冲突和历史消息时间导致的保留期删除。专用服务及子进程已退出。未运行 Docker 或无关模块。
-- 本地 `evidence/sql-stream-windows/` 保留切片记录、执行清单、构建和测试日志、格式检查及退出记录；`evidence/test-environment/` 保留本轮源码和产物摘要。以上证据均不入库。
+- WIP=0。2026-12-13 已完成 PCAP 文件通道持久化与备份说明归位。上一项 [SQL 结构化流时间窗口](archive/feat-sql-stream-windows.md) 已归档。
+- 本轮仅变更 `README.md`、`docs/npm.md`、`src/tests/test_framework/test_native_deploy_config.cpp` 和本工作台。原有说明和备份表完整移至 NPM 的离线抓包示例之后，首页和专题目录均可直达。部署测试检查新入口和原有全部持久化要求，未改产品逻辑或配置。
+- 编译 `test_native_deploy_config` 成功。构建时出现 0.27 秒时间戳偏差，复核目标已是最新且二进制包含新断言。原生定向回归 `20261213T040820Z-5e18cf32` 覆盖部署、SQL 文档和环境检查，3/3 通过，零跳过。正文比对、Markdown 渲染、292 项本地引用、clang-format、范围及 `git diff --check` 均通过。未运行全库或外部服务回归。证据在本地 `evidence/docs-pcap/` 与 `evidence/test-environment/`，不入库。
+- 此前已将 `docs/` 顶层 Markdown 由 21 篇归并为 13 篇，保留归档和 NPM 六类实体的 270 项字段定义，README 现在为 99 行。通用平台文档示例及架构验证见本地 `evidence/docs-platform/` 和回归 `20261213T040146Z-e3c17cd8`。

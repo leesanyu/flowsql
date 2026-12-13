@@ -86,7 +86,7 @@ T1 在编码前冻结入口/路由、上下文交接、浏览器消息和组件�
 
 ## 完成证据
 
-2026-12-02：T1～T4、A1～A8全部完成。使用步骤与当前边界见[交互诊断工作台](../../docs/diagnosis-workspace.md)。
+2026-12-02：T1～T4、A1～A8全部完成。使用步骤与当前边界见[交互诊断工作台](../../docs/diagnosis.md#诊断工作台)。
 
 - 构建：标准`cmake -B build src`及定向workspace/Web/exploration、Agent包、F2契约和DataFrame计算目标通过；`diagnosis_workspace_package`产出独立静态包，仓库外解包以正式框架运行及可信跨域嵌入均通过。一键脚本五个正式进程保持运行，启动无需模型调用。
 - 共享契约修正：F4强制保留scope.filters并拒绝OR扩大范围；复现后修正F1可选reference_context读取及新报告expected_revision=0提示契约，新增HTTP边界负向断言；Agent contract共35项通过。来源目录按F1单页大小动态分页，无静默丢失来源。

@@ -140,14 +140,14 @@ T1 在编码前冻结 JSON Schema/OpenAPI、证据保存/读取接口及授权�
 SQL/Arrow 真实结果经 F1 租约分页、摘要/类型/完整性核对后原子保存；保留查询时完整说明与逻辑类型，清单与数据分别保存并校验关联，不隐式查询。清单及精确类型使用隔离的真实 F1 ledger fixture，不把该 fixture 表述为新增算子调度验证。
 新增存储/转存两例与受影响的 F1 契约、存储、Arrow、实际框架/MCP 接入共六例，标准筛选含五个 fixture 共 11/11 通过，零跳过/未执行；覆盖故障回滚/进程中断、并发去重/修订、配额/越权、缺页/摘要/类型拒绝、说明变更、删表停源和重启重读。当前工具输入/输出共 12 份 Draft4 Schema、12 个 C++ 文件格式/版权、Python ruff、部署资源一致性检查通过。
 验收入口：`FLOWSQL_TEST_MCP_PYTHON=/tmp/flowsql-mcp-release/bin/python tools/test.sh all --filter '^(test_artifact_store|test_artifact_contract|test_access_contract|test_access_store|test_access_dataframe|test_mcp_contract)$' --jobs 1`；测试环境路径不是产品状态路径。
-本地证据 `evidence/diagnosis-artifacts/t1/`、`evidence/test-environment/20261129T071137Z-291ad592/` 未入库；使用与持久部署见[说明](../../docs/diagnosis-artifacts.md)。T2～T4 均待办，未验证图形/浏览器交互、导出及其他后端/算子矩阵；未提交或推送。
+本地证据 `evidence/diagnosis-artifacts/t1/`、`evidence/test-environment/20261129T071137Z-291ad592/` 未入库；使用与持久部署见[说明](../../docs/diagnosis.md#证据与报告)。T2～T4 均待办，未验证图形/浏览器交互、导出及其他后端/算子矩阵；未提交或推送。
 
 2026-11-29 T2 已完成 A3/A4：交付表格精确排序/范围筛选/分页、文字与证据声明、全部八图、独立认证阅读页、共用组件、授权 SVG 及持久选区。Selection 从保存修订重建真实字段/值，保留系列、时间窗/时区及直方图真实箱界，超限拒绝且不发布半份对象。
 F1 `derive_result` 已补齐显式逐行分母的比例、完整显式分箱及 type-7/1.5 IQR 箱线结果，保留输入摘要、算法/参数及 NULL/样本口径，不访问源库；独立数值断言覆盖已冻结锚点。产物工具现为九个，F1 工具十三个。
 方案比较依据：[Vega-Lite 选择契约](https://vega.github.io/vega-lite/docs/selection.html)、[Graphic Walker](https://github.com/Kanaries/graphic-walker)、[ECharts SVG/服务端渲染](https://echarts.apache.org/handbook/en/how-to/cross-platform/server/)。采用 ECharts 6.1.0 共用模型；八图真实呈现、事件及服务端 SVG 已验证，不增加其他适配层。
 金额、设备测量与网络时延三种含义只变更数据/字段名/映射/单位，24 张静态图与 12 项真实浏览器检查通过；删源表并重启后图形、精确大整数/时间、NULL/空集、数值声明及选区重读保持一致。截图审查修正直方图轴维度及重复标签，并补齐箱线五数的静态标签；不把开发 fixture 当产品模板。
 最终标准入口：`FLOWSQL_TEST_MCP_PYTHON=/tmp/flowsql-mcp-release/bin/python tools/test.sh all --filter '^(test_result_statistics|test_artifact_store|test_artifact_contract|test_artifact_renderer|test_artifact_browser|test_access_contract|test_access_store|test_access_dataframe|test_mcp_contract)$' --jobs 1`；9 用例 + 8 fixture 共 17/17 通过，零失败/跳过/未执行，源码/产物摘要前后一致。包含 F1 查询/ledger/Arrow、动态 MCP 与真实框架回归；未扩大后端、算子或容器矩阵。
-19 个当前 C++ 文件的 clang-format/版权、JS Prettier、Python ruff/编译、44 份 Draft4 输入/输出 Schema 与引用、部署资源及文档链接检查通过。证据在 `evidence/diagnosis-artifacts/t2/`、`evidence/test-environment/20261129T081550Z-1bc10c80/`，未入库；启动/映射/组件使用见[说明](../../docs/diagnosis-artifacts.md)。T3 Markdown/PDF 和 T4 完整接入验收尚未实施；未改用户持久服务，未提交或推送。
+19 个当前 C++ 文件的 clang-format/版权、JS Prettier、Python ruff/编译、44 份 Draft4 输入/输出 Schema 与引用、部署资源及文档链接检查通过。证据在 `evidence/diagnosis-artifacts/t2/`、`evidence/test-environment/20261129T081550Z-1bc10c80/`，未入库；启动/映射/组件使用见[说明](../../docs/diagnosis.md#证据与报告)。T3 Markdown/PDF 和 T4 完整接入验收尚未实施；未改用户持久服务，未提交或推送。
 
 2026-11-29 T3 已完成 A5、A2 编辑与 A7 导出部分：普通客户端编辑生成不可变新修订，冲突不覆盖；固定历史修订的 Markdown ZIP/PDF 可由 HTTP、真实 MCP 或认证阅读页导出，支持状态恢复、取消、授权分块下载及完整摘要校验。三工具和状态/预算/有效期均已写入机器 Schema；导出文件使用原持久 SQLite 库，不依赖开发临时目录。
 金额、设备测量与网络时延三报告的全部 24 图分别导出两格式，实际离线打开、中文/图例/精确值/来源及附件一致。125 行长表全部行、分页重复表头、宽表分组、多行/特殊字符和中文字体嵌入通过；实际 PDF 为 6 页，三业务示例正文不再逐图重复完整来源 JSON，截图核对清晰。删源表并重启后仍能导出；完成文件重启后可授权下载，原证据摘要不变。

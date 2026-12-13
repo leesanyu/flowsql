@@ -246,4 +246,4 @@ USING explore.pca WITH features='["latency_ms","bytes","duration_ms"]', n_compon
 
 - 2026-12-12 Feature最终验收：runner `20261212T074132Z-a886d545`，冻结的26项业务用例及17个环境夹具共43/43通过，零失败/跳过/未执行，实际用例集合与冻结清单一致，源码及产物摘要前后一致。原SQL结果页面、普通Python调用与注册、全部统计方法、公共结果契约/存储/执行、产物契约/存储/渲染/阅读/导出回归全部通过；不声明未选模块已验证。
 - 5001行fit树回归实际生成5000展示行，完整根成员5001条可跨页读取，Host/Worker重启后仍完整；15个真实分析结果及完整报告、30份Markdown/PDF导出、65537行报告明确拒绝且末行仍可读、真实SQL取消回收全部通过。最大100000×64相关分析本轮11.27秒，峰值RSS 1239100 KiB，输入51206072字节/输出54809304字节，保留完整100000样本及5000展示行；仅为本地单线程样本，不作容量保证。
-- 受影响CMake目标全部编译成功；前端分页工具10/10，clang-format严格检查及JS语法/diff检查通过。最终wheel/sdist逐字节匹配11个统计模块，精确依赖/安装入口/十一声明生成与运行目录核对通过。用户说明：[标准统计与探索算子](../../docs/statistical-exploration-operators.md)。证据缓存 `evidence/statistical-exploration-operators/t5-final/` 及 `t5-lifecycle/`（未入库）；本次未提交/推送，保留原工作区已有修改。
+- 受影响CMake目标全部编译成功；前端分页工具10/10，clang-format严格检查及JS语法/diff检查通过。最终wheel/sdist逐字节匹配11个统计模块，精确依赖/安装入口/十一声明生成与运行目录核对通过。用户说明：[标准统计与探索算子](../../docs/exploration.md#标准统计与探索算子)。证据缓存 `evidence/statistical-exploration-operators/t5-final/` 及 `t5-lifecycle/`（未入库）；本次未提交/推送，保留原工作区已有修改。

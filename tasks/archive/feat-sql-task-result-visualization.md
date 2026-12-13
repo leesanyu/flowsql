@@ -159,6 +159,6 @@ SQL 工作台当前结果和历史结果共用组件：按语句/阶段选择结
 - 冻结清单分轮收敛为22个定向用例、21个依赖夹具全部通过，零跳过、零未执行。广回归 runner `20261210T093053Z-a3a4e9c1` 40/42通过；失败项修复后，执行 runner `20261210T093727Z-c3d8e731` 中执行用例通过，最终浏览器/前端 runner `20261211T033035Z-31d47b45` 4/4通过；单测 runner `20261210T092550Z-6c09c7f8` 1/1通过。保留各轮原始失败记录，聚合通过清单逐项引用最后一次通过的runner。
 - 最终浏览器验证九种视图、250行完整散点、100行分页、精确大整数、选区、当前/历史、暗亮主题、多语句/阶段切换和迟到租约隔离；所选结果说明与自身保存的执行身份一致。真实授权转存及SVG/Markdown/PDF导出通过，原结果到期后报告仍可读。
 - 契约/存储 ASan+UBSan 4/4检查通过；34份C++文件clang-format检查、JSON语法与git diff --check通过。冻结目标构建通过，最终前端由`flowsql_web`目标重建；未运行全仓、外部数据库/Kafka或容器矩阵。
-- 使用文档：[SQL任务结果与图表](../../docs/task-results.md)。本地证据 `evidence/sql-task-result-visualization/acceptance-final.json` 汇总逐项通过记录、当前源码/产物摘要及浏览器摘要；原始runner记录在`evidence/test-environment/`，均忽略、不入库。广回归后仅三个前端文件和两个测试文件变化，分别由执行复验和最终浏览器/前端复验覆盖，其余生产源码未变。
+- 使用文档：[SQL任务结果与图表](../../docs/sql-workflow.md#任务结果与图表)。本地证据 `evidence/sql-task-result-visualization/acceptance-final.json` 汇总逐项通过记录、当前源码/产物摘要及浏览器摘要；原始runner记录在`evidence/test-environment/`，均忽略、不入库。广回归后仅三个前端文件和两个测试文件变化，分别由执行复验和最终浏览器/前端复验覆盖，其余生产源码未变。
 - 2026-12-11 手测反馈修复：移除单项选择器和常驻技术元数据，状态缩为行内文本，详情按需展开；补齐普通SELECT选字段绘图及亮暗/窄屏布局。新增纯函数断言5/5，Web构建通过；runner `20261211T035755Z-6b82d88c` 中浏览器、结果说明前端及夹具4/4通过、零跳过，包含原九视图/租约/授权/独立报告导出回归。复用现有依赖与隔离夹具，未改变后端契约。
 - 同次只读核对实际8081服务：HTML和SQL页面JS与当前构建一致；打开用户已有`research_agg_stat`的16行7列历史快照，成功绘制column_name→mean。真实布局/图表截图及日志缓存于`evidence/sql-task-result-visualization/ui-feedback/`，未重新执行用户SQL，未修改来源或任务数据。

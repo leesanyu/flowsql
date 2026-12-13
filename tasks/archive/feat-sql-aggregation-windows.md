@@ -23,7 +23,7 @@
 | 完成 | 读到正常 EOF 才能确认本次输入已算完。结果独立可用，无需 Kafka、专用统计插件或新增配置服务。 |
 
 本规格是两项能力共用的 SQL、类型和计算口径的唯一定义。有限查询能独立发布，持续流另行验收分区进度、停止和交付确认。
-相关现状见 [SQL 指引](../../docs/sql-workflow.md)、[任务结果](../../docs/task-results.md)和[阶段过滤](feat-stage-filter-pipeline.md)。
+相关现状见 [SQL 指引](../../docs/sql-workflow.md)、[任务结果](../../docs/sql-workflow.md#任务结果与图表)和[阶段过滤](feat-stage-filter-pipeline.md)。
 
 ## 共同 SQL 契约
 

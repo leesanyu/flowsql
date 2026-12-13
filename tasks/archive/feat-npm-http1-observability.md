@@ -2,7 +2,7 @@
 
 状态：已完成并归档；T1～T4 全部业务验收完成（2026-12-08）。
 2026-12-08 用户授权完整实施至验收归档；不部署、不提交或推送。
-关联：[产品需求池](../product_backlog.md)、[使用说明](../../docs/npm.md)、[Labeling](../../docs/flow-labeling.md)。
+关联：[产品需求池](../product_backlog.md)、[使用说明](../../docs/npm.md)、[Labeling](../../docs/npm.md#流量标签)。
 
 ## 业务意图与 Non-Goals
 

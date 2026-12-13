@@ -146,7 +146,7 @@ RCODE 分布 3→1、0→4、NULL→3；时延分布在相同有效条件下只�
 ## 完成证据
 
 2026-11-27 完成 T1～T4 及 A1～A9。交付专用 C++ 插件、12 项工具输入/输出 JSON Schema、独立 Python MCP wheel、
-真实查询与有限分析、持久操作/结果/租约及 [用户部署说明](../../docs/agent-data-access.md)。未运行诊断 Agent、Worker、模型或 F2/F3。
+真实查询与有限分析、持久操作/结果/租约及 [用户部署说明](../../docs/diagnosis.md#受控数据与-mcp-接入)。未运行诊断 Agent、Worker、模型或 F2/F3。
 
 | 验收 | 执行断言与证据 |
 | --- | --- |

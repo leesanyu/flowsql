@@ -360,29 +360,33 @@ bool TestPcapFilePersistenceDocumentation() {
     const std::filesystem::path repository_root =
         std::filesystem::path(FLOWSQL_DEPLOY_SINGLE_PATH).parent_path().parent_path();
     const std::string readme = ReadFile(repository_root / "README.md");
+    const std::string npm_guide = ReadFile(repository_root / "docs" / "npm.md");
 
-    bool ok =
-        Expect(readme.find("PCAP 文件通道持久化") != std::string::npos, "README must document pcapfile persistence");
-    ok = Expect(readme.find(kPcapFileOption) != std::string::npos,
-                "README must document the native pcapfile database path") &&
+    bool ok = Expect(readme.find("(docs/npm.md#pcap-文件通道持久化与备份)") != std::string::npos,
+                     "README must link to pcapfile persistence in the NPM guide");
+    ok = Expect(npm_guide.find("### PCAP 文件通道持久化与备份") != std::string::npos,
+                "NPM guide must document pcapfile persistence") &&
          ok;
-    ok = Expect(readme.find("build/output/uploads/pcapfile/") != std::string::npos,
-                "README must document the native managed capture path") &&
+    ok = Expect(npm_guide.find(kPcapFileOption) != std::string::npos,
+                "NPM guide must document the native pcapfile database path") &&
          ok;
-    ok = Expect(readme.find("同一运行数据单元") != std::string::npos,
-                "README must couple native pcapfile database and managed capture lifecycle") &&
+    ok = Expect(npm_guide.find("build/output/uploads/pcapfile/") != std::string::npos,
+                "NPM guide must document the native managed capture path") &&
          ok;
-    ok = Expect(readme.find("/opt/flowsql/uploads/.meta/pcapfile.db") != std::string::npos,
-                "README must document the Docker pcapfile database path") &&
+    ok = Expect(npm_guide.find("同一运行数据单元") != std::string::npos,
+                "NPM guide must couple native pcapfile database and managed capture lifecycle") &&
          ok;
-    ok = Expect(readme.find("SQL 任务执行完成") != std::string::npos,
-                "README must explain that completed SQL does not remove the base channel") &&
+    ok = Expect(npm_guide.find("/opt/flowsql/uploads/.meta/pcapfile.db") != std::string::npos,
+                "NPM guide must document the Docker pcapfile database path") &&
          ok;
-    ok =
-        Expect(readme.find("显式删除通道") != std::string::npos, "README must distinguish explicit channel deletion") &&
-        ok;
-    ok = Expect(readme.find("pcap-uploads") != std::string::npos,
-                "README must identify the Docker persistence volume") &&
+    ok = Expect(npm_guide.find("SQL 任务执行完成") != std::string::npos,
+                "NPM guide must explain that completed SQL does not remove the base channel") &&
+         ok;
+    ok = Expect(npm_guide.find("显式删除通道") != std::string::npos,
+                "NPM guide must distinguish explicit channel deletion") &&
+         ok;
+    ok = Expect(npm_guide.find("pcap-uploads") != std::string::npos,
+                "NPM guide must identify the Docker persistence volume") &&
          ok;
     return ok;
 }

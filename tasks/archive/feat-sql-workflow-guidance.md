@@ -29,7 +29,7 @@
 | --- | --- |
 | [Parser 数据结构](../../src/framework/core/sql_parser.h)、[解析实现](../../src/framework/core/sql_parser.cpp) | 使用现有 SELECT / FROM / USING / WITH / THEN / INTO 结构及阶段过滤规则。 |
 | [Web 路由](../../src/services/web/web_server.cpp)、[Task 分析与提交](../../src/services/task/task_plugin.cpp) | 对外入口使用 `/api/`，内部 Scheduler 路径单独注明，保持请求字段的实际差异。 |
-| [当前任务矩阵](../../README.md#sql-任务能力矩阵当前)、[Scheduler 路由](../../src/services/scheduler/scheduler_routes.cpp) | 区分 batch、stream、mixed 与有限/持续来源，不能依据名称或 INTO 推断执行类型。 |
+| [当前任务矩阵](../../docs/sql-workflow.md#任务类型与结束方式)、[Scheduler 路由](../../src/services/scheduler/scheduler_routes.cpp) | 区分 batch、stream、mixed 与有限/持续来源，不能依据名称或 INTO 推断执行类型。 |
 | [愿景](../../docs/vision.md) | 旧“算子前置”、GRANULARITY、模型训练及 PAUSE/RESUME 等设想不能作为当前可执行示例。 |
 | [NPM](../../docs/npm.md)、[Kafka](../../docs/kafka.md)、[NetAdapter](../../docs/netadapter.md)、[Baseliner](../../docs/baseliner.md) | 专业能力与限制引用原说明；发现同一能力的表述冲突时以实现和本次断言核对后同步修订。 |
 
