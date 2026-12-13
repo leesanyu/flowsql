@@ -59,3 +59,27 @@ set_tests_properties(test_task_result_browser PROPERTIES TIMEOUT 240 RESOURCE_LO
 add_test(NAME test_statistical_browser COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_statistical_browser.py ${CMAKE_BINARY_DIR}/output ${FLOWSQL_TASK_NODE})
 set_tests_properties(test_statistical_browser PROPERTIES TIMEOUT 600 RESOURCE_LOCK visualization_browser)
+
+add_executable(test_durable_job_store test_durable_job_store.cpp
+    ${CMAKE_SOURCE_DIR}/services/task/task_store_sqlite.cpp
+    ${CMAKE_SOURCE_DIR}/services/task/durable_job_store.cpp)
+target_include_directories(test_durable_job_store PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_durable_job_store rapidjson sqlite)
+target_link_libraries(test_durable_job_store flowsql_task flowsql_common)
+target_compile_options(test_durable_job_store PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+set_target_properties(test_durable_job_store PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_durable_job_store COMMAND $<TARGET_FILE:test_durable_job_store>)
+set_tests_properties(test_durable_job_store PROPERTIES TIMEOUT 30 RESOURCE_LOCK task_store)
+
+add_executable(test_durable_jobs test_durable_jobs.cpp)
+target_include_directories(test_durable_jobs PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_durable_jobs rapidjson sqlite)
+target_link_libraries(test_durable_jobs flowsql_task flowsql_common OpenSSL::Crypto)
+target_compile_options(test_durable_jobs PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-unused-parameter)
+set_target_properties(test_durable_jobs PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_durable_jobs COMMAND $<TARGET_FILE:test_durable_jobs>)
+set_tests_properties(test_durable_jobs PROPERTIES TIMEOUT 60 RESOURCE_LOCK task_store)
+
+add_test(NAME test_durable_jobs_browser COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_durable_jobs_browser.py ${CMAKE_BINARY_DIR}/output ${FLOWSQL_TASK_NODE})
+set_tests_properties(test_durable_jobs_browser PROPERTIES TIMEOUT 240 RESOURCE_LOCK visualization_browser)

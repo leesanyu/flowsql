@@ -139,6 +139,15 @@ export default {
     return api.post('/api/operators/detail', body)
   },
   updateOperator: (name, payload) => api.post('/api/operators/update', { name, ...payload }),
+  createJob: (body) => api.post('/api/tasks/jobs/create', body),
+  listJobs: (body = {}) => api.post('/api/tasks/jobs/list', body),
+  getJob: (jobId) => api.post('/api/tasks/jobs/detail', { job_id: jobId }),
+  updateJob: (body) => api.post('/api/tasks/jobs/update', body),
+  startJob: (job) => api.post('/api/tasks/jobs/start', { job_id: job.job_id, revision: job.revision }),
+  stopJob: (job) => api.post('/api/tasks/jobs/stop', { job_id: job.job_id, task_id: job.active_task_id }),
+  cancelJob: (job) => api.post('/api/tasks/jobs/cancel', { job_id: job.job_id, task_id: job.active_task_id }),
+  jobRuns: (jobId, page = 1) => api.post('/api/tasks/jobs/runs', { job_id: jobId, page, page_size: 20 }, RESULT_RESPONSE_CONFIG),
+  deleteJob: (job) => api.post('/api/tasks/jobs/delete', { job_id: job.job_id, revision: job.revision }),
   getTasks: (params = {}) => api.post('/api/tasks/list', params).then((res) => {
     const payload = res?.data
     const items = unwrapList(payload, ['items', 'tasks', 'data'])

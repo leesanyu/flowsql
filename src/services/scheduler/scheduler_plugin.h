@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -211,9 +212,10 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
                                                          const std::string&, std::string*)>& capture = {});
 
     int32_t ExecuteStreamTask(const SqlStatement& stmt, std::string& rsp, const std::string& lease_owner_id = "",
-                              bool skip_lease_acquire = false);
+                              bool skip_lease_acquire = false, const std::string& runtime_task_id = "");
     int32_t BuildStreamExecutionPlan(const SqlStatement& stmt, const std::string& lease_owner_id,
-                                     bool skip_lease_acquire, StreamExecutionPlan* plan, std::string* err_rsp);
+                                     bool skip_lease_acquire, StreamExecutionPlan* plan, std::string* err_rsp,
+                                     const std::string& runtime_task_id);
     int32_t ValidateStreamExecutionPlan(StreamExecutionPlan* plan, std::string* err_rsp);
     int32_t AcquireStreamExecutionLease(StreamExecutionPlan* plan, LeaseToken* lease_token, std::string* err_rsp);
     int32_t AcquireSharedSourceSubscription(StreamExecutionPlan* plan, std::shared_ptr<IStreamChannel>* source_override,
@@ -245,7 +247,8 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     void StopStreamGroupNodeRuntime(StreamGroupCallbackContext* ctx, const std::string& node_runtime_task_id);
     void StopStreamGroupShareSetHubs(const std::string& group_runtime_task_id);
     int32_t ClassifySqlTaskKind(const std::string& sql_text, std::string* task_kind, std::string* err_rsp,
-                                bool* requires_async = nullptr);
+                                bool* requires_async = nullptr, bool* continuous = nullptr,
+                                std::string* bindings_json = nullptr);
     int QueryStreamTaskSnapshotByRuntimeId(const std::string& runtime_task_id, TaskSnapshot* snapshot_out);
     int QueryRuntimeSharedHubSnapshot(const std::string& runtime_task_id, SharedHubSnapshot* snapshot_out);
     void RequestStopStreamTaskByRuntimeId(const std::string& runtime_task_id);
@@ -323,9 +326,11 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     size_t batch_worker_count_ = 0;
     SchedulerBatchRuntime batch_runtime_;
     StreamRuntime stream_runtime_;
+    std::atomic<bool> runtime_ready_{false};
     std::atomic<uint64_t> stream_task_seq_{0};
     mutable std::mutex stream_tasks_mu_;
     std::unordered_map<std::string, std::shared_ptr<StreamTask>> stream_tasks_;
+    std::set<std::string> stream_submitting_;
     mutable std::mutex stream_task_groups_mu_;
     std::unordered_map<std::string, std::shared_ptr<StreamTaskGroup>> stream_task_groups_;
     mutable std::mutex stream_group_nodes_mu_;

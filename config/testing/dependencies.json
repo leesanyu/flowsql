@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "tests": {
+    "test_durable_jobs_browser": {
+      "services": [], "role": "source", "location": "native", "resources": ["visualization_browser"]
+    },
+    "test_durable_jobs": {
+      "services": [], "role": "source", "location": "native", "resources": ["task_store"]
+    },
+    "test_durable_job_store": {
+      "services": [], "role": "source", "location": "native", "resources": ["task_store"]
+    },
     "test_task_result_execution": {
       "services": [],
       "role": "source",

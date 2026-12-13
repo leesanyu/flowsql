@@ -857,14 +857,16 @@ int BaselinerOperator::NormalizeSourceConfig(const char* with, const char* sourc
     if (error) error->clear();
     return 0;
 }
-int BaselinerOperator::RequiresAsyncExecution(const char* with, const char* source, bool* output) const {
+int BaselinerOperator::DescribeExecution(const char* with, const char* source,
+                                         BlockTransformExecutionPolicy* output) const {
     if (!output || !source) return EINVAL;
-    *output = false;
+    *output = {};
     ConfigSnapshot config;
     auto* registry =
         querier_ ? static_cast<IConfigChannelRegistry*>(querier_->First(IID_CONFIG_CHANNEL_REGISTRY)) : nullptr;
     if (!ResolveConfig(with ? with : "", source, registry, &config).ok()) return EINVAL;
-    *output = config.config.mode == Mode::kPoll;
+    output->continuous = config.config.mode == Mode::kPoll;
+    output->requires_async = output->continuous;
     return 0;
 }
 }  // namespace flowsql::baseliner

@@ -57,6 +57,43 @@ class TaskStoreSqlite {
         std::string created_at;
     };
 
+    struct JobDefinition {
+        std::string job_id;
+        int64_t revision = 1;
+        std::string name;
+        std::string sql_text;
+        int timeout_s = 0;
+        std::string created_at;
+        std::string updated_at;
+        std::string active_task_id;
+        std::string last_task_id;
+        bool has_runs = false;
+    };
+
+    struct JobRun {
+        JobDefinition definition;
+        std::string task_id;
+        std::string bindings_json;
+        std::string dispatch_state;
+        std::string control_requested;
+    };
+
+    // All job operations return flowsql::error codes. Runs follow task retention;
+    // deleting a definition never removes a run. ClaimJobRun atomically creates
+    // the pending task, freezes the definition and claims the single active slot.
+    int CreateJob(JobDefinition* definition);
+    int GetJob(const std::string& job_id, JobDefinition* definition);
+    int ListJobs(int page, int page_size, const std::string& search, std::vector<JobDefinition>* items, int64_t* total);
+    int UpdateJob(JobDefinition* definition);
+    int DeleteJob(const std::string& job_id, int64_t revision);
+    int ClaimJobRun(const std::string& job_id, int64_t revision, const TaskCreateParams& params,
+                    const std::string& bindings_json);
+    int GetJobRun(const std::string& task_id, JobRun* run);
+    int ListJobRuns(const std::string& job_id, int page, int page_size, std::vector<JobRun>* items, int64_t* total);
+    int ListActiveJobRuns(std::vector<JobRun>* items);
+    int SetJobRunDispatch(const std::string& task_id, const std::string& state);
+    int SetJobRunControl(const std::string& task_id, const std::string& control);
+
     int Open(const OpenOptions& options);
     int Close();
     int CleanupOrphans();
@@ -66,43 +103,26 @@ class TaskStoreSqlite {
     int CreateTask(const TaskCreateParams& params);
     int UpdateStatus(const TaskStatusUpdate& update);
     int GetTask(const std::string& task_id, TaskRecord* out);
-    int ListTasks(int page,
-                  int page_size,
-                  const std::string& status_filter,
-                  std::vector<TaskRecord>* items,
-                  int64_t* total);
-    int ListTasksByKind(const std::string& task_kind,
-                        int page,
-                        int page_size,
-                        const std::string& status_filter,
-                        std::vector<TaskRecord>* items,
-                        int64_t* total);
+    int ListTasks(int page, int page_size, const std::string& status_filter, const std::string& search,
+                  std::vector<TaskRecord>* items, int64_t* total);
+    int ListTasksByKind(const std::string& task_kind, int page, int page_size, const std::string& status_filter,
+                        std::vector<TaskRecord>* items, int64_t* total);
     // Internal opaque result summaries; keeps the public TaskRecord ABI unchanged.
     int SaveResultSummary(const std::string& task_id, const std::string& result_json);
     int GetResultSummary(const std::string& task_id, std::string* result_json);
     int DeleteTask(const std::string& task_id);
     int RunRetentionCleanup();
 
-    int WriteTaskEvent(const std::string& task_id,
-                       const std::string& from_status,
-                       const std::string& to_status,
+    int WriteTaskEvent(const std::string& task_id, const std::string& from_status, const std::string& to_status,
                        const std::string& message);
-    int WriteDiagnostic(const std::string& task_id,
-                        int sql_index,
-                        const std::string& sql_text,
-                        int64_t duration_ms,
-                        int64_t source_rows,
-                        int64_t sink_rows,
-                        const std::string& operator_chain);
+    int WriteDiagnostic(const std::string& task_id, int sql_index, const std::string& sql_text, int64_t duration_ms,
+                        int64_t source_rows, int64_t sink_rows, const std::string& operator_chain);
 
     int UpdateRuntimeTaskId(const std::string& task_id, const std::string& runtime_task_id);
-    int UpdateTaskKindAndRuntimeId(const std::string& task_id,
-                                   const std::string& task_kind,
+    int UpdateTaskKindAndRuntimeId(const std::string& task_id, const std::string& task_kind,
                                    const std::string& runtime_task_id);
 
-    int QueryTaskSqlPayload(const std::string& task_id,
-                            std::string* raw_sql_text,
-                            std::string* sqls_json,
+    int QueryTaskSqlPayload(const std::string& task_id, std::string* raw_sql_text, std::string* sqls_json,
                             int* sql_count = nullptr);
     int UpdateCurrentSqlIndex(const std::string& task_id, int index);
     int QueryTaskRuntimeFlags(const std::string& task_id, bool* terminal_now, bool* cancel_requested);
@@ -117,9 +137,10 @@ class TaskStoreSqlite {
 
     std::string BuildDbPathNoLock() const;
     int EnsureSchemaNoLock();
-    int WriteTaskEventNoLock(const std::string& task_id,
-                             const std::string& from_status,
-                             const std::string& to_status,
+    int EnsureJobSchemaNoLock();
+    int GetJobNoLock(const std::string& job_id, JobDefinition* definition);
+    int CreateTaskNoLock(const TaskCreateParams& params);
+    int WriteTaskEventNoLock(const std::string& task_id, const std::string& from_status, const std::string& to_status,
                              const std::string& message);
     int DeleteTaskNoLock(const std::string& task_id);
     int RunRetentionCleanupNoLock();

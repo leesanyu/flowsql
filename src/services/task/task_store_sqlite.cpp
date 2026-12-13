@@ -119,7 +119,7 @@ std::string TaskStoreSqlite::BuildDbPathNoLock() const {
 int TaskStoreSqlite::EnsureSchemaNoLock() {
     if (!db_) return -1;
     if (sqlite3_exec(db_, kSchemaSql, nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
-    return 0;
+    return EnsureJobSchemaNoLock();
 }
 
 int TaskStoreSqlite::Open(const OpenOptions& options) {
@@ -227,8 +227,11 @@ int TaskStoreSqlite::CleanupOrphans() {
     std::lock_guard<std::mutex> lock(db_mu_);
     if (!db_) return -1;
     sqlite3_stmt* sel = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT task_id, status FROM tasks WHERE status IN ('pending','running');",
-                           -1, &sel, nullptr) != SQLITE_OK) return -1;
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT task_id, status FROM tasks WHERE status IN ('pending','running') AND task_id NOT IN "
+                           "(SELECT task_id FROM durable_job_runs);",
+                           -1, &sel, nullptr) != SQLITE_OK)
+        return -1;
     std::vector<std::pair<std::string, std::string>> orphans;
     while (sqlite3_step(sel) == SQLITE_ROW) {
         const unsigned char* id = sqlite3_column_text(sel, 0);
@@ -238,6 +241,11 @@ int TaskStoreSqlite::CleanupOrphans() {
         }
     }
     sqlite3_finalize(sel);
+    if (sqlite3_exec(db_,
+                     "UPDATE durable_job_runs SET dispatch_state='restart_pending' WHERE task_id IN "
+                     "(SELECT task_id FROM tasks WHERE status IN ('pending','running'));",
+                     nullptr, nullptr, nullptr) != SQLITE_OK)
+        return -1;
     if (orphans.empty()) return 0;
 
     const char* upd_sql =
@@ -248,7 +256,7 @@ int TaskStoreSqlite::CleanupOrphans() {
         "error_stage='bootstrap', "
         "updated_at=CURRENT_TIMESTAMP, "
         "finished_at=CURRENT_TIMESTAMP "
-        "WHERE status IN ('pending','running');";
+        "WHERE status IN ('pending','running') AND task_id NOT IN (SELECT task_id FROM durable_job_runs);";
     if (sqlite3_exec(db_, upd_sql, nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
 
     for (const auto& item : orphans) {
@@ -288,6 +296,14 @@ int TaskStoreSqlite::CreateTask(const TaskCreateParams& params) {
 
     if (sqlite3_exec(db_, "BEGIN IMMEDIATE TRANSACTION;", nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
 
+    if (CreateTaskNoLock(params) != 0 || sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        (void)sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return -1;
+    }
+    return 0;
+}
+
+int TaskStoreSqlite::CreateTaskNoLock(const TaskCreateParams& params) {
     bool ok = true;
     sqlite3_stmt* stmt = nullptr;
     const char* task_sql =
@@ -323,16 +339,8 @@ int TaskStoreSqlite::CreateTask(const TaskCreateParams& params) {
         }
     }
 
-    if (!ok) {
-        if (stmt) sqlite3_finalize(stmt);
-        (void)sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return -1;
-    }
-    if (sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK) {
-        (void)sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return -1;
-    }
-    return 0;
+    if (stmt) sqlite3_finalize(stmt);
+    return ok ? 0 : -1;
 }
 
 int TaskStoreSqlite::UpdateStatus(const TaskStatusUpdate& update) {
@@ -421,11 +429,8 @@ int TaskStoreSqlite::GetTask(const std::string& task_id, TaskRecord* out) {
     return 0;
 }
 
-int TaskStoreSqlite::ListTasks(int page,
-                               int page_size,
-                               const std::string& status_filter,
-                               std::vector<TaskRecord>* items,
-                               int64_t* total) {
+int TaskStoreSqlite::ListTasks(int page, int page_size, const std::string& status_filter, const std::string& search,
+                               std::vector<TaskRecord>* items, int64_t* total) {
     if (!items || !total) return -1;
     std::lock_guard<std::mutex> lock(db_mu_);
     if (!db_) return -1;
@@ -436,13 +441,16 @@ int TaskStoreSqlite::ListTasks(int page,
     items->clear();
     *total = 0;
 
-    std::string where;
-    if (!status_filter.empty()) where = " WHERE status=?1";
+    const std::string where =
+        " WHERE (?1='' OR status=?1) AND (instr(lower(task_id),lower(?2))>0 OR EXISTS("
+        "SELECT 1 FROM task_sql_payloads p WHERE p.task_id=tasks.task_id "
+        "AND instr(lower(p.raw_sql_text),lower(?2))>0))";
 
     sqlite3_stmt* cnt = nullptr;
     std::string cnt_sql = "SELECT COUNT(1) FROM tasks" + where + ";";
     if (sqlite3_prepare_v2(db_, cnt_sql.c_str(), -1, &cnt, nullptr) != SQLITE_OK) return -1;
-    if (!status_filter.empty()) sqlite3_bind_text(cnt, 1, status_filter.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(cnt, 1, status_filter.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(cnt, 2, search.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(cnt) == SQLITE_ROW) *total = sqlite3_column_int64(cnt, 0);
     sqlite3_finalize(cnt);
 
@@ -451,12 +459,13 @@ int TaskStoreSqlite::ListTasks(int page,
         "SELECT task_id, request_sql, IFNULL(task_kind,'batch'), IFNULL(runtime_task_id,''), status, "
         "error_code, error_message, error_stage, result_row_count, result_col_count, result_target, "
         "created_at, IFNULL(started_at,''), updated_at, IFNULL(finished_at,'') "
-        "FROM tasks" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?;";
+        "FROM tasks" +
+        where + " ORDER BY created_at DESC, rowid DESC LIMIT ?3 OFFSET ?4;";
     if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return -1;
-    int bind_idx = 1;
-    if (!status_filter.empty()) sqlite3_bind_text(stmt, bind_idx++, status_filter.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, bind_idx++, page_size);
-    sqlite3_bind_int(stmt, bind_idx, (page - 1) * page_size);
+    sqlite3_bind_text(stmt, 1, status_filter.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, search.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, page_size);
+    sqlite3_bind_int(stmt, 4, (page - 1) * page_size);
 
     auto txt = [stmt](int idx) -> std::string {
         const unsigned char* v = sqlite3_column_text(stmt, idx);
@@ -485,12 +494,8 @@ int TaskStoreSqlite::ListTasks(int page,
     return 0;
 }
 
-int TaskStoreSqlite::ListTasksByKind(const std::string& task_kind,
-                                     int page,
-                                     int page_size,
-                                     const std::string& status_filter,
-                                     std::vector<TaskRecord>* items,
-                                     int64_t* total) {
+int TaskStoreSqlite::ListTasksByKind(const std::string& task_kind, int page, int page_size,
+                                     const std::string& status_filter, std::vector<TaskRecord>* items, int64_t* total) {
     if (!items || !total || task_kind.empty()) return -1;
     std::lock_guard<std::mutex> lock(db_mu_);
     if (!db_) return -1;

@@ -400,8 +400,15 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
 
     std::string task_kind;
     std::string err_rsp;
-    bool requires_async = false;
-    const int32_t rc = ClassifySqlTaskKind(doc["sql"].GetString(), &task_kind, &err_rsp, &requires_async);
+    bool requires_async = false, continuous = false;
+    if (doc.HasMember("require_continuous") && !doc["require_continuous"].IsBool()) {
+        rsp = BuildErrorJson("require_continuous must be a boolean");
+        return error::BAD_REQUEST;
+    }
+    const bool durable = doc.HasMember("require_continuous") && doc["require_continuous"].GetBool();
+    std::string bindings;
+    const int32_t rc = ClassifySqlTaskKind(doc["sql"].GetString(), &task_kind, &err_rsp, &requires_async,
+                                           durable ? &continuous : nullptr, durable ? &bindings : nullptr);
     if (rc != error::OK) {
         rsp = err_rsp.empty() ? BuildErrorJson("sql classify failed") : err_rsp;
         return rc;
@@ -416,6 +423,12 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
     w.String(task_kind.c_str());
     w.Key("requires_async");
     w.Bool(requires_async);
+    if (durable) {
+        w.Key("continuous");
+        w.Bool(continuous);
+        w.Key("bindings");
+        w.RawValue(bindings.c_str(), bindings.size(), rapidjson::kObjectType);
+    }
     w.EndObject();
     rsp = buf.GetString();
     return error::OK;
@@ -534,6 +547,10 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
 }
 
 int32_t SchedulerPlugin::HandleBatchStatus(const std::string&, const std::string& req_body, std::string& rsp) {
+    if (!runtime_ready_.load()) {
+        rsp = BuildErrorJson("scheduler runtime is unavailable");
+        return error::UNAVAILABLE;
+    }
     rapidjson::Document doc;
     doc.Parse(req_body.c_str());
     if (doc.HasParseError() || !doc.IsObject()) {
@@ -553,6 +570,10 @@ int32_t SchedulerPlugin::HandleBatchStatus(const std::string&, const std::string
 
     BatchRuntimeSnapshot snapshot;
     const int query_rc = batch_runtime_.Query(runtime_task_id, &snapshot);
+    if (!runtime_ready_.load()) {
+        rsp = BuildErrorJson("scheduler runtime is unavailable");
+        return error::UNAVAILABLE;
+    }
     if (query_rc != 0) {
         rsp = BuildErrorJson("batch runtime task not found: " + runtime_task_id);
         return error::NOT_FOUND;
@@ -698,7 +719,21 @@ int32_t SchedulerPlugin::HandleStreamExecuteSingle(const rapidjson::Document& do
                                       ErrorStageId::kParse);
         return error::BAD_REQUEST;
     }
-    return ExecuteStreamTask(stmt, rsp);
+    std::string runtime_id;
+    if (doc.HasMember("runtime_task_id")) {
+        if (!doc["runtime_task_id"].IsString()) {
+            rsp = BuildErrorJson("runtime_task_id must be a string");
+            return error::BAD_REQUEST;
+        }
+        runtime_id.assign(doc["runtime_task_id"].GetString(), doc["runtime_task_id"].GetStringLength());
+        if (runtime_id.empty() || runtime_id.size() > 128 ||
+            !std::all_of(runtime_id.begin(), runtime_id.end(),
+                         [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; })) {
+            rsp = BuildErrorJson("invalid runtime_task_id");
+            return error::BAD_REQUEST;
+        }
+    }
+    return ExecuteStreamTask(stmt, rsp, "", false, runtime_id);
 }
 
 int32_t SchedulerPlugin::HandleStreamExecute(const std::string&, const std::string& req_body, std::string& rsp) {
@@ -808,6 +843,10 @@ int32_t SchedulerPlugin::HandleStreamStop(const std::string&, const std::string&
 }
 
 int32_t SchedulerPlugin::HandleStreamStatus(const std::string&, const std::string& req, std::string& rsp) {
+    if (!runtime_ready_.load()) {
+        rsp = BuildErrorJson("scheduler runtime is unavailable");
+        return error::UNAVAILABLE;
+    }
     SweepFinishedTaskLeases();
     SweepRuntimeRetainedObjects();
     rapidjson::Document doc;
@@ -835,6 +874,10 @@ int32_t SchedulerPlugin::HandleStreamStatus(const std::string&, const std::strin
     }
     if (group) {
         StreamGroupSnapshot snapshot = group->Snapshot();
+        if (!runtime_ready_.load()) {
+            rsp = BuildErrorJson("scheduler runtime is unavailable");
+            return error::UNAVAILABLE;
+        }
         TouchRuntimeAccess(task_id);
         if (IsTerminalStreamGroupStatus(snapshot.status)) {
             MarkRuntimeTerminal(task_id, "group");
@@ -857,6 +900,10 @@ int32_t SchedulerPlugin::HandleStreamStatus(const std::string&, const std::strin
         std::lock_guard<std::mutex> lock(stream_tasks_mu_);
         auto it = stream_tasks_.find(task_id);
         if (it == stream_tasks_.end()) {
+            if (!runtime_ready_.load() || stream_submitting_.count(task_id)) {
+                rsp = BuildErrorJson("stream status is not yet available: " + task_id);
+                return error::UNAVAILABLE;
+            }
             rsp = BuildErrorJson("stream task not found: " + task_id);
             return error::NOT_FOUND;
         }
@@ -864,6 +911,10 @@ int32_t SchedulerPlugin::HandleStreamStatus(const std::string&, const std::strin
     }
 
     TaskSnapshot snapshot = task->Snapshot();
+    if (!runtime_ready_.load()) {
+        rsp = BuildErrorJson("scheduler runtime is unavailable");
+        return error::UNAVAILABLE;
+    }
     TouchRuntimeAccess(task_id);
     if (IsTerminalStreamTaskStatus(snapshot.status)) {
         MarkRuntimeTerminal(task_id, "single");

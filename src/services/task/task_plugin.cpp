@@ -777,7 +777,7 @@ int TaskPlugin::GetTask(const std::string& task_id, TaskRecord* out) {
 
 int TaskPlugin::ListTasks(int page, int page_size, const std::string& status_filter, std::vector<TaskRecord>* items,
                           int64_t* total) {
-    return store_ ? store_->ListTasks(page, page_size, status_filter, items, total) : -1;
+    return store_ ? store_->ListTasks(page, page_size, status_filter, "", items, total) : -1;
 }
 
 int TaskPlugin::ListTasksByKind(const std::string& task_kind, int page, int page_size, const std::string& status_filter,
@@ -840,12 +840,28 @@ void TaskPlugin::TimeoutLoop() {
     auto last_retention_run = std::chrono::steady_clock::now();
     constexpr auto kRetentionInterval = std::chrono::seconds(1);
     while (running_.load()) {
+        std::vector<TaskStoreSqlite::JobRun> active_jobs;
+        if (store_ && store_->ListActiveJobRuns(&active_jobs) == 0)
+            for (const auto& run : active_jobs) (void)SyncJobRun(run);
         std::vector<std::string> timed_out_ids;
         if (store_) (void)store_->ListTimedOutTaskIds(&timed_out_ids);
 
         for (const auto& id : timed_out_ids) {
             TaskRecord rec;
             if (GetTask(id, &rec) != 0) continue;
+            TaskStoreSqlite::JobRun job_run;
+            if (store_->GetJobRun(id, &job_run) == 0 && rec.task_kind == "stream") {
+                if (IsTerminal(rec.status) || job_run.dispatch_state != "accepted") continue;
+                if (store_->SetJobRunControl(id, "timeout") != 0) continue;
+                dataset::Json stop(rapidjson::kObjectType);
+                dataset::Set(stop, "task_id", rec.runtime_task_id, stop.GetAllocator());
+                std::string response;
+                if (scheduler_client_.StopStream(dataset::Encode(stop), &response) == 0) {
+                    job_run.control_requested = "timeout";
+                    (void)SyncJobRun(job_run);
+                }
+                continue;
+            }
             if (rec.task_kind == "batch" && !rec.runtime_task_id.empty()) {
                 // batch async 任务超时由 Scheduler runtime 统一负责。
                 continue;
@@ -1518,14 +1534,22 @@ int32_t TaskPlugin::HandleList(const std::string&, const std::string& req, std::
     int page = 1;
     int page_size = 20;
     std::string status_filter;
+    std::string search;
     if (!d.HasParseError() && d.IsObject()) {
+        if (d.HasMember("search")) {
+            if (!d["search"].IsString()) {
+                rsp = BuildErrorJson("search must be a string");
+                return error::BAD_REQUEST;
+            }
+            search = d["search"].GetString();
+        }
         if (d.HasMember("page") && d["page"].IsInt()) page = d["page"].GetInt();
         if (d.HasMember("page_size") && d["page_size"].IsInt()) page_size = d["page_size"].GetInt();
         if (d.HasMember("status") && d["status"].IsString()) status_filter = d["status"].GetString();
     }
     std::vector<TaskRecord> items;
     int64_t total = 0;
-    if (ListTasks(page, page_size, status_filter, &items, &total) != 0) {
+    if (!store_ || store_->ListTasks(page, page_size, status_filter, search, &items, &total) != 0) {
         rsp = BuildErrorJson("failed to list tasks");
         return error::INTERNAL_ERROR;
     }
@@ -1735,6 +1759,10 @@ int32_t TaskPlugin::HandleCancel(const std::string&, const std::string& req, std
         rsp = BuildErrorJson("task not found");
         return error::NOT_FOUND;
     }
+    TaskStoreSqlite::JobRun job_run;
+    const int job_rc = store_->GetJobRun(task_id, &job_run);
+    if (job_rc == 0) return ControlJob(job_run.definition.job_id, task_id, true, &rsp);
+    if (job_rc != error::NOT_FOUND) return JobFailure(job_rc, "读取运行关联失败", &rsp);
     if (rec.task_kind == "stream") {
         rsp = BuildErrorJson("stream task should use /tasks/stream/stop");
         return error::CONFLICT;
@@ -2121,6 +2149,10 @@ int32_t TaskPlugin::HandleStreamStop(const std::string&, const std::string& req,
         rsp = BuildErrorJson("task not found");
         return error::NOT_FOUND;
     }
+    TaskStoreSqlite::JobRun job_run;
+    const int job_rc = store_->GetJobRun(task_id, &job_run);
+    if (job_rc == 0) return ControlJob(job_run.definition.job_id, task_id, false, &rsp);
+    if (job_rc != error::NOT_FOUND) return JobFailure(job_rc, "读取运行关联失败", &rsp);
     if (rec.task_kind != "stream") {
         rsp = BuildErrorJson("task is not stream type");
         return error::BAD_REQUEST;
@@ -2795,6 +2827,14 @@ int32_t TaskPlugin::HandleRuntimeGraphQuery(const std::string&, const std::strin
 }
 
 void TaskPlugin::EnumRoutes(std::function<void(const RouteItem&)> callback) {
+    for (const std::string operation :
+         {"create", "list", "detail", "update", "delete", "runs", "start", "stop", "cancel"}) {
+        callback(
+            {"POST", "/tasks/jobs/" + operation, [this, operation](const auto&, const auto& request, auto& response) {
+                 return HandleJobs(operation, request, response);
+             }});
+    }
+
     for (const auto* operation : {"describe", "read", "lease", "select"}) {
         const auto path = std::string("/tasks/results/") + operation;
         callback({"POST", path,

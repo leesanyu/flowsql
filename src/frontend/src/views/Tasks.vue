@@ -1,6 +1,7 @@
 <template>
   <div class="tasks">
     <h1 class="page-title">SQL 工作台</h1>
+    <JobEditor v-if="saveJobVisible" v-model="saveJobVisible" :sql-text="sqlText" @saved="showSavedJob" />
 
     <!-- SQL 编辑器 -->
     <el-card class="sql-editor-card">
@@ -8,6 +9,7 @@
         <div class="card-header">
           <span>SQL 编辑器</span>
           <div class="header-actions">
+            <el-button :disabled="!sqlText.trim()" @click="saveJobVisible = true">保存为长期任务</el-button>
             <el-button @click="fillStreamDemoSql">流式示例 SQL</el-button>
             <el-tag v-if="isMultiSql" type="warning">多 SQL（仅异步）</el-tag>
             <el-tag v-else-if="sqlTaskKind === 'stream'" type="warning">流式 SQL（仅异步）</el-tag>
@@ -48,65 +50,69 @@
       </div>
     </el-card>
 
-    <!-- 任务历史 -->
-    <el-card class="tasks-history">
-      <template #header>
-        <div class="card-header">
-          <span>任务历史</span>
-          <el-button @click="loadTasks" :icon="Refresh" circle aria-label="刷新任务历史" />
+    <el-tabs v-model="activeSheet" class="task-lists" aria-label="任务列表">
+      <el-tab-pane label="任务历史" name="history" class="tasks-history">
+        <div class="history-toolbar">
+          <el-input v-model="historySearch" clearable placeholder="搜索任务 ID 或 SQL" aria-label="搜索任务历史" @keyup.enter="searchHistory" @clear="searchHistory" />
+          <el-button @click="searchHistory">搜索</el-button>
+          <el-button @click="loadTasks" :loading="loading" :icon="Refresh" aria-label="刷新任务历史">刷新</el-button>
+          <UiFeedback :message="operationError" title="任务操作未完成" :retry="retryOperation" />
         </div>
-      </template>
-
-      <div class="ui-toolbar"><UiFeedback :message="historyError" title="任务状态读取未完成" :retry="loadTasks" /><UiFeedback :message="operationError" title="任务操作未完成" :retry="retryOperation" /></div>
-      <el-table :empty-text="historyError ? '任务状态尚未读取' : '暂无任务'" :data="tasks" style="width: 100%" v-loading="loading">
-        <el-table-column prop="id" label="任务ID" min-width="260" show-overflow-tooltip />
-        <el-table-column prop="sql_text" label="SQL" show-overflow-tooltip min-width="300" />
-        <el-table-column prop="task_kind" label="任务类型" width="110">
-          <template #default="scope">
-            <el-tag :type="taskKindTag(scope.row.task_kind)">
-              {{ formatTaskKind(scope.row.task_kind) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="status" label="状态" width="100">
-          <template #default="scope">
-            <el-tag :type="taskStatusTag(scope.row.status)">
-              {{ scope.row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="created_at" label="创建时间" width="180" />
-        <el-table-column label="操作" width="250" fixed="right">
-          <template #default="scope">
-              <el-button
-                v-if="isTerminal(scope.row.status)" text
-                size="small"
-                :loading="resultLoadingId === (scope.row.id || scope.row.task_id)"
-                @click="viewResult(scope.row)"
-              >
-                查看结果
-              </el-button>
-              <el-button
-                v-else text
-                size="small"
-                @click="cancelTaskAction(scope.row)"
-              >
-                取消
-              </el-button>
-              <el-button
-                size="small" text
-                :disabled="!canOpenRuntimeGraph(scope.row)"
-                @click="openRuntimeGraph(scope.row)"
-              >
-                运行拓扑
-              </el-button>
-              <el-dropdown trigger="click"><el-button text size="small" aria-label="更多任务操作">更多</el-button><template #dropdown><el-dropdown-menu>
-                <el-dropdown-item :disabled="!isTerminal(scope.row.status)" :title="!isTerminal(scope.row.status) ? '任务结束后可删除' : ''" @click="deleteTask(scope.row)">删除</el-dropdown-item>
-              </el-dropdown-menu></template></el-dropdown>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+        <UiFeedback v-if="historyError" :message="historyError" title="任务状态读取未完成" :retry="loadTasks" />
+        <el-table v-else :empty-text="historyQuery ? '未找到匹配任务' : '暂无任务'" :data="tasks" style="width: 100%" v-loading="loading">
+          <el-table-column prop="id" label="任务ID" min-width="260" show-overflow-tooltip />
+          <el-table-column prop="sql_text" label="SQL" show-overflow-tooltip min-width="300" />
+          <el-table-column prop="task_kind" label="任务类型" width="110">
+            <template #default="scope">
+              <el-tag :type="taskKindTag(scope.row.task_kind)">
+                {{ formatTaskKind(scope.row.task_kind) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="100">
+            <template #default="scope">
+              <el-tag :type="taskStatusTag(scope.row.status)">
+                {{ scope.row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_at" label="创建时间" width="180" />
+          <el-table-column label="操作" width="250">
+            <template #default="scope">
+                <el-button
+                  v-if="isTerminal(scope.row.status)" text
+                  size="small"
+                  :loading="resultLoadingId === (scope.row.id || scope.row.task_id)"
+                  @click="viewResult(scope.row)"
+                >
+                  查看结果
+                </el-button>
+                <el-button
+                  v-else text
+                  size="small"
+                  @click="cancelTaskAction(scope.row)"
+                >
+                  取消
+                </el-button>
+                <el-button
+                  size="small" text
+                  :disabled="!canOpenRuntimeGraph(scope.row)"
+                  @click="openRuntimeGraph(scope.row)"
+                >
+                  运行拓扑
+                </el-button>
+                <el-dropdown trigger="click"><el-button text size="small" aria-label="更多任务操作">更多</el-button><template #dropdown><el-dropdown-menu>
+                  <el-dropdown-item :disabled="!isTerminal(scope.row.status)" :title="!isTerminal(scope.row.status) ? '任务结束后可删除' : ''" @click="deleteTask(scope.row)">删除</el-dropdown-item>
+                </el-dropdown-menu></template></el-dropdown>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination :current-page="historyPage" :page-size="20" :total="historyTotal" layout="prev, pager, next, total" @current-change="changeHistoryPage" />
+      </el-tab-pane>
+      <el-tab-pane label="长期任务" name="jobs" lazy>
+        <Jobs ref="jobsView" :active="activeSheet === 'jobs'" />
+      </el-tab-pane>
+    </el-tabs>
 
     <!-- 结果查看对话框 -->
     <el-dialog v-model="resultDialogVisible" title="任务结果" width="80%" destroy-on-close>
@@ -123,9 +129,9 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { CaretRight, Refresh } from '@element-plus/icons-vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import api from '../api'
 import { semanticsCall } from '../utils/dataSemantics.js'
 import { channelReading, operatorReading } from '../utils/semanticReading.js'
@@ -137,7 +143,25 @@ import { formatTaskResult } from '../utils/taskResult.js'
 import { taskExecutionPolicy } from '../utils/taskExecution.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import JobEditor from '../components/JobEditor.vue'
+import Jobs from './Jobs.vue'
+const saveJobVisible = ref(false)
 const router = useRouter()
+const route = useRoute()
+const activeSheet = computed({
+  get: () => route.query.tab === 'jobs' ? 'jobs' : 'history',
+  set: tab => router.replace({ query: { ...route.query, tab: tab === 'jobs' ? 'jobs' : undefined } })
+})
+const jobsView = ref(null)
+async function showSavedJob(job) {
+  await router.replace({ query: { ...route.query, tab: 'jobs' } })
+  await nextTick()
+  await jobsView.value.open(job)
+}
+const historySearch = ref(''), historyQuery = ref(''), historyPage = ref(1), historyTotal = ref(0)
+function searchHistory() { historyQuery.value = historySearch.value.trim(); historyPage.value = 1; loadTasks() }
+function changeHistoryPage(page) { historyPage.value = page; loadTasks() }
+let historyGeneration = 0
 const sqlText = ref(''), historyError = ref(''), operationError = ref(''), retryOperation = shallowRef(null)
 const executeMode = ref('sync')
 const executing = ref(false)
@@ -160,6 +184,7 @@ const resultDialogVisible = ref(false)
 const dialogResult = ref(null)
 const resultLoadingId = ref('')
 const currentTaskId = ref('')
+const currentTaskKind = ref('batch')
 let pollTimer = null
 let analyzeTimer = null
 let analyzeSeq = 0
@@ -425,6 +450,7 @@ const executeSQL = async () => {
       return
     }
     executeMode.value = taskExecutionPolicy(analysis, executeMode.value).mode
+    currentTaskKind.value = analysis.task_kind === 'batch' ? 'batch' : 'stream'
     const sqls = Array.isArray(analysis?.statements) ? analysis.statements : []
     if (sqls.length === 0) {
       throw new Error('SQL 文本为空或无法解析')
@@ -526,26 +552,25 @@ const fillStreamDemoSql = () => {
 }
 
 const loadTasks = async () => {
-  loading.value = true; historyError.value = ''
+  const listGeneration = ++historyGeneration
+  loading.value = true
   try {
-    const res = await api.getTasks()
-    const payload = res.data || {}
-    const rawTasks = Array.isArray(payload) ? payload : (payload.items || [])
-    tasks.value = await syncActiveStreamTaskStatuses(rawTasks)
-    const hasActiveTask = tasks.value.some(t => !isTerminal(t.status))
-    if (hasActiveTask) {
-      startPolling()
-    } else {
-      stopPolling()
+    const res = await api.getTasks({ page: historyPage.value, page_size: 20, search: historyQuery.value })
+    const rows = await syncActiveStreamTaskStatuses(res.data)
+    if (listGeneration !== historyGeneration) return
+    tasks.value = rows; historyTotal.value = res.total; historyError.value = ''
+    const lastPage = Math.max(1, Math.ceil(res.total / 20))
+    if (historyPage.value > lastPage) {
+      historyPage.value = lastPage
+      return await loadTasks()
     }
     if (currentTaskId.value) {
       const taskId = currentTaskId.value, generation = executionGeneration
-      const current = tasks.value.find(t => (t.id || t.task_id) === currentTaskId.value)
-      if (current && isTerminal(current.status)) {
-        if ((current.task_kind || '') === 'stream') {
-          const statusRes = await api.getStreamTaskStatus(currentTaskId.value)
-          if (taskId !== currentTaskId.value || generation !== executionGeneration) return
-          const statusPayload = statusRes?.data || {}
+      const stream = currentTaskKind.value === 'stream'
+      const statusPayload = (await (stream ? api.getStreamTaskStatus(taskId) : api.getTaskResult(taskId))).data
+      if (taskId !== currentTaskId.value || generation !== executionGeneration) return
+      if (isTerminal(statusPayload.status)) {
+        if (stream) {
           const runtimeKind = statusPayload.runtime_kind || 'single'
           const groupMode = statusPayload.group_mode || ''
           const runtimeStatus = statusPayload.runtime_status || statusPayload.status || 'unknown'
@@ -557,17 +582,17 @@ const loadTasks = async () => {
             message: `流任务已结束 · ${runtimeStatus}`, details: { task_id: taskId, runtime_kind: runtimeKind, group_mode: groupMode, node_count: nodeCount, share_set_count: shareSetCount }
           }
         } else {
-          const resultRes = await api.getTaskResult(currentTaskId.value)
-          if (taskId !== currentTaskId.value || generation !== executionGeneration) return
-          currentResult.value = formatTaskResult(resultRes.data)
+          currentResult.value = formatTaskResult(statusPayload)
         }
         currentTaskId.value = ''
       }
     }
+    if (currentTaskId.value || tasks.value.some(t => !isTerminal(t.status))) startPolling()
+    else stopPolling()
   } catch (error) {
-    historyError.value = parseApiError(error)
+    if (listGeneration === historyGeneration) historyError.value = parseApiError(error)
   } finally {
-    loading.value = false
+    if (listGeneration === historyGeneration) loading.value = false
   }
 }
 
@@ -718,10 +743,12 @@ watch(sqlText, () => {
   executionGeneration++; executing.value = false
   scheduleSqlAnalyze()
 })
+watch(activeSheet, sheet => { if (sheet === 'history') loadTasks() })
 
 onUnmounted(() => {
   descriptionReader?.close()
   executionGeneration++
+  historyGeneration++
   stopPolling()
   if (analyzeTimer) {
     clearTimeout(analyzeTimer)
@@ -732,6 +759,7 @@ onUnmounted(() => {
 
 <style scoped>
 .tasks {
+  min-width: 0;
 }
 
 .page-title {
@@ -749,13 +777,18 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
+
+.header-actions .el-button + .el-button { margin-left: 0; }
 
 .sql-textarea {
   font-family: 'Courier New', monospace;
@@ -790,7 +823,9 @@ onUnmounted(() => {
   margin: 10px 0;
 }
 
-.tasks-history {
-  margin-top: 20px;
-}
+.task-lists { min-width: 0; }
+.history-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.history-toolbar .el-input { width: min(280px, 100%); }
+.history-toolbar .el-button + .el-button { margin-left: 0; }
+.tasks-history .el-pagination { margin-top: 16px; max-width: 100%; overflow-x: auto; }
 </style>

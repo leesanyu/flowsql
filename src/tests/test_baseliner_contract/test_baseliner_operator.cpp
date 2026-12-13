@@ -165,11 +165,12 @@ void ArrowPath() {
     auto owner = std::make_shared<Loaded>(q);
     auto* policy = dynamic_cast<IBlockTransformExecutionPolicyProvider*>(owner->provider);
     assert(policy);
-    bool async = true;
-    assert(policy->RequiresAsyncExecution(With(json).c_str(), "sqlite.t4", &async) == 0 && !async);
-    assert(policy->RequiresAsyncExecution(With(json).c_str(), "sqlite.wrong", &async) != 0);
+    BlockTransformExecutionPolicy execution_policy;
+    assert(policy->DescribeExecution(With(json).c_str(), "sqlite.t4", &execution_policy) == 0 &&
+           !execution_policy.requires_async && !execution_policy.continuous);
+    assert(policy->DescribeExecution(With(json).c_str(), "sqlite.wrong", &execution_policy) != 0);
     auto before = q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson);
-    assert(policy->RequiresAsyncExecution(R"({"config":"config.t4@1"})", "sqlite.t4", &async) == 0);
+    assert(policy->DescribeExecution(R"({"config":"config.t4@1"})", "sqlite.t4", &execution_policy) == 0);
     assert(before == q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson));
     const int lookups = q.lookups;
     auto exact = Task(owner, R"({"config":"config.t4@1"})");
@@ -325,11 +326,12 @@ void PollPolicyAndProgress() {
                std::strlen(",\"consistency\":\"consistent_snapshot\""));
     Querier q;
     auto owner = std::make_shared<Loaded>(q);
-    bool async = false;
+    BlockTransformExecutionPolicy execution_policy;
     auto with = With(text);
     auto* policy = dynamic_cast<IBlockTransformExecutionPolicyProvider*>(owner->provider);
     const auto before = q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson);
-    assert(policy->RequiresAsyncExecution(with.c_str(), "sqlite.t4", &async) == 0 && async);
+    assert(policy->DescribeExecution(with.c_str(), "sqlite.t4", &execution_policy) == 0 &&
+           execution_policy.requires_async && execution_policy.continuous);
     assert(before == q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson));
     auto task = Task(owner, with);
     assert(dynamic_cast<IBlockTransformInputSourceTask*>(task.get())->BindInputSource("sqlite.t4") == 0);
@@ -605,8 +607,9 @@ void ModelOutputTaskPath() {
     parsed.Parse(normalized.c_str());
     assert(std::string(parsed["model_output"].GetString()) == "dataframe.models");
     assert(std::string(parsed["parameters"].GetString()) == json);
-    bool async = true;
-    assert(policy->RequiresAsyncExecution(with.c_str(), "sqlite.t4", &async) == 0 && !async);
+    BlockTransformExecutionPolicy execution_policy;
+    assert(policy->DescribeExecution(with.c_str(), "sqlite.t4", &execution_policy) == 0 &&
+           !execution_policy.requires_async && !execution_policy.continuous);
     for (int scenario = 0; scenario < 7; ++scenario) {
         auto task = Task(owner, with);
         auto* models = dynamic_cast<IBlockTransformModelOutputTask*>(task.get());

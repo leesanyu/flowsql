@@ -55,6 +55,7 @@ add_dependencies(${PROJECT_NAME}
     flowsql_catalog
     flowsql_binaddon
     flowsql_scheduler
+    flowsql_task
     flowsql_database
     flowsql_npi
     flowsql_npm_basic

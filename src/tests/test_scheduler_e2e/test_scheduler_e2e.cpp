@@ -1,7 +1,10 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 
+#include <framework/interfaces/iblock_stream_channel_descriptor.h>
+#include <framework/interfaces/itask_store.h>
 #include <tests/common/packet_family_test_support.h>
+#include <common/channel_dataset.hpp>
 
 #include <unistd.h>
 #include <cassert>
@@ -632,13 +635,15 @@ class DatabaseInputProbe final : public IBlockTransformTask,
 class DatabaseInputProvider final : public IBlockTransformOperator, public IBlockTransformExecutionPolicyProvider {
  public:
     DatabaseInputTrace trace;
-    int RequiresAsyncExecution(const char* with, const char* source, bool* output) const override {
+    int DescribeExecution(const char* with, const char* source, BlockTransformExecutionPolicy* output) const override {
         ASSERT_EQ(std::string(source), "sqlite.local");
         rapidjson::Document config;
         config.Parse(with);
         if (config.HasParseError() || !config.IsObject()) return EINVAL;
-        *output =
+        output->continuous =
             config.HasMember("mode") && config["mode"].IsString() && std::string(config["mode"].GetString()) == "poll";
+        output->requires_async = output->continuous || (config.HasMember("mode") &&
+                                                        std::string(config["mode"].GetString()) == "finite_async");
         return 0;
     }
     std::string Category() const override { return "test"; }
@@ -873,9 +878,18 @@ static std::vector<uint8_t> MakeSchedulerE2eIcmpCapture() {
         false, {{1, 100, MakeSchedulerE2eIcmpPacket(false)}, {1, 200, MakeSchedulerE2eIcmpPacket(true)}});
 }
 
-class SchedulerCaptureFixture final : public IBlockStreamFactory, public IBlockStreamReaderFactory {
+class SchedulerCaptureFixture final : public IBlockStreamFactory,
+                                      public IBlockStreamReaderFactory,
+                                      public IBlockStreamChannelDescriptor {
  public:
     enum class Mode { kNormal, kSourceError, kCancelled, kReleaseError, kInvalidPacket };
+    void DescribeChannelTypes(std::function<void(const BlockStreamChannelTypeDescriptor&)> callback) const override {
+        BlockStreamChannelTypeDescriptor descriptor;
+        descriptor.channel_type = "capturetest";
+        descriptor.is_finite = false;
+        callback(descriptor);
+    }
+
     class Source final : public IBlockStreamChannel {
      public:
         const char* Category() override { return "capturetest"; }
@@ -1504,8 +1518,13 @@ class ParallelPassthroughStreamOperator final : public IOperator, public IStream
 
 struct ParameterCaptureStreamState {
     void Record(const char* with_params_json) {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::unique_lock<std::mutex> guard(mutex);
         with_params.emplace_back(with_params_json ? with_params_json : "");
+        if (block_init) {
+            init_entered = true;
+            cv.notify_all();
+            ASSERT_TRUE(cv.wait_for(guard, std::chrono::seconds(5), [&] { return !block_init; }));
+        }
     }
 
     std::vector<std::string> Snapshot() const {
@@ -1519,6 +1538,9 @@ struct ParameterCaptureStreamState {
     }
 
     mutable std::mutex mutex;
+    std::condition_variable cv;
+    bool block_init = false;
+    bool init_entered = false;
     std::vector<std::string> with_params;
 };
 
@@ -1976,11 +1998,13 @@ int main() {
     loader->Regist(IID_BLOCK_TRANSFORM_OPERATOR, &managed_transform);
     loader->Regist(IID_BLOCK_STREAM_FACTORY, static_cast<IBlockStreamFactory*>(&capture_fixture));
     loader->Regist(IID_BLOCK_STREAM_READER_FACTORY, static_cast<IBlockStreamReaderFactory*>(&capture_fixture));
+    loader->Regist(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, static_cast<IBlockStreamChannelDescriptor*>(&capture_fixture));
     loader->Regist(IID_FLOW_LABELING_PROVIDER, static_cast<IFlowLabelingProvider*>(&http1_labeling));
     const char* libs[] = {
         "libflowsql_config_channel.so", "libflowsql_database.so", "libflowsql_builtin.so",
         "libflowsql_catalog.so",        "libflowsql_npi.so",      "libflowsql_pcapfile.so",
         "libflowsql_scheduler.so",      "libflowsql_binaddon.so", "libflowsql_stream.so",
+        "libflowsql_task.so",
     };
     std::string db_opt = "type=sqlite;name=local;path=" + db_path.string();
     std::string catalog_opt = "data_dir=" + data_dir.string() + ";operator_db_path=" + operator_db_path.string();
@@ -1989,10 +2013,11 @@ int main() {
         "operator_db_path=" + operator_db_path.string() + ";upload_dir=" + binaddon_upload_dir.string();
     std::string stream_opt = "config_file=" + stream_cfg.string() + ";db_path=" + stream_meta_db.string();
     std::string config_opt = "db_path=" + (data_dir / "contract_config.db").string();
-    const char* opts[] = {config_opt.c_str(), db_opt.c_str(), nullptr, catalog_opt.c_str(),
-                          npi_opt.c_str(),    nullptr,        nullptr, binaddon_opt.c_str(),
-                          stream_opt.c_str()};
-    ASSERT_EQ(loader->Load(get_absolute_process_path(), libs, opts, 9), 0);
+    std::string task_opt = "db_path=" + (data_dir / "tasks.db").string();
+    const char* opts[] = {config_opt.c_str(), db_opt.c_str(),  nullptr, catalog_opt.c_str(),
+                          npi_opt.c_str(),    nullptr,         nullptr, binaddon_opt.c_str(),
+                          stream_opt.c_str(), task_opt.c_str()};
+    ASSERT_EQ(loader->Load(get_absolute_process_path(), libs, opts, 10), 0);
     std::puts("[INFO] plugins loaded");
 
     IProtocol* npi_protocol = nullptr;
@@ -2321,6 +2346,46 @@ int main() {
         const std::string task_id = ParseTaskId(rsp);
         ASSERT_TRUE(!task_id.empty());
         ASSERT_EQ(stream_stop("/scheduler/stream/stop", MakeTaskReq(task_id), rsp), error::OK);
+        rapidjson::Document identified;
+        identified.Parse(MakeStreamReq(stream_sql).c_str());
+        identified.AddMember("runtime_task_id", "durable_stream_identity", identified.GetAllocator());
+        rapidjson::StringBuffer identified_body;
+        rapidjson::Writer<rapidjson::StringBuffer> identified_writer(identified_body);
+        identified.Accept(identified_writer);
+        ASSERT_EQ(stream_exec("/scheduler/stream/execute", identified_body.GetString(), rsp), error::OK);
+        ASSERT_EQ(ParseTaskId(rsp), "durable_stream_identity");
+        ASSERT_EQ(stream_exec("/scheduler/stream/execute", identified_body.GetString(), rsp), error::CONFLICT);
+        ASSERT_EQ(stream_stop("/scheduler/stream/stop", MakeTaskReq("durable_stream_identity"), rsp), error::OK);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->block_init = true;
+        }
+        const std::string in_flight_body =
+            std::string(identified_body.GetString())
+                .replace(std::string(identified_body.GetString()).find("durable_stream_identity"),
+                         std::string("durable_stream_identity").size(), "durable_stream_initializing");
+        int submit_rc = error::INTERNAL_ERROR;
+        std::string submit_reply;
+        std::thread submitter(
+            [&] { submit_rc = stream_exec("/scheduler/stream/execute", in_flight_body, submit_reply); });
+        {
+            std::unique_lock<std::mutex> lock(state->mutex);
+            ASSERT_TRUE(state->cv.wait_for(lock, std::chrono::seconds(3), [&] { return state->init_entered; }));
+        }
+        ASSERT_EQ(stream_status("/scheduler/stream/status", MakeTaskReq("durable_stream_initializing"), rsp),
+                  error::UNAVAILABLE);
+        ASSERT_EQ(stream_exec("/scheduler/stream/execute", in_flight_body, rsp), error::CONFLICT);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->block_init = false;
+            state->cv.notify_all();
+        }
+        submitter.join();
+        ASSERT_EQ(submit_rc, error::OK);
+        ASSERT_EQ(ParseTaskId(submit_reply), "durable_stream_initializing");
+        ASSERT_EQ(stream_status("/scheduler/stream/status", MakeTaskReq("durable_stream_initializing"), rsp),
+                  error::OK);
+        ASSERT_EQ(stream_stop("/scheduler/stream/stop", MakeTaskReq("durable_stream_initializing"), rsp), error::OK);
         const auto captured = state->Snapshot();
         ASSERT_TRUE(!captured.empty());
         for (const auto& encoded : captured) {
@@ -2361,7 +2426,10 @@ int main() {
         rapidjson::Document completed;
         completed.Parse(rsp.c_str());
         ASSERT_TRUE(!completed.HasParseError() && completed.IsObject());
-        ASSERT_EQ(completed.MemberCount(), rapidjson::SizeType(4));
+        ASSERT_EQ(completed.MemberCount(), rapidjson::SizeType(7));
+        ASSERT_TRUE(completed["semantic_context"].IsObject());
+        ASSERT_EQ(completed["result_columns"].Size(), rapidjson::SizeType(26));
+        ASSERT_EQ(completed["result_col_count"].GetInt(), 26);
         ASSERT_TRUE(!completed.HasMember("data"));
         ASSERT_TRUE(completed.HasMember("status") && completed["status"].IsString());
         ASSERT_EQ(std::string(completed["status"].GetString()), "completed");
@@ -2482,7 +2550,9 @@ int main() {
         rapidjson::Document completed;
         completed.Parse(rsp.c_str());
         ASSERT_TRUE(!completed.HasParseError() && completed.IsObject());
-        ASSERT_EQ(completed.MemberCount(), rapidjson::SizeType(5));
+        ASSERT_EQ(completed.MemberCount(), rapidjson::SizeType(7));
+        ASSERT_TRUE(completed["semantic_context"].IsObject());
+        ASSERT_TRUE(completed["result_columns"].IsArray());
         ASSERT_TRUE(completed["contract_checks"].IsArray());
         ASSERT_EQ(completed["contract_checks"].Size(), rapidjson::SizeType(2));
         for (const auto& check : completed["contract_checks"].GetArray()) {
@@ -2822,73 +2892,110 @@ int main() {
         const auto status_batch = FindRouteHandler(loader, "POST", "/scheduler/batch/status");
         const auto stop_batch = FindRouteHandler(loader, "POST", "/scheduler/batch/stop");
         ASSERT_TRUE(submit_batch && status_batch && stop_batch);
+        const auto create_job = FindRouteHandler(loader, "POST", "/tasks/jobs/create");
+        const auto start_job = FindRouteHandler(loader, "POST", "/tasks/jobs/start");
+        const auto stop_job = FindRouteHandler(loader, "POST", "/tasks/jobs/stop");
+        const auto cancel_job = FindRouteHandler(loader, "POST", "/tasks/jobs/cancel");
+        auto* task_store = static_cast<ITaskStore*>(loader->First(IID_TASK_STORE));
+        ASSERT_TRUE(create_job && start_job && stop_job && cancel_job && task_store);
         capture_fixture.endless = true;
-        for (const bool cancel : {false, true}) {
-            const std::string task_id = cancel ? "npm-periodic-cancel" : "npm-periodic-stop";
-            rapidjson::Document request;
-            request.SetObject();
-            request.AddMember("runtime_task_id", rapidjson::Value(task_id.c_str(), request.GetAllocator()),
-                              request.GetAllocator());
-            const auto sql = live_base + " INTO sqlite.local";
-            request.AddMember("sql_text", rapidjson::Value(sql.c_str(), request.GetAllocator()),
-                              request.GetAllocator());
-            rapidjson::StringBuffer submit_body;
-            rapidjson::Writer<rapidjson::StringBuffer> submit_writer(submit_body);
-            request.Accept(submit_writer);
-            const int readers_before = capture_fixture.release_calls;
-            const int blocks_before = capture_fixture.release_blocks;
-            ASSERT_EQ(submit_batch("/scheduler/batch/submit", submit_body.GetString(), rsp), error::OK);
-            const std::string identity_body = "{\"runtime_task_id\":\"" + task_id + "\"}";
-            std::string run_id;
-            rapidjson::Document running;
-            for (int attempt = 0; attempt < 500; ++attempt) {
-                ASSERT_EQ(status_batch("/scheduler/batch/status", identity_body, rsp), error::OK);
-                running.Parse(rsp.c_str());
-                ASSERT_TRUE(!running.HasParseError());
-                ASSERT_TRUE(std::string(running["status"].GetString()) != "failed");
-                if (running.HasMember("managed_result") && running["managed_result"].HasMember("run_id")) {
-                    run_id = running["managed_result"]["run_id"].GetString();
-                    if (capture_fixture.release_blocks >= blocks_before + 4) break;
+        for (const bool durable : {false, true})
+            for (const bool cancel : {false, true}) {
+                std::string task_id = cancel ? "npm-periodic-cancel" : "npm-periodic-stop";
+                std::string job_id;
+                rapidjson::Document request;
+                request.SetObject();
+                request.AddMember("runtime_task_id", rapidjson::Value(task_id.c_str(), request.GetAllocator()),
+                                  request.GetAllocator());
+                const auto sql = live_base + " INTO sqlite.local";
+                request.AddMember("sql_text", rapidjson::Value(sql.c_str(), request.GetAllocator()),
+                                  request.GetAllocator());
+                rapidjson::StringBuffer submit_body;
+                rapidjson::Writer<rapidjson::StringBuffer> submit_writer(submit_body);
+                request.Accept(submit_writer);
+                const int readers_before = capture_fixture.release_calls;
+                const int blocks_before = capture_fixture.release_blocks;
+                if (durable) {
+                    dataset::Json definition(rapidjson::kObjectType);
+                    dataset::Set(definition, "name", task_id, definition.GetAllocator());
+                    dataset::Set(definition, "sql_text", sql, definition.GetAllocator());
+                    ASSERT_EQ(create_job("", dataset::Encode(definition), rsp), error::OK);
+                    dataset::Json saved;
+                    saved.Parse(rsp.c_str());
+                    job_id = dataset::Get(saved, "job_id");
+                    ASSERT_EQ(start_job("", "{\"job_id\":\"" + job_id + "\",\"revision\":1}", rsp), error::OK);
+                    saved.Parse(rsp.c_str());
+                    task_id = dataset::Get(saved, "task_id");
+                } else {
+                    ASSERT_EQ(submit_batch("/scheduler/batch/submit", submit_body.GetString(), rsp), error::OK);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const std::string identity_body = "{\"runtime_task_id\":\"" + task_id + "\"}";
+                std::string run_id;
+                rapidjson::Document running;
+                for (int attempt = 0; attempt < 500; ++attempt) {
+                    ASSERT_EQ(status_batch("/scheduler/batch/status", identity_body, rsp), error::OK);
+                    running.Parse(rsp.c_str());
+                    ASSERT_TRUE(!running.HasParseError());
+                    ASSERT_TRUE(std::string(running["status"].GetString()) != "failed");
+                    if (running.HasMember("managed_result") && running["managed_result"].HasMember("run_id")) {
+                        run_id = running["managed_result"]["run_id"].GetString();
+                        if (capture_fixture.release_blocks >= blocks_before + 4) break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                ASSERT_TRUE(!run_id.empty());
+                ASSERT_EQ(std::string(running["status"].GetString()), "running");
+                ASSERT_EQ(std::string(running["managed_result"]["entities"][0]["history_relation"].GetString()),
+                          "npm_basic_ipv4_history");
+                auto prefix = query_history(run_id, "npm_running_prefix");
+                for (int attempt = 0; prefix->num_rows() != 3 && attempt < 100; ++attempt) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    prefix = query_history(run_id, "npm_running_prefix");
+                }
+                ASSERT_EQ(prefix->num_rows(), 3);
+                for (int64_t row = 0; row < prefix->num_rows(); ++row) {
+                    ASSERT_EQ(prefix->GetColumnByName("is_final")->GetScalar(row).ValueOrDie()->ToString(), "false");
+                    ASSERT_EQ(prefix->GetColumnByName("__npm_run_status")->GetScalar(row).ValueOrDie()->ToString(),
+                              "writing");
+                }
+                const std::string stop_body =
+                    "{\"runtime_task_id\":\"" + task_id + "\",\"mode\":\"" + (cancel ? "cancel" : "stop") + "\"}";
+                if (durable) {
+                    const auto control = cancel ? cancel_job : stop_job;
+                    ASSERT_EQ(control("", "{\"job_id\":\"" + job_id + "\",\"task_id\":\"" + task_id + "\"}", rsp),
+                              error::OK);
+                } else {
+                    ASSERT_EQ(stop_batch("/scheduler/batch/stop", stop_body, rsp), error::OK);
+                }
+                for (int attempt = 0; attempt < 500; ++attempt) {
+                    ASSERT_EQ(status_batch("/scheduler/batch/status", identity_body, rsp), error::OK);
+                    running.Parse(rsp.c_str());
+                    const std::string status = running["status"].GetString();
+                    if (status != "running" && status != "stopping") break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                ASSERT_EQ(std::string(running["status"].GetString()), cancel ? "cancelled" : "stopped");
+                if (durable) {
+                    TaskRecord persisted;
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    do {
+                        ASSERT_EQ(task_store->GetTask(task_id, &persisted), 0);
+                        if (persisted.status == (cancel ? TaskStatus::kCancelled : TaskStatus::kStopped)) break;
+                        ASSERT_TRUE(std::chrono::steady_clock::now() < deadline);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    } while (true);
+                }
+                auto history = query_history(run_id, "npm_stopped_history");
+                ASSERT_EQ(history->num_rows(), cancel ? 3 : 4);
+                for (int64_t row = 0; row < history->num_rows(); ++row) {
+                    ASSERT_EQ(history->GetColumnByName("__npm_run_status")->GetScalar(row).ValueOrDie()->ToString(),
+                              cancel ? "incomplete" : "completed");
+                    const auto final = history->GetColumnByName("is_final")->GetScalar(row).ValueOrDie()->ToString();
+                    ASSERT_EQ(final, !cancel && row == 3 ? "true" : "false");
+                }
+                ASSERT_EQ(capture_fixture.release_calls, readers_before + 1);
+                ASSERT_EQ(capture_fixture.release_blocks.load(), blocks_before + 4);
             }
-            ASSERT_TRUE(!run_id.empty());
-            ASSERT_EQ(std::string(running["status"].GetString()), "running");
-            ASSERT_EQ(std::string(running["managed_result"]["entities"][0]["history_relation"].GetString()),
-                      "npm_basic_ipv4_history");
-            auto prefix = query_history(run_id, "npm_running_prefix");
-            for (int attempt = 0; prefix->num_rows() != 3 && attempt < 100; ++attempt) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                prefix = query_history(run_id, "npm_running_prefix");
-            }
-            ASSERT_EQ(prefix->num_rows(), 3);
-            for (int64_t row = 0; row < prefix->num_rows(); ++row) {
-                ASSERT_EQ(prefix->GetColumnByName("is_final")->GetScalar(row).ValueOrDie()->ToString(), "false");
-                ASSERT_EQ(prefix->GetColumnByName("__npm_run_status")->GetScalar(row).ValueOrDie()->ToString(),
-                          "writing");
-            }
-            const std::string stop_body =
-                "{\"runtime_task_id\":\"" + task_id + "\",\"mode\":\"" + (cancel ? "cancel" : "stop") + "\"}";
-            ASSERT_EQ(stop_batch("/scheduler/batch/stop", stop_body, rsp), error::OK);
-            for (int attempt = 0; attempt < 500; ++attempt) {
-                ASSERT_EQ(status_batch("/scheduler/batch/status", identity_body, rsp), error::OK);
-                running.Parse(rsp.c_str());
-                const std::string status = running["status"].GetString();
-                if (status != "running" && status != "stopping") break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            ASSERT_EQ(std::string(running["status"].GetString()), cancel ? "cancelled" : "stopped");
-            auto history = query_history(run_id, "npm_stopped_history");
-            ASSERT_EQ(history->num_rows(), cancel ? 3 : 4);
-            for (int64_t row = 0; row < history->num_rows(); ++row) {
-                ASSERT_EQ(history->GetColumnByName("__npm_run_status")->GetScalar(row).ValueOrDie()->ToString(),
-                          cancel ? "incomplete" : "completed");
-                const auto final = history->GetColumnByName("is_final")->GetScalar(row).ValueOrDie()->ToString();
-                ASSERT_EQ(final, !cancel && row == 3 ? "true" : "false");
-            }
-            ASSERT_EQ(capture_fixture.release_calls, readers_before + 1);
-            ASSERT_EQ(capture_fixture.release_blocks.load(), blocks_before + 4);
-        }
         capture_fixture.endless = false;
         capture_fixture.timeline = {1'000'000'001, 1'030'000'001};
         capture_fixture.batch_size = 2;
@@ -3828,7 +3935,7 @@ int main() {
         ASSERT_TRUE(batch_doc.HasMember("task_kind") && batch_doc["task_kind"].IsString());
         ASSERT_EQ(std::string(batch_doc["task_kind"].GetString()), "batch");
 
-        for (const auto& mode : {"snapshot", "poll"}) {
+        for (const auto& mode : {"snapshot", "poll", "finite_async"}) {
             const int before_created = database_input_provider.trace.created;
             const int before_released = database_input_provider.trace.task_released;
             ASSERT_EQ(
@@ -3840,7 +3947,20 @@ int main() {
             rapidjson::Document policy;
             policy.Parse(rsp.c_str());
             ASSERT_TRUE(!policy.HasParseError() && policy.HasMember("requires_async"));
-            ASSERT_EQ(policy["requires_async"].GetBool(), std::string(mode) == "poll");
+            ASSERT_EQ(policy["requires_async"].GetBool(), std::string(mode) != "snapshot");
+            ASSERT_EQ(database_input_provider.trace.created, before_created);
+            ASSERT_EQ(database_input_provider.trace.task_released, before_released);
+            auto durable_request =
+                MakeReq(std::string("SELECT * FROM sqlite.local USING test.database_input WITH mode='") + mode +
+                        "' INTO dataframe.classify_db");
+            durable_request.insert(durable_request.size() - 1, ",\"require_continuous\":true");
+            ASSERT_EQ(sql_classify("/scheduler/sql/classify", durable_request, rsp),
+                      std::string(mode) == "poll" ? error::OK : error::BAD_REQUEST);
+            if (std::string(mode) == "poll") {
+                rapidjson::Document durable;
+                durable.Parse(rsp.c_str());
+                ASSERT_TRUE(durable["continuous"].GetBool() && durable["bindings"].IsObject());
+            }
             ASSERT_EQ(database_input_provider.trace.created, before_created);
             ASSERT_EQ(database_input_provider.trace.task_released, before_released);
         }
@@ -3855,6 +3975,19 @@ int main() {
         ASSERT_TRUE(!stream_doc.HasParseError() && stream_doc.IsObject());
         ASSERT_TRUE(stream_doc.HasMember("task_kind") && stream_doc["task_kind"].IsString());
         ASSERT_EQ(std::string(stream_doc["task_kind"].GetString()), "stream");
+        ASSERT_EQ(activate("/operators/activate", R"({"name":"builtin.passthrough_stream"})", rsp), error::OK);
+        const auto polls_before = capture_fixture.poll_capture_calls;
+        for (const auto& entry : std::vector<std::pair<std::string, int>>{
+                 {"SELECT * FROM sqlite.local.src", error::BAD_REQUEST},
+                 {"SELECT * FROM capturetest.live INTO dataframe.durable_packets", error::OK},
+                 {"SELECT * FROM tcp_session_mock.tcp_src USING builtin.tcp_service_merge_stream INTO dataframe.probe",
+                  error::BAD_REQUEST},
+                 {"SELECT * FROM ring.in USING builtin.passthrough_stream INTO dataframe.durable_probe", error::OK}}) {
+            auto request = MakeReq(entry.first);
+            request.insert(request.size() - 1, ",\"require_continuous\":true");
+            ASSERT_EQ(sql_classify("/scheduler/sql/classify", request, rsp), entry.second);
+        }
+        ASSERT_EQ(capture_fixture.poll_capture_calls, polls_before);
     }
     std::puts("[PASS] T17a");
 
@@ -6884,6 +7017,8 @@ int main() {
         std::unique_lock<std::mutex> lock(unload_gate->mutex);
         ASSERT_TRUE(unload_gate->cv.wait_for(lock, std::chrono::seconds(3), [&] { return unload_gate->entered; }));
     }
+    auto query_after_stop = FindRouteHandler(loader, "POST", "/scheduler/stream/status");
+    auto batch_query_after_stop = FindRouteHandler(loader, "POST", "/scheduler/batch/status");
     exec = fnRouterHandler();
     stream_exec = fnRouterHandler();
     stream_stop = fnRouterHandler();
@@ -6901,6 +7036,14 @@ int main() {
     delete_operator = fnRouterHandler();
     upsert_batch = fnRouterHandler();
     loader->StopAll();
+    std::string stopped_query;
+    ASSERT_EQ(query_after_stop("/scheduler/stream/status", MakeTaskReq("shutdown_probe"), stopped_query),
+              error::UNAVAILABLE);
+    ASSERT_EQ(
+        batch_query_after_stop("/scheduler/batch/status", R"({"runtime_task_id":"shutdown_probe"})", stopped_query),
+        error::UNAVAILABLE);
+    query_after_stop = fnRouterHandler();
+    batch_query_after_stop = fnRouterHandler();
     ASSERT_TRUE(unload_gate->cancelled);
     ASSERT_EQ(database_input_provider.trace.task_released, 1);
     ASSERT_EQ(database_input_provider.trace.flushed, 0);

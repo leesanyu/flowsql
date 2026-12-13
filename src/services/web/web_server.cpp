@@ -676,6 +676,16 @@ int WebServer::Init(const std::string& db_path) {
         res.status = ConfigHttpStatus(rc);
         res.set_content(rsp, "application/json");
     });
+    for (const std::string operation :
+         {"create", "list", "detail", "update", "start", "stop", "cancel", "runs", "delete"}) {
+        server_.Post("/api/tasks/jobs/" + operation, [this, operation](const auto& request, auto& response) {
+            std::string body;
+            const auto rc =
+                ProxyPostJson(scheduler_host_, scheduler_port_, "/tasks/jobs/" + operation, request.body, &body);
+            response.status = ConfigHttpStatus(rc);
+            response.set_content(body, "application/json");
+        });
+    }
     server_.Post("/api/tasks/batch/execute", [this](const httplib::Request& req, httplib::Response& res) {
         std::string rsp;
         int32_t rc = HandleBatchExecuteTask("", req.body, rsp);
@@ -1165,6 +1175,13 @@ void WebServer::EnumApiRoutes(std::function<void(const RouteItem&)> cb) {
     cb({"POST", "/api/operators/update", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleUpdateOperator(u, req, rsp);
         }});
+    for (const std::string operation :
+         {"create", "list", "detail", "update", "start", "stop", "cancel", "runs", "delete"}) {
+        cb({"POST", "/api/tasks/jobs/" + operation,
+            [this, operation](const auto&, const auto& request, auto& response) {
+                return ProxyPostJson(scheduler_host_, scheduler_port_, "/tasks/jobs/" + operation, request, &response);
+            }});
+    }
     cb({"POST", "/api/tasks/batch/execute", [this](const std::string& u, const std::string& req, std::string& rsp) {
             return HandleBatchExecuteTask(u, req, rsp);
         }});

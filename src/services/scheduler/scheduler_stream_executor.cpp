@@ -39,6 +39,7 @@
 #include <framework/interfaces/iblock_transform_model_output.h>
 #include <framework/interfaces/iblock_transform_result_output.h>
 #include <framework/interfaces/iblock_transform_source_config.h>
+#include <framework/interfaces/iconfig_channel_registry.h>
 #include <framework/interfaces/ikafka_connection_service.h>
 #include "framework/core/channel_adapter.h"
 #include "framework/core/dataframe.h"
@@ -3193,7 +3194,7 @@ int32_t SchedulerPlugin::ResolveStreamSink(const SqlStatement& stmt, SinkBinding
 
 int32_t SchedulerPlugin::BuildStreamExecutionPlan(const SqlStatement& stmt, const std::string& lease_owner_id,
                                                   bool skip_lease_acquire, StreamExecutionPlan* plan,
-                                                  std::string* err_rsp) {
+                                                  std::string* err_rsp, const std::string& runtime_task_id) {
     if (!plan || !err_rsp) return error::INTERNAL_ERROR;
     err_rsp->clear();
 
@@ -3285,7 +3286,7 @@ int32_t SchedulerPlugin::BuildStreamExecutionPlan(const SqlStatement& stmt, cons
     }
 
     plan->stmt = stmt;
-    plan->runtime_task_id = NextStreamTaskId();
+    plan->runtime_task_id = runtime_task_id;
     plan->lease_owner_id = lease_owner_id;
     plan->skip_lease_acquire = skip_lease_acquire;
     plan->parsed_ops = std::move(parsed_ops);
@@ -3477,10 +3478,24 @@ int32_t SchedulerPlugin::AcquireStreamExecutionLease(StreamExecutionPlan* plan, 
 }
 
 int32_t SchedulerPlugin::ExecuteStreamTask(const SqlStatement& stmt, std::string& rsp,
-                                           const std::string& lease_owner_id, bool skip_lease_acquire) {
+                                           const std::string& lease_owner_id, bool skip_lease_acquire,
+                                           const std::string& requested_id) {
+    const auto runtime_id = requested_id.empty() ? NextStreamTaskId() : requested_id;
+    {
+        std::lock_guard<std::mutex> lock(stream_tasks_mu_);
+        if (stream_tasks_.count(runtime_id) || !stream_submitting_.insert(runtime_id).second) {
+            rsp = BuildErrorJson("runtime_task_id already exists: " + runtime_id);
+            return error::CONFLICT;
+        }
+    }
+    const auto submission_guard =
+        std::unique_ptr<void, std::function<void(void*)>>(reinterpret_cast<void*>(1), [this, runtime_id](void*) {
+            std::lock_guard<std::mutex> lock(stream_tasks_mu_);
+            stream_submitting_.erase(runtime_id);
+        });
     StreamExecutionPlan plan;
     std::string err_rsp;
-    int32_t rc = BuildStreamExecutionPlan(stmt, lease_owner_id, skip_lease_acquire, &plan, &err_rsp);
+    int32_t rc = BuildStreamExecutionPlan(stmt, lease_owner_id, skip_lease_acquire, &plan, &err_rsp, runtime_id);
     if (rc != error::OK) {
         rsp = EnsureExecutionErrorJson(err_rsp, "build stream execution plan failed", ErrorCodeId::kSqlTextInvalid,
                                        ErrorStageId::kParse);
@@ -3687,7 +3702,7 @@ int32_t SchedulerPlugin::ExecuteStreamTask(const SqlStatement& stmt, std::string
 }
 
 int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::string* task_kind, std::string* err_rsp,
-                                             bool* requires_async) {
+                                             bool* requires_async, bool* continuous, std::string* bindings_json) {
     if (!task_kind || !err_rsp) return error::INTERNAL_ERROR;
     task_kind->clear();
     err_rsp->clear();
@@ -3721,7 +3736,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
         return error::BAD_REQUEST;
     }
 
-    bool operator_requires_async = false;
+    BlockTransformExecutionPolicy operator_policy;
     if (stmt.operators.size() == 1) {
         CppOperatorCapabilityLease lease;
         bool ambiguous = false;
@@ -3737,8 +3752,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
         if (policy) {
             const auto& params = stmt.operator_with_params.front();
             const auto with = MakeWithParamsJson(params);
-            if (policy->RequiresAsyncExecution(with.c_str(), stmt.sources.front().c_str(), &operator_requires_async) !=
-                0) {
+            if (policy->DescribeExecution(with.c_str(), stmt.sources.front().c_str(), &operator_policy) != 0) {
                 *err_rsp = BuildErrorJson("operator execution policy invalid");
                 return error::BAD_REQUEST;
             }
@@ -3747,7 +3761,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
     *task_kind = source_resolved.has_stream_source ? "stream" : "batch";
     if (requires_async) {
         *requires_async = (stmt.aggregation && stmt.aggregation->streaming) || source_resolved.has_stream_source ||
-                          operator_requires_async;
+                          operator_policy.requires_async;
         if (querier_ && !source_resolved.block_channels.empty()) {
             querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
                 static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
@@ -3762,6 +3776,114 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
                 return 0;
             });
         }
+    }
+    if (continuous) {
+        *continuous = operator_policy.continuous;
+        for (const auto& channel : source_resolved.stream_channels) *continuous = *continuous || !channel->IsFinite();
+        if (querier_)
+            querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
+                static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
+                    for (const auto& channel : source_resolved.block_channels)
+                        if (IEquals(channel->Category(), type.channel_type) && !type.is_finite) *continuous = true;
+                });
+                return 0;
+            });
+        if (!*continuous) {
+            *err_rsp = BuildErrorJson("有限输入或有限执行模式不能保存为长期任务");
+            return error::BAD_REQUEST;
+        }
+        if (source_resolved.has_stream_source && source_resolved.has_block_source) {
+            *err_rsp = BuildErrorJson("不能混合 Stream 与块式输入");
+            return error::BAD_REQUEST;
+        }
+        if (*task_kind == "stream" && (stmt.dest.empty() || stmt.operators.size() != 1)) {
+            *err_rsp = BuildErrorJson("单条持续 Stream 需要一个流式算子和 INTO 出口");
+            return error::BAD_REQUEST;
+        }
+        for (size_t i = 0; i < stmt.operators.size(); ++i) {
+            const auto& op = stmt.operators[i];
+            auto* catalog = querier_ ? static_cast<IOperatorCatalog*>(querier_->First(IID_OPERATOR_CATALOG)) : nullptr;
+            if (catalog && catalog->QueryStatus(op.category, op.name) == OperatorStatus::kDeactivated) {
+                *err_rsp = BuildErrorJson("算子未激活: " + op.category + "." + op.name);
+                return error::CONFLICT;
+            }
+            CppOperatorCapabilityLease lease;
+            bool ambiguous = false;
+            int traversal = 0;
+            const auto provider = FindBlockTransformOperator(op.category, op.name, &lease, &ambiguous, &traversal);
+            const auto instance = provider ? std::shared_ptr<IOperator>{} : FindOperator(op.category, op.name);
+            if (ambiguous || traversal || (!provider && !instance)) {
+                *err_rsp = BuildErrorJson("算子不存在或不可用: " + op.category + "." + op.name);
+                return error::BAD_REQUEST;
+            }
+            if (*task_kind == "stream" && !dynamic_cast<IStreamOperator*>(instance.get())) {
+                *err_rsp = BuildErrorJson("Stream 需要流式算子: " + op.category + "." + op.name);
+                return error::BAD_REQUEST;
+            }
+            auto* source_config =
+                provider.capability ? dynamic_cast<IBlockTransformSourceConfigProvider*>(provider.capability) : nullptr;
+            if (source_config) {
+                std::string normalized, reason;
+                if (source_config->NormalizeSourceConfig(MakeWithParamsJson(stmt.operator_with_params[i]).c_str(),
+                                                         stmt.sources.front().c_str(), &normalized, &reason) != 0) {
+                    *err_rsp = BuildErrorJson(reason);
+                    return error::BAD_REQUEST;
+                }
+            }
+        }
+        if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest)) {
+            std::shared_ptr<IChannel> owner;
+            auto* sink = FindChannel(stmt.dest, &owner);
+            std::string category, name, relation;
+            if (!sink && ParseDatabaseDestination(stmt.dest, &category, &name, &relation)) {
+                auto* leases = querier_ ? static_cast<IDatabaseChannelLeaseProvider*>(
+                                              querier_->First(IID_DATABASE_CHANNEL_LEASE_PROVIDER))
+                                        : nullptr;
+                if (leases) {
+                    owner = leases->AcquireChannel(category.c_str(), name.c_str());
+                    sink = owner.get();
+                }
+            }
+            if (!sink) {
+                *err_rsp = BuildErrorJson("出口不存在或不可用: " + stmt.dest);
+                return error::BAD_REQUEST;
+            }
+            if (auto* stream = dynamic_cast<IStreamChannel*>(sink);
+                stream && !IsSinkRoleAllowed(QueryStreamChannelRole(stream->Category(), stream->Name()))) {
+                *err_rsp = BuildErrorJson("Stream 出口角色不允许写入: " + stmt.dest);
+                return error::BAD_REQUEST;
+            }
+        }
+    }
+    if (bindings_json) {
+        using namespace dataset;
+        Json bindings(rapidjson::kObjectType);
+        auto& a = bindings.GetAllocator();
+        Value sources(rapidjson::kArrayType), operators(rapidjson::kArrayType);
+        for (const auto& source : source_resolved.resolved_sources) sources.PushBack(Value(source.c_str(), a), a);
+        for (size_t i = 0; i < stmt.operators.size(); ++i) {
+            Value op(rapidjson::kObjectType);
+            Set(op, "category", stmt.operators[i].category, a);
+            Set(op, "name", stmt.operators[i].name, a);
+            const auto found = stmt.operator_with_params[i].find("config");
+            if (found != stmt.operator_with_params[i].end() && found->second.rfind("config.", 0) == 0) {
+                auto* registry =
+                    querier_ ? static_cast<IConfigChannelRegistry*>(querier_->First(IID_CONFIG_CHANNEL_REGISTRY))
+                             : nullptr;
+                ConfigChannelSnapshot snapshot;
+                std::string reason;
+                if (!registry || registry->Resolve(found->second.c_str(), &snapshot, &reason) != 0) {
+                    *err_rsp = BuildErrorJson(reason.empty() ? "配置引用不可用" : reason);
+                    return error::BAD_REQUEST;
+                }
+                Set(op, "config_ref", found->second, a);
+                op.AddMember("config_revision", snapshot.revision, a);
+            }
+            operators.PushBack(op, a);
+        }
+        bindings.AddMember("sources", sources, a).AddMember("operators", operators, a);
+        Set(bindings, "sink", stmt.dest, a);
+        *bindings_json = Encode(bindings);
     }
     return error::OK;
 }

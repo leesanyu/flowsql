@@ -703,6 +703,47 @@ class MockSchedulerControlService : public ISchedulerControlService {
 
 int main() {
     {
+        MockRouterHandle scheduler({MakeSqlClassifyRoute()});
+        MockQuerier querier;
+        querier.AddHandle(&scheduler);
+        TaskPlugin plugin;
+        const auto directory = MakeTempDir("history_search");
+        ASSERT_EQ(plugin.Option(("db_dir=" + directory + ";disable_worker=1").c_str()), 0);
+        ASSERT_EQ(plugin.Load(&querier), 0);
+        ASSERT_EQ(plugin.Start(), 0);
+        const std::string sql = "SELECT '" + std::string(5000, 'x') + "尾部 Search_%''Token'";
+        std::string id;
+        ASSERT_EQ(plugin.CreateTask(sql, &id), 0);
+        ASSERT_EQ(plugin.UpdateStatus(id, TaskStatus::kCompleted, "", "", "", 0, 0, ""), 0);
+        std::string other;
+        for (int i = 0; i < 24; ++i) {
+            ASSERT_EQ(plugin.CreateTask("SELECT 'Search other'", &other), 0);
+        }
+        auto routes = CollectRoutes(&plugin);
+        auto list = [&](const std::string& request, int64_t total, int count) {
+            std::string response;
+            ASSERT_EQ(routes["POST:/tasks/list"]("/tasks/list", request, response), error::OK);
+            rapidjson::Document data;
+            data.Parse(response.c_str());
+            ASSERT_EQ(data["total"].GetInt64(), total);
+            ASSERT_EQ(data["items"].Size(), static_cast<rapidjson::SizeType>(count));
+            return data;
+        };
+        list(R"({"search":"search","page_size":20})", 25, 20);
+        list(R"({"search":"search","page_size":20,"page":2})", 25, 5);
+        auto match = list(R"({"search":"尾部 search_%''token"})", 1, 1);
+        ASSERT_EQ(std::string(match["items"][0]["sql_text"].GetString()), sql);
+        match = list("{\"search\":\"" + other + "\"}", 1, 1);
+        ASSERT_EQ(std::string(match["items"][0]["task_id"].GetString()), other);
+        list(R"({"search":"%"})", 1, 1);
+        list(R"({"search":"search","status":"completed"})", 1, 1);
+        list(R"({"search":"不存在"})", 0, 0);
+        list(R"({})", 25, 20);
+        std::string response;
+        ASSERT_EQ(routes["POST:/tasks/list"]("/tasks/list", R"({"search":123})", response), error::BAD_REQUEST);
+        ASSERT_EQ(plugin.Stop(), 0);
+    }
+    {
         const auto directory = MakeTempDir("window_summary");
         bool stopped = false;
         MockRouterHandle scheduler(

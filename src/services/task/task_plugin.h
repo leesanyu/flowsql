@@ -17,11 +17,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "task_store_sqlite.h"
 
 namespace flowsql {
 namespace task {
 
-class TaskStoreSqlite;
 
 class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public IRouterHandle, public ITaskStore {
  public:
@@ -89,6 +89,17 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     int SyncBatchRuntimeTask(TaskRecord* rec);
     void WriteResults(const std::string&, rapidjson::Writer<rapidjson::StringBuffer>&);
     int32_t HandleResultQuery(const std::string&, const std::string&, std::string&);
+    int32_t HandleJobs(const std::string& operation, const std::string& request, std::string& response);
+    int32_t ValidateJobSql(const std::string& sql, std::string* classification);
+    int JobView(TaskStoreSqlite::JobDefinition job, std::string* response);
+    static int JobFailure(int rc, const std::string& message, std::string* response);
+    int StartJob(const TaskStoreSqlite::JobDefinition& job, int64_t revision, std::string* response);
+    int ControlJob(const std::string& job_id, const std::string& task_id, bool cancel, std::string* response);
+    int SyncJobRun(const TaskStoreSqlite::JobRun& run);
+    int JobResponse(const std::string& job_id, const std::string& task_id, const std::string& request_status,
+                    std::string* response);
+    std::mutex job_dispatch_mu_;
+    std::set<std::string> job_dispatching_;
 
     IQuerier* querier_ = nullptr;
     SchedulerControlClient scheduler_client_;

@@ -247,11 +247,13 @@ int SchedulerPlugin::Start() {
         }
     });
 
+    runtime_ready_.store(true);
     LOG_INFO("SchedulerPlugin::Start: ready, stream_workers=%zu, batch_workers=%zu", workers, batch_workers);
     return 0;
 }
 
 int SchedulerPlugin::Stop() {
+    runtime_ready_.store(false);
     {
         std::lock_guard<std::mutex> lock(result_cleanup_mutex_);
         result_cleanup_stop_ = true;

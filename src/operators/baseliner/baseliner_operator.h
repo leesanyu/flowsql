@@ -34,7 +34,8 @@ class BaselinerOperator final : public IPlugin,
     bool SupportsResultOutput() const override { return true; }
     int CreateTask(const BlockTransformTaskConfig& config, IBlockTransformTask** task) override;
     void ReleaseTask(IBlockTransformTask* task) override;
-    int RequiresAsyncExecution(const char* with_json, const char* exact_source, bool* output) const override;
+    int DescribeExecution(const char* with_json, const char* exact_source,
+                          BlockTransformExecutionPolicy* output) const override;
     int NormalizeSourceConfig(const char* with_json, const char* exact_source, std::string* output,
                               std::string* error) const override;
 
