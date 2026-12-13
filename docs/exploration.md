@@ -64,13 +64,28 @@ USING explore.pca WITH features='["x","y","z"]', n_components=2;
 | `explore.anova` | `explore.anova WITH value_column='x', group='group'` | 单因素检验、效应量、分组摘要和箱线 |
 | `explore.chisquare` | `explore.chisquare WITH col1='group', col2='label'` | Pearson 独立性检验及完整列联表 |
 
+### 参数选择与限制
+
+`features` 和 `id_columns` 用 JSON 字符串数组指定。`id_columns` 可保留业务标识，`time_column` 可保留有明确单位的日期或时间戳。这两类列空缺时不据此丢弃样本。数值分析拒绝 NaN、无穷和无法无损转换到 float64 的输入。
+
+| 方法 | 默认值和约束 | 对结果的影响 |
+| --- | --- | --- |
+| 直方图 | `bins=10`，可设 1～100，和显式 `edges` 二选一 | 左闭右开，末箱含右端点。不等宽分箱看密度，范围外记录另计。常量只产生一柱，密度为 NULL。 |
+| 相关性、PCA | 相关性至少选两列。PCA 的 `n_components` 必填，最多为有效行数减一与特征数的较小值 | Spearman 对并列值使用平均秩。PCA 默认 `standardize='zscore'`，采用完整 SVD，不做白化。 |
+| K-Means | `k` 为 1～64，受有效样本数限制。默认 `k-means++` 初始化 10 次，Lloyd 最多迭代 300 次 | 可用 `standardize='none'` 保留原量纲，此时不同特征的尺度会影响距离。 |
+| 孤立森林 | 100 棵树，每棵最多使用 256 个样本，`contamination='auto'` | 分数严格大于阈值才标记异常，自动阈值不保证固定的异常比例。 |
+| 回归和分类 | `evaluation='holdout'`，`validation_fraction=0.2`。随机划分、聚类和孤立森林默认 `seed=42` | 仅用训练集拟合预处理和模型。OLS 设计矩阵秩不足或分类样本无法分层时会失败。 |
+| 逻辑回归 | 正类须匹配目标类型。字符串写 `positive_class='"yes"'`，整数可写 `positive_class='1'`。默认 `threshold=0.5`、`C=1`、L2、`lbfgs`，最多 1,000 次迭代 | 默认不标准化。可设 `standardize='zscore'`。调整阈值会改变分类标签与混淆矩阵。 |
+| 决策树 | `task` 必填，可选 `classification` 或 `regression`。`max_depth` 默认 4，范围 1～16，`min_samples_leaf` 默认 1 | 叶节点最小样本数按训练集计算。 |
+| ANOVA、卡方 | `alpha=0.05`，须在 0 和 1 之间。ANOVA 至少两组，每组至少两个有效值，组内平方和须大于零 | ANOVA 给出整体差异和效应量。卡方保留零频格，不做 Yates 修正，也不自动改用其他检验。 |
+
 ### 怎样理解统计结果
 
 - **空值处理**会影响样本范围。`statistic.basic` 和 `statistic.hist` 逐列排除 NULL。其余算子默认拒绝分析字段中的 NULL，`null_policy='drop'` 可排除不完整样本。`row_id` 仍指向原始输入的零基行号。
 - **描述统计**使用样本标准差和线性分位数，箱须采用 1.5 倍四分位距内的实际观测。相关性默认 Pearson，也可选 Spearman。常量或样本不足时系数为 NULL，原因随结果保留。
 - **PCA 与 K-Means** 默认标准化。高维聚类图使用二维投影，距离、簇中心和簇内平方和在完整分析空间计算。孤立森林的异常分数用于排序，不能解读为发生概率。
-- **回归、逻辑回归和决策树**默认保留 20% 验证集，分类使用分层划分。`evaluation='fit'` 标识样本内评估。逻辑回归须声明正类，树节点统计只计训练集，路径可追到验证样本。
-- **单因素方差分析**要求独立观测、组内近似正态及方差齐性。卡方独立性检验会给出期望频数及各单元格贡献。期望频数偏低时需谨慎解释。两项默认显著性水平为 0.05。
+- **监督学习**的预测覆盖全部有效样本。默认先看验证集，分类采用分层划分。`evaluation='fit'` 使用全部数据拟合，指标只能解释样本内表现。树节点统计只计训练集，路径可追到验证样本。
+- **单因素方差分析**要求组内近似正态及方差齐性。卡方独立性检验会给出期望频数及各单元格贡献。期望频数偏低时需谨慎解释。两项检验都要求独立观测。
 
 ### 从图表追查原始记录
 
@@ -87,5 +102,23 @@ USING explore.pca WITH features='["x","y","z"]', n_components=2;
 DataFrame 快照要求 Catalog 的 `exploration_shared_dir` 与探索服务的 `dataframe_shared_dir` 指向同一私有 POSIX 目录，`dataframe_upstream` 指向来源服务。默认原生目录为 `/var/tmp/flowsql/exploration-shared`。未配置共享目录时仍可探索数据库。
 
 [Compose 探索配置](../docker-compose.exploration.yml)提供数据库探索。`FLOWSQL_EXPLORATION_CONFIG` 和 `FLOWSQL_EXPLORATION_DATA` 分别指向已存在的通道配置文件和 SQLite 数据目录，均以只读方式挂载。此配置没有挂载 DataFrame 共享目录。
+
+### 单独启动与检查
+
+原生默认部署已包含探索服务。独立运行时，从[构建产物](building.md)启动以下进程，避免与已启动的同端口服务冲突。
+
+```bash
+cd build/output
+LD_LIBRARY_PATH=".:${LD_LIBRARY_PATH:-}" ./flowsql --config config/deploy-visualization.yaml
+```
+
+另开终端执行 `curl -fsS http://127.0.0.1:18910/api/visualization/v1/capabilities` 核对服务能力，再访问 `/exploration/`。独立进程读取 `config/flowsql.yml` 中已有的数据库通道。若要从 Web 进入，在 Web 插件选项中配置 `visualization_upstream=http://127.0.0.1:18910`。分容器时使用容器间可达的服务地址。DataFrame 共享目录必须支持 POSIX `0700` 权限，两端需有对应访问权限。
+
+Compose 部署时，先将 `FLOWSQL_EXPLORATION_CONFIG` 和 `FLOWSQL_EXPLORATION_DATA` 设为宿主机绝对路径。配置中 SQLite 文件位置要使用容器内的 `/opt/flowsql/exploration-data/`，可通过 `FLOWSQL_EXPLORATION_PORT` 调整本机端口。确认后从仓库根目录执行以下命令。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.exploration.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.exploration.yml up -d
+```
 
 工作区集成 Kanaries Graphic Walker 0.5.3，保留 Kanaries 品牌和归属。发布包的 `/exploration/licenses/` 提供 Apache-2.0、Graphic-Walker Branding License v1.0 和适配说明。

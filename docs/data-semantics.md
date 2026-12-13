@@ -73,4 +73,42 @@ DESC CHANNEL sqlite.work TABLE samples;
 | `POST /api/semantics/v1/describe-sql` | 与工作台 `DESC` 相同的说明。 |
 | `POST /api/semantics/v1/operators/check` | 显式检查输入、参数与目标的兼容性。 |
 
-[对象说明客户端示例](../examples/metadata_description/client.py)展示如何按精确引用读取详情，并将只读查询与显式执行分开。
+## 从查看说明到执行查询
+
+在仓库根目录运行[示例客户端](../examples/metadata_description/client.py)。默认只读取目录和说明。使用 [README 的订单数据](../README.md#查询第一份-csv)时，先在通道管理中预览 `orders`，确保来源结构已知。
+
+```bash
+python3 examples/metadata_description/client.py --web-url http://127.0.0.1:8081 --input orders
+```
+
+要自行接入，向 `POST /api/semantics/v1/describe` 提交 `{"target":{"kind":"operator","name":"builtin.passthrough"}}` 查看用法。再向 `POST /api/semantics/v1/operators/check` 提交实际输入、参数和目标。例如，检查能否把订单原样复制到另一张表。
+
+```json
+{
+  "operator": {"category": "builtin", "name": "passthrough"},
+  "parameters": {},
+  "inputs": [{"input_index": 0, "locator": {"kind": "dataframe", "name": "orders"}}],
+  "output_locator": {"kind": "dataframe", "name": "orders_copy"}
+}
+```
+
+`data.check.state` 为 `compatible` 表示已知条件匹配，`incompatible` 表示存在冲突，`undetermined` 表示信息不足。预检不运行算法，也不保证目标一定写入成功。确认已激活 `builtin.passthrough` 且 `orders_copy` 尚不存在后，可显式运行下面的命令。示例会核对输入、解析详情、预检并在无明确冲突时提交同步任务，再按结果中的 `use_ref` 追查本次使用的契约和字典。
+
+```bash
+python3 examples/metadata_description/client.py --web-url http://127.0.0.1:8081 \
+  --input orders --output orders_copy --execute
+```
+
+## 按修订读取和保存说明
+
+下表操作均在 `/api/semantics/v1/` 下使用 POST JSON。成功读取 `data`，失败检查 `error.code`、`message`、`field_path` 和 `details`。同名对象的当前说明可能已经变化，复核历史任务应沿用结果保存的精确引用。
+
+| 目的 | 操作与约束 |
+| --- | --- |
+| 取回原始定义 | 向 `POST /api/semantics/v1/resolve` 传 `exact_reference`。只需字段时用 `view="fields"`，可用 `field_ids` 选择字段，用 `cursor` 继续读取。查看单项算子规则时，用 `describe` 返回的同一条 `details[]` 中的引用和 `resource_pointer`，指定 `view="resource"`。 |
+| 编辑本地说明 | `channels/save-description` 提交 `locator`、读取时的 `basis` 和 `editor_changes`。`operators/save-description` 按名称、组件修订和原说明引用保存 `notes`，不会替换算子作者的契约。 |
+| 查看变化及影响 | `history` 按修订号倒序列出同一 `kind`、`name` 的历史。`references` 查询指定修订被哪些当前或历史对象引用。 |
+| 导入并发布 | `export` 按精确引用与格式导出，`import` 解析为待保存文档。核对后调用 `save`，提交 `kind`、`name`、`document` 和 `expected_current_revision`。若已有新修订，先读取并核对差异。 |
+| 将字典绑定到来源 | `channels/preview` 比较实时结构和候选映射，`channels/check` 核对现有绑定。确认字段重命名、删除等差异后，`channels/apply` 重新核验来源与绑定修订并保存。预览本身不会写入。 |
+
+对接时可直接查阅 [OpenAPI](../config/semantics/openapi.json)、[请求与响应](../config/semantics/api.schema.json)、[语义文档](../config/semantics/documents.schema.json)和[算子数据契约](../config/semantics/operator-contract.schema.json)。

@@ -2,7 +2,7 @@
 
 `npm.basic` 从报文中提取流量变化、连接表现和协议事件。排查一次延迟升高时，可以先看哪些观测域的流量有变化，再区分 TCP 建连、重传、DNS 响应和应用等待。结果只反映采集点能看见的内容，单向采集或报文截断会影响可用指标。
 
-[模块选择](#选择模块和结果) · [PCAP 备份](#pcap-文件通道持久化与备份) · [流量标签](#流量标签) · [周期统计](#周期统计与会话性能) · [协议分析](#协议事件) · [结果查询](#保存所有实体并查询) · [完整字段字典](#完整分析与入库字段字典)
+[模块选择](#选择模块和结果) · [配置参数](#任务参数与观测域) · [PCAP 过滤](#pcap-离线过滤) · [PCAP 备份](#pcap-文件通道持久化与备份) · [流量标签](#流量标签) · [周期统计](#周期统计与会话性能) · [协议分析](#协议事件) · [结果查询](#保存所有实体并查询) · [性能基准](#基础引擎性能基准) · [完整字段字典](#完整分析与入库字段字典)
 
 ## 选择模块和结果
 
@@ -28,7 +28,63 @@ INTO dataframe.session_metrics;
 
 `features` 选择要分析的模块，`observing` 从已启用的结果中选择一个具体地址族供前台使用。离线结果写入 DataFrame 时必须指定 `observing`。想保留全部实体或持续采集时，使用[托管数据库目标](#保存所有实体并查询)。
 
-`input_namespace` 区分逻辑输入，观测域区分同一输入中的捕获范围。PCAP 的来源编号为 0，PCAPNG 按实际接口区分。`source_domains='0:7;1:7;2:8'` 把前两个来源归入观测域 7，第三个归入域 8。不同观测域的相同五元组分别统计。实时来源可直接使用采集通道提供的映射。
+### 任务参数与观测域
+
+`WITH` 接受以下五项。值都以字符串传入，`parameters` 是一份 JSON 文本，内部的数字和布尔值使用 JSON 原生类型。写入模块参数不会自动启用模块。
+
+| 参数 | 默认值和约束 |
+| --- | --- |
+| `features` | 默认 `basic`。用逗号分隔，至少选择一个结果模块，不能重复。`labeling` 只提供分类能力 |
+| `observing` | 无默认实体。只可选已启用模块产生的一个具体地址族 |
+| `input_namespace` | 默认使用来源通道身份，区分逻辑输入 |
+| `source_domains` | 离线默认 `all`，每个 `source_id` 自成观测域。实时来源提供映射时，显式配置须与之相符 |
+| `parameters` | 共享设置放在 `core`，私有设置放在对应模块名下。使用 `schema_version=1`，最多 64 KiB、64 层嵌套 |
+
+PCAP 来源编号为 0，PCAPNG 使用实际接口编号。`source_domains='0:7;1:7;2:8'` 将前两个来源合并到域 7，第三个归入域 8。显式映射用分号分隔，编号为非负十进制整数，每个来源只能出现一次，须覆盖实际输入。筛选来源用 `WHERE source_id = 0`。只有共享同一观测范围的来源才应合并，否则相同端点的流量会被算入同一会话。
+
+以下查询每 15 秒统计一次 Basic，同时启用 Session。`max_active_sessions` 控制会话数量，`max_tcp_ranges_per_direction` 控制单个 TCP 会话每个方向的序列号跟踪范围数量。
+
+```sql
+SELECT * FROM pcapfile.capture
+USING npm.basic
+WITH features='basic,session', observing='basic_ipv4',
+     parameters='{"schema_version":1,"core":{"output_interval_ns":15000000000,"max_active_sessions":100000},"session":{"max_tcp_ranges_per_direction":1024}}'
+INTO dataframe.flow_timeline;
+```
+
+| `parameters.core` 选项 | 默认值 | 用途 |
+| --- | --- | --- |
+| `run_mode` | 按来源选择 | 有限离线文件用 `offline`，持续采集用 `realtime`。与来源能力冲突会失败 |
+| `result_mode` | `periodic_snapshot` | Basic 周期快照。选择 `final` 时只输出终态，周期列为 NULL |
+| `tcp_idle_timeout_ns`、`udp_idle_timeout_ns` | 60 秒、30 秒 | 空闲终结时限，配置值用纳秒 |
+| `out_of_order_tolerance_ns` | 1 秒 | 乱序容忍时间，配置值用纳秒 |
+| `max_active_sessions` | 100,000 | 活动会话上限 |
+| `max_tracked_bytes`、`max_pending_output_bytes` | 256 MiB、64 MiB | 分别限制跟踪状态与待交付结果，配置值用字节 |
+
+调优参数不可直接作为 `WITH` 顶层字段。完整参数和各输出结构可用 `DESC OPERATOR npm.basic` 查看，程序可请求[完整契约](data-semantics.md#程序接口)。
+
+### PCAP 离线过滤
+
+在 `USING` 前用[来源过滤](sql-workflow.md#各阶段的过滤能力)缩小输入范围，也可直接写入 DataFrame。以下条件针对报文元数据与解码后的包头，不识别应用协议，不支持载荷内容检索或 tcpdump 过滤语法。
+
+| 字段或函数 | 含义 |
+| --- | --- |
+| `timestamp_ns` | UTC Unix 纳秒。`TIMESTAMP` 文本必须带 `Z` 或显式时差，小数秒最多 9 位 |
+| `captured_len`、`wire_len` | 捕获字节数和线上字节数，两者可因截断而不同 |
+| `source_id`、`sequence`、`link_type` | 接口编号、该接口内的报文序号和链路类型 |
+| `transport_protocol`、`ports_valid`、`src_port`、`dst_port` | 传输层编号、端口是否有效及可空的源和目的端口 |
+| `mac(地址)`、`ip(地址)`、`port(端口)` | 任一端命中。地址写为单引号字符串，IP 支持两种地址族，端口为 0～65535 的整数 |
+| `tcp(地址一, 端口一, 地址二, 端口二)`、`udp(…)` | 按协议双向匹配完整端点对，两端 IP 地址族须相同。对调两端不改变结果，不能只交换端口 |
+
+例如，按左闭右开的时间段选取一份已登记抓包中的 DNS 端口报文。端口命中只说明使用了该端口，核对 DNS 请求和响应要用 `dns` 模块。
+
+```sql
+SELECT * FROM pcapfile.capture
+WHERE timestamp_ns >= TIMESTAMP '2026-09-08T09:30:00+08:00'
+  AND timestamp_ns < TIMESTAMP '2026-09-08T10:00:00+08:00'
+  AND port(53)
+INTO dataframe.dns_port_packets;
+```
 
 ### PCAP 文件通道持久化与备份
 
@@ -50,7 +106,16 @@ NPI 描述识别出的协议，流量标签描述用户定义的归属，例如�
 
 例如，面向同一站点的请求可先按 TCP 端口归入 Web 流量，再用 `http.request.path` 的 `/orders` 前缀识别订单请求。Host 域名后缀按域边界匹配，`example.com` 不会误匹配 `badexample.com`。请求分类与原文保存是两个独立选项。
 
-规则采用 [FlowLabelingSet 模板](../config/flow-labeling-template.yaml)，通过[配置通道](data-semantics.md)发布。任务引用 `parameters.core.labeling` 中的 `config.<name>@<revision>`，新修订不会改变正在分析的会话。DNS、HTTP/1、TLS 需要在 `features` 中同时启用 `labeling`，并在各自模块中通过 `primary_label_ids` 订阅对应的会话标签。ICMP 无需标签。
+### 编写并发布分类规则
+
+1. 在执行节点加载 `libflowsql_flow_labeling.so`。默认配置的 `eal_memory_mib=512` 为整个 Scheduler 进程预留 DPDK EAL 内存，可设为 512～4096 MiB。可选的 `eal_lcore_cpu` 必须在进程允许的 CPU 集合内。[构建选项](building.md#构建选项)决定插件是否生成，部署清单决定是否加载。
+2. 从[规则模板](../config/flow-labeling-template.yaml)复制一份 UTF-8 YAML，按实际观测域和业务地址修改。标签 ID、名称和优先级各自唯一，0 保留给未命中。优先级数值越大越优先。同一条规则的条件要全部成立，用多条规则表达任选其一。
+3. 会话规则使用 `direction: bidirectional`。逐请求规则的标签设为 `scope: http_request`，规则省略 `direction`。例如模板中的请求规则同时检查会话标签、路径前缀和域名后缀，使用时还需启用 `http1.request_labeling`。
+4. 在「配置资源」发布，格式选 YAML，Schema 标识为 `flowsql.io/flow-labeling`，保存返回的精确引用。若未命中，依次核对引用、观测域、包头条件与模块订阅的标签。启用分类但没有匹配时 `primary_label_id` 为 0，未启用分类时为 NULL。
+
+`parameters.core.labeling_memory_mib` 是每个任务的匹配器预算，默认 64，允许 8～256 的整数。`max_tracked_bytes` 至少要覆盖该预算的两倍。增加单任务预算不会扩大进程的 EAL 预留，多任务并发时需一并估算。
+
+任务在 SQL 中引用 `parameters.core.labeling` 中的 `config.<name>@<revision>`，新修订不会改变正在分析的会话。DNS、HTTP/1、TLS 需要在 `features` 中同时启用 `labeling`，并在各自模块中通过 `primary_label_ids` 订阅对应的会话标签。ICMP 无需标签。
 
 ```sql
 SELECT * FROM pcapfile.capture
@@ -64,7 +129,7 @@ INTO dataframe.dns_events;
 
 ## 周期统计与会话性能
 
-Basic 默认每 30 秒提供周期快照，`parameters.core.output_interval_ns` 可在 10 毫秒到 1 小时之间设置。`result_mode=final` 只保留会话终态。观察周期按报文采集时间对齐，离线回放速度不会改变分桶。
+Basic 默认每 30 秒提供周期快照，`parameters.core.output_interval_ns` 可在 10 毫秒到 1 小时之间设置。`parameters.core.result_mode` 设为 `final` 时只保留会话终态。观察周期按报文采集时间对齐，离线回放速度不会改变分桶。
 
 | 字段或字段组 | 阅读方式 |
 | --- | --- |
@@ -77,6 +142,14 @@ Basic 默认每 30 秒提供周期快照，`parameters.core.output_interval_ns` 
 | `observed_at` | 结果观察/交付参考时间，具体来源依路径不同，不代替统计周期；见完整字段字典的时间口径 |
 
 例如同一会话两次快照的累计字节数是 100 和 250，对应的周期增量就是 100 和 150。计算两期总流量应得到 250 字节。把累计值直接相加会重复计算第一期的 100 字节。用于[基线学习](baseliner.md#从网络指标建立基线)时还应排除不完整周期和只有结束标记的零增量记录。
+
+### 怎样判断周期是否完整
+
+周期从 UTC Unix 纪元对齐，左闭右开，恰在右边界的包进入下一期。按 `wire_len` 统计字节，包含重传。周期切换不重置会话或协议事务，仍然活动的会话在已确认的无包周期产生零增量。没有会话的空输入不会凭空生成行。
+
+- 所有输入的安全时间进度越过周期边界后才可确认完整。积压和未知进度会延迟封闭，轮询超时不能证明完整。迟到包落入已封闭周期时任务失败，已交付记录不回写。
+- 正常读完文件或停止会排空尾部。未满周期仍保留名义右边界并标为 `period_complete=false`。没有待交付增量时也可能收到零增量终态。`end_reason=eof` 只表示输入结束，不能据此判断 TCP 正常关闭。
+- 同一运行、同一会话在正常结束时，所有周期增量之和应等于最终累计量。取消或异常中断时只能核对已交付部分，不能据此推断整个会话的总量。
 
 ### Session 会话性能指标
 
@@ -121,6 +194,34 @@ UDP 的 TCP 专属指标为 NULL，相关状态为 `not_applicable`。NULL 表�
 | 网络是否回显、收到何种差错？ | `icmp` 关联 Echo 请求/响应，解析 ICMP/ICMPv6 控制消息 | 被引用的 TCP/UDP 会话可以不存在，不强制归入端口会话 |
 
 `is_final=true` 只说明该记录已结束。是否成功需看 `outcome` 和原因字段。一次连接可以承载多次 DNS 或 HTTP 事务，协议行数不能直接当作连接数。方向 A/B 来自端点排序，客户端身份要看请求方向或连接发起方。
+
+### 各协议的查询示例
+
+[DNS 示例](#流量标签)使用标签 1002。以下三条语句分别执行。HTTP/1 和 TLS 示例假设已发布 `config.corp-labels@1`，沿用模板的 1001 匹配 HTTPS 流量，并另加标签 1004 及对应规则匹配明文 HTTP。请按抓包中的实际端点修改规则，按发布结果替换引用与 ID。需要从消息开头解析的连接应包含建连过程。
+
+```sql
+SELECT * FROM pcapfile.capture
+USING npm.basic
+WITH features='http1,labeling', observing='http1_transaction_ipv4',
+     parameters='{"schema_version":1,"core":{"labeling":"config.corp-labels@1"},"http1":{"primary_label_ids":[1004],"response_timeout_ns":5000000000}}'
+INTO dataframe.http_events;
+```
+
+```sql
+SELECT * FROM pcapfile.capture
+USING npm.basic
+WITH features='tls,labeling', observing='tls_handshake_ipv4',
+     parameters='{"schema_version":1,"core":{"labeling":"config.corp-labels@1"},"tls":{"primary_label_ids":[1001],"handshake_timeout_ns":5000000000}}'
+INTO dataframe.tls_events;
+```
+
+```sql
+SELECT * FROM pcapfile.capture
+USING npm.basic
+WITH features='icmp', observing='icmp_event_ipv4',
+     parameters='{"schema_version":1,"icmp":{"echo_timeout_ns":5000000000,"max_pending_echo":4096}}'
+INTO dataframe.icmp_events;
+```
 
 ### DNS 与 ICMP
 
@@ -212,6 +313,21 @@ INTO dataframe.latest_sessions;
 `latest` 指各运行内每个实例的最新修订。三种关系来自同一份数据，不能相加统计。协议事件只有一个终态版本，Basic 和 Session 则会多次更新，二者的 `revision` 不能直接等值关联。
 
 `writing` 表示只有已提交的部分可见，`completed` 表示正常排空，`incomplete` 表示取消或失败，`purging` 表示正在回收。默认不过期，`parameters.core.result.retention_days` 可为单次托管运行设置 1～3650 天的保留期。它与 [SQL 任务快照](sql-workflow.md#任务结果与图表)的保留期相互独立。
+
+省略 `observing` 时使用 `SELECT *`，不能加结果阶段的 `WHERE`。需要投影或过滤前台结果时，先选定具体实体。来源过滤始终改变所有模块实际接收的报文。托管分析只使用一个 `npm.basic` 和一个数据库通道目标，另需 DataFrame 时再按运行读取对应关系。
+
+若运行元数据中的 `metadata_status` 为 `unknown`，本次状态写入无法确认，应到目标库核对。保留期从运行创建时计时。到期的结果退出公开查询范围，物理回收由后续托管任务打开时分批推进，写入中的运行不参与自动清理。仅写 DataFrame 时不能设置托管保留期。
+
+## 基础引擎性能基准
+
+在启用测试的构建中，可以在同一机器、同一编译配置下比较只启用 Basic 与同时启用 Session 的成本。在仓库根目录运行以下命令。
+
+```bash
+cmake --build build --target benchmark_npm_basic -j$(nproc)
+build/output/benchmark_npm_basic 512 100 ipv4
+```
+
+参数依次为每批行数、迭代次数和地址族（`ipv4`、`ipv6`、`mixed`，混合批次需偶数行）。[基准程序](../src/tests/test_npm_basic/benchmark_npm_basic.cpp)重复处理预先准备的 TCP 终结报文，计入批次处理、结果校验和输出释放。比较 `wall_ms` 和每秒处理包数时同时核对输出行数。该测量排除了文件读取、准备输入、加载、预热和最终排空，无法直接推算真实采集、长会话或数据库写入的吞吐量。
 
 ## 完整分析与入库字段字典
 

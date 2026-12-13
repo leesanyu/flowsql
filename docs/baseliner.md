@@ -2,7 +2,7 @@
 
 `explore.baseliner` 用历史观测估计当前时段的正常范围，并给出未来时段的预测。例如，一家餐厅午间的订单量通常高于下午。把今天中午的订单量与历史午间的预期区间比较，有助于区分日常高峰和值得调查的变化。
 
-[模型选择](#模型选择) · [从网络指标建立基线](#从网络指标建立基线) · [评估与预测](#如何阅读评估与预测) · [结果保存与恢复](#结果保存与恢复)
+[模型选择](#模型选择) · [输入与配置](#输入与配置) · [从网络指标建立基线](#从网络指标建立基线) · [评估与预测](#如何阅读评估与预测) · [结果保存与恢复](#结果保存与恢复) · [索引建议](#数据库输入表的索引建议)
 
 ## 模型选择
 
@@ -29,6 +29,18 @@ WITH config='config.series_baseline@1', model_output='dataframe.final_models'
 INTO dataframe.predictions;
 ```
 
+### 选择数据范围和去重方式
+
+| 设置 | 怎么选 |
+| --- | --- |
+| `clock` 与 `bucket` | `bucket_seconds` 定义桶宽，`timezone` 定义日历时区。时间列要求 `int64`，单位为 `bucket_id`、`s`、`ms`、`us` 或 `ns`。桶编号已经分桶，不能当成 Unix 秒 |
+| `scope` | `begin_bucket` 和 `end_bucket` 成对给出，左闭右开。DataFrame 默认分析整个快照。数据库快照用已完成运行 `npm_completed`、一致快照 `consistent_snapshot` 或不可变范围 `immutable_range`，须限定运行或范围 |
+| `series_keys` | 决定分别建模的对象，例如每条链路一个模型。多个事实可以属于同一对象的同一桶 |
+| `deduplicate.keys` | 标识一条输入事实。`on_duplicate=require_equal` 要求相同身份的重复事实内容一致。仅按链路去重会把不同时段的数据混在一起 |
+| `row_semantics` | 默认 `immutable`。同一事实会修订时使用 `latest_revision` 并声明 `uint64` 的 `revision_column`。NPM 周期增量使用 `npm_period_increment`，把运行、会话和修订都纳入去重键 |
+
+字段类型要与源表相符。`read_policy.page_rows` 限制每页行数，`max_pending_bytes` 约束排序、转换和待输出数据的内存使用。减小页大小不能消除 DataFrame 整份快照排序的开销。
+
 ## 从网络指标建立基线
 
 [NPM](npm.md#保存所有实体并查询) 的 Basic 周期结果能回答「这一分钟传输了多少字节」。基线分析再回答「这比这个时段的正常流量高多少」。两个任务通过已发布的结果衔接。
@@ -48,6 +60,46 @@ USING explore.baseliner WITH config='config.link_baseline@1'
 INTO mysql.baseline;
 ```
 
+<details>
+<summary>查看上述配置的完整 JSON，按分钟汇总一次已完成运行的 IPv4 字节增量</summary>
+
+将 `completed-run-id` 替换为实际运行标识，核对 `source` 与 SQL 的 `FROM` 相同。示例假定 NPM 周期为 15 秒或 30 秒。向「配置资源」发布 JSON 后，将查询中的 `config.link_baseline@1` 换成返回的精确引用。也可以把 JSON 作为 `parameters` 直接传入，省略 `config`。
+
+```json
+{
+  "schema_version": 1,
+  "task_key": "link-byte-baseline",
+  "source": "mysql.npm",
+  "mode": "snapshot",
+  "clock": {"bucket_seconds": 60, "timezone": "Asia/Shanghai"},
+  "calendar": {"calendar_id": "cn-holiday", "calendar_version": "2026.1"},
+  "forecast": {"horizon_buckets": 2},
+  "read_policy": {"page_rows": 4096, "max_pending_bytes": 16777216},
+  "persistence": {"checkpoint_every_buckets": 7, "retain_generations": 2, "restore": "if_exists"},
+  "datasets": [{
+    "id": "link",
+    "table": "npm_basic_ipv4_history",
+    "fields": {
+      "__npm_run_id": "utf8", "session_id": "uint64", "revision": "uint64",
+      "observation_domain_id": "uint64", "period_start_ns": "int64", "period_end_ns": "int64",
+      "period_complete": "boolean", "interval_wire_bytes_total": "uint64"
+    },
+    "scope": {"run_ids": ["completed-run-id"]},
+    "series_keys": ["observation_domain_id"],
+    "row_semantics": "npm_period_increment",
+    "deduplicate": {"keys": ["__npm_run_id", "session_id", "revision"], "on_duplicate": "require_equal"},
+    "bucket": {"column": "period_start_ns", "unit": "ns"},
+    "filter": [{"column": "period_complete", "op": "eq", "value": true}],
+    "metrics": [{
+      "id": "bytes", "kind": "value", "column": "interval_wire_bytes_total",
+      "aggregate": "sum", "feature_type": "value_basic", "profile": "default"
+    }]
+  }]
+}
+```
+
+</details>
+
 ## 如何阅读评估与预测
 
 - **评估 `evaluation`** 将当前桶的 `observed` 与更新前模型给出的 `expected`、`lower`、`upper` 比较。`score` 反映偏离程度。冷启动时观测值仍在，缺少有效预期的字段为 NULL。可评估、可学习和 `can_alert` 分别表示不同条件。
@@ -64,3 +116,21 @@ INTO mysql.baseline;
 托管任务按相同 `task_key` 与相容配置恢复。`require` 要求已有模型，`if_exists` 在已有模型时恢复，`fresh` 用于新的任务身份。持续读取还要求来源提供已提交位置、不可变前缀和时间桶闭合依据。一次有限抓包入库本身不提供持续进度。
 
 指定结果表和模型表在同一实际数据库时可以共同提交。跨库或混合 DataFrame 出口分别提交，任务失败时仍可能有已保存的结果。`results_output` 和 `model_output` 分别给出目标、状态与确认行数。`unknown` 表示提交结果不确定，重试前应先核对已有记录。
+
+### 何时可以持续轮询
+
+`mode=snapshot` 读完约定范围后结束。`mode=poll` 通过[异步 Batch](sql-workflow.md#任务类型与结束方式)运行，需要两段托管出口。每个数据集必须能提供同一代来源身份、已提交位置、已关闭时间桶和仍可读取的历史范围。仅有时间戳列、不断插入新行或读到一次空结果，都无法证明前面时段的数据已经到齐。
+
+恢复时保留原 `task_key`，核对 `persistence.restore`、来源身份和配置。已提交位置不再可读、数据代次变更或保留范围出现缺口时恢复会失败。不要靠更换 `task_key` 掩盖缺口，新身份会从头建立模型。没有新事实时，本次确认写入行数可以为零，已发布的历史结果仍在。
+
+- `persistence.checkpoint_every_buckets` 和 `checkpoint_interval_ms` 控制发布频率。检查点保存模型与消费进度，单独导出的模型参数无法替代检查点。
+- 空轮询会继续等待。正常停止会唤醒读取并提交尾批，立即取消或执行失败不保证交付尾批。重新启动[长期任务](durable-tasks.md)时，新运行记录和基线模型的恢复身份相互独立。
+- 结果、模型与来源不能指向同一实际对象。`staged` 表示暂存，`committed` 才计入 `rows_written`。托管结果已经发布后，即使另行导出模型失败，也应先按已发布代次核对，避免误判为全部失败。
+
+## 数据库输入表的索引建议
+
+大表分析会按时间范围筛选，并按时间、去重键及适用的修订列排序分页。输入索引由源库维护。先用 `EXPLAIN` 核对实际查询是否反复全表扫描或排序，再决定是否建索引。
+
+- SQLite、MySQL、PostgreSQL 可先评估等值过滤列、时间列、其余去重列、修订列的复合索引。例如单次 NPM 运行可评估 `(__npm_run_id, period_start_ns, session_id, revision)` 对底层表的作用。多运行、字符串排序和 `latest_revision` 窗口查询仍需检查实际计划。
+- ClickHouse 按运行和时间范围检查 MergeTree 排序键前缀与分区裁剪。DataFrame 快照不使用数据库索引。
+- 托管结果表由算子维护 `(task_key, published_generation)` 索引。首次为大表建索引时要计入 `persistence.operation_timeout_ms`（默认 5,000 毫秒），并保持 `renew_ms + operation_timeout_ms < lease_ms`。这些设置不改变输入数据的完整性要求。

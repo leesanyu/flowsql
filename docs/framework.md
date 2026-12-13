@@ -98,6 +98,15 @@ flowchart LR
 
 同一进程内，插件通过 [IQuerier](../src/common/iquerier.hpp) 按接口标识（IID）查找能力。例如，Task 获取 Scheduler 提供的[调度控制接口](../src/framework/interfaces/ischeduler_control_service.h)，无需依赖调度器的具体类。独立部署 Web 时，Task 和 Scheduler 仍在同一进程中。
 
+选择请求地址时，先区分调用方。Web 对外路径由各功能单独映射，不能统一去掉 `/api` 推断内部地址。
+
+| 调用方 | 使用的入口 | 接收方与边界 |
+| --- | --- | --- |
+| 工作台、业务客户端 | `POST /api/tasks/batch/execute` | Web 转到 `/tasks/batch/execute`，由 Task 管理任务记录和执行生命周期。`/scheduler/` 下的调度路由供部署内部使用。 |
+| 字典与算子客户端 | `POST /api/semantics/v1/describe` | Web 转到 `/semantics/describe`。对外契约和[修订查询](data-semantics.md#按修订读取和保存说明)使用带版本的 Web 地址。 |
+| 探索页面 | `/exploration/`、`/api/visualization/` | Web 直接代理到 `visualization_upstream`，无需向 Gateway 注册探索路由。 |
+| 部署维护人员 | Gateway 上的 `GET /gateway/routes` | 检查注册前缀和服务地址。业务结果要通过目标服务的接口核对。 |
+
 ### 表数据如何跨进程
 
 Apache Arrow 用列式数据和 Schema 表达一批记录。进程内的块通道交付 `RecordBatch`，跨进程时用 Arrow IPC 保存列类型、空值和数据。控制请求只需携带参数与数据引用，避免逐行传递整张输入表。
@@ -116,11 +125,23 @@ Apache Arrow 用列式数据和 Schema 表达一批记录。进程内的块通�
 - **增加服务**可参考 [Scheduler 注册代码](../src/services/scheduler/plugin_register.cpp)。[IPlugin](../src/common/iplugin.h) 管理生命周期，[IRouterHandle](../src/framework/interfaces/irouter_handle.h) 声明 HTTP 路由，供其他插件直接调用的接口单独注册 IID。
 - **增加块数据来源**可参考 [PCAP 文件插件](../src/channels/pcapfile/)。[通道管理接口](../src/framework/interfaces/iblock_stream_manager.h)管理具名来源，[读取器工厂](../src/framework/interfaces/iblock_stream_reader.h)为每次读取创建独占实例。这样两个任务可以从同一份文件的开头分别读取，互不推进对方的游标。
 
+停机时先停止接收请求，再等待任务及取消操作结束，最后释放依赖。宿主串行调用同一实例的生命周期方法，`Stop()`、`Unload()` 不得与该实例的业务调用并发。业务方法本身的并发保证由各接口定义。
+
+| 需要的能力 | 接口及责任 |
+| --- | --- |
+| 读取原始抓包块 | [ICaptureBlockStreamReader](../src/framework/interfaces/icapture_block_stream_reader.h) 提供采集专用读取能力。抓包数据交给支持这种输入的算子。 |
+| 确认消费进度 | [IBlockStreamAcknowledgement](../src/framework/interfaces/iblock_stream_acknowledgement.h) 是可选能力。处理及本次输出交付成功后才确认。`ReleaseBlock` 只释放资源。 |
+| 读取指定修订的配置 | [IConfigChannelRegistry](../src/framework/interfaces/iconfig_channel_registry.h) 提供配置资源查找。任务绑定的修订决定实际使用的内容。 |
+| 使用 Kafka 连接 | [IKafkaConnectionService](../src/framework/interfaces/ikafka_connection_service.h) 管理连接与客户会话，通道负责具体的消费或发布。 |
+| 匹配流量标签、计算基线 | [IFlowLabelingProvider](../src/framework/interfaces/iflow_labeling.h) 提供匹配器，[IBaselineService](../src/framework/interfaces/ibaseline_service.h) 提供不同模型的任务实例。 |
+
 ### C++ 算子
 
 从[可编译示例](../samples/cpp_operator/README.md)开始。`sample.row_count` 实现 [IOperator](../src/framework/interfaces/ioperator.h)，接收有限表并输出行列数。需要跨批次维护状态时，可以参考 [NPM](../src/operators/npm_basic/npm_basic_operator.h) 如何用 [IBlockTransformOperator](../src/framework/interfaces/iblock_transform_operator.h) 为每个任务创建独立的处理实例。
 
 [BinAddon](../src/services/binaddon/) 按[算子插件 ABI](../src/framework/interfaces/cpp_operator_plugin_abi.h)读取算子描述、创建和销毁对应的接口实例。同一动态库可导出多个算子。宿主卸载库之前须释放相关任务、算子实例以及它们产生的 Arrow 结果和 Schema。导出函数和构建选项见[示例源码](../samples/cpp_operator/plugin_exports.cpp)和[构建说明](../samples/cpp_operator/README.md#编译)。
+
+每个算子库导出五个必需符号。`flowsql_abi_version` 声明 ABI，`flowsql_operator_count` 和 `flowsql_describe_operator` 枚举算子，`flowsql_create_operator_capability` 和 `flowsql_destroy_operator_capability` 配对管理实例。可选的 `flowsql_operator_data_contract` 按算子索引提供数据契约。
 
 ### Python 算子
 
@@ -138,10 +159,44 @@ class LargestOrder(OperatorBase):
 
 在工作台运行 `SELECT * FROM dataframe.orders USING demo.largest_order;`，会得到 `ts=300000`、`store=A`、`amount=180` 这一行。算子名称由装饰器中的 `category` 和 `name` 决定。接口定义见 [OperatorBase](../src/python/flowsql/operator_base.py)，发现与加载逻辑见 [OperatorRegistry](../src/python/flowsql/operator_registry.py)。
 
+### 上传与激活
+
+在「算子管理」上传后先看详情，核对实际注册的名称，再激活并从 SQL 调用。程序接入可用 `GET /api/operators/list?type=python` 查询目录，上传使用 `POST /api/operators/upload`。`POST /api/operators/activate`、同前缀下的 `deactivate`、`detail` 等操作按以下对象定位。
+
+| 类型 | 操作对象 | 修改方式 |
+| --- | --- | --- |
+| 内置 | `name` 为 `category.name` | 随程序发布，可管理启用状态。 |
+| Python | `name` 为 `category.name` | 自定义 `.py` 通过 Worker 加载。仅对可编辑对象使用 `update`，标准算子随 Worker 发布。 |
+| C++ | `type` 为 `cpp`，使用目录返回的 `plugin_id` | 按 `.so` 整库管理。库内多个算子共享激活状态。代码变化后重新编译并上传，切换前核对受影响的任务。 |
+
 ### 输入契约与分析结果
 
 - **输入检查**依赖[算子数据契约](../config/semantics/examples/operator-contract-passthrough.json)，用于核对输入列、类型和参数。Catalog 管理算子目录，[配置插件](../src/channels/config/config_channel_control.cpp)提供契约注册和查询接口。自行组合调度服务时，需保留 `libflowsql_config_channel.so`，以便 Bridge 注册标准 Python 算子的契约。
 - **分析结果**可以包含供后续计算使用的主表，以及供结果页查看的附属表、计算依据和预设图表。两种语言的接入方式见 [C++ 分析输出接口](../src/framework/interfaces/ioperator_analysis_output.h)和 [Python 的 `publish_analysis` 示例](../src/tests/test_bridge/test_operator_registry.py)。
+
+例如要把各门店均价交给下游，同时保留金额最高的一笔订单供人核对，可上传以下独立的 `store_mean.py`，激活后运行 `SELECT * FROM dataframe.orders USING demo.store_mean;`。
+
+```python
+import polars as pl
+from flowsql import OperatorBase, publish_analysis, register_operator
+
+
+@register_operator(category="demo", name="store_mean", description="门店平均订单金额")
+class StoreMean(OperatorBase):
+    def work(self, df_in):
+        means = df_in.group_by("store").agg(pl.col("amount").mean()).sort("store")
+        publish_analysis(
+            auxiliary={"largest": df_in.sort("amount", descending=True).head(1)},
+            basis={"measure": "各门店订单金额的算术平均值"},
+            views=[{"view_id": "by_store", "kind": "bar", "dataset_id": "primary",
+                    "mapping": {"x": "f0", "y": "f1"}}],
+        )
+        return means
+```
+
+`return` 决定主表，`THEN` 和 `INTO` 只接收这张表。图表按列位置把 `f0` 映射到门店，`f1` 映射到均价。改变列顺序时需同步修改映射。附属表 `largest` 从[任务结果](sql-workflow.md#任务结果与图表)读取。
+
+一次 `work()` 最多调用一次 `publish_analysis`。附属表最多 32 张，标识不能占用 `primary`，计算依据与视图声明合计最多 1 MiB。C++ 执行实例在 `Work` 成功后、释放前由宿主调用一次 `CollectAnalysisOutput`。两种语言的视图字段都应符合[结果契约](../config/task-results/api.schema.json)。
 
 ## 部署组合
 

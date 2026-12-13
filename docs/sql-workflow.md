@@ -2,7 +2,7 @@
 
 一条查询可以算出各门店的平均订单金额。把汇总表发布到通道，下一条查询就能[比较门店之间的分布](framework.md#多层数据萃取)。选择查询方式时，先看输入是否有终点，再看结果要留在任务里、供下一条 SQL 读取，还是交给外部系统。
 
-[语句结构](#语句结构与结果出口) · [分组与窗口](#有限数据聚合与时间窗口) · [任务类型](#任务类型与结束方式) · [结果与图表](#任务结果与图表) · [示例](#查询示例)
+[语句结构](#语句结构与结果出口) · [过滤能力](#各阶段的过滤能力) · [分组与窗口](#有限数据聚合与时间窗口) · [任务类型](#任务类型与结束方式) · [共享消费](#共享消费与运行观测) · [失败处理](#停止取消与失败处理) · [结果与图表](#任务结果与图表) · [读取接口](#通过接口读取结果) · [示例](#查询示例)
 
 ## 语句结构与结果出口
 
@@ -23,11 +23,46 @@ SELECT <projection> FROM <source> [WHERE <source-filter>]
 | `WITH` | 为紧邻的算子提供参数。JSON 作为完整字符串传入，字符串内单引号写两次 | `WITH features='basic,session'` |
 | `INTO` | 指定与本次结果相容的目标。普通有限查询可省略 | `INTO dataframe.summary` |
 
-类型化过滤可用于有限聚合、受支持的单个块数据来源和提供可绑定输出结构的块转换算子。条件中的字段必须属于该阶段。多来源查询不能共用一个来源 `WHERE`。数据库原生 SQL 和 Stream 通道遵循各自的过滤能力。
-
 两段数据库名称 `sqlite.work` 表示通道，三段名称 `sqlite.work.requests` 才指定表。[NPM](npm.md) 向两段数据库目标写入多个实体。若要在下一项任务中做[基线分析](baseliner.md)，需读取已发布的结果。`npm.basic` 与 `explore.baseliner` 不能直接用 `THEN` 串联。
 
 多条语句用分号分隔。任务提交时所有来源都要已登记。下一条查询需要使用本次新建的通道时，应在通道发布后另行提交。通道发现、`DESC` 与算子输入检查见[通道与算子管理](data-semantics.md)。
+
+## 各阶段的过滤能力
+
+每个阶段最多写一个 `WHERE`。`FROM` 后过滤原始输入，`USING` 或 `THEN` 后过滤该算子产生的行。条件只能引用该阶段已有的字段。多来源查询不能共用一个来源 `WHERE`。
+
+例如，已登记 `pcapfile.capture` 且已激活 `npm.basic` 时，下面先保留 UDP 包，再从生成的 IPv4 会话记录中选择累计字节数达到 1,024 的记录。把两个条件对调会引用该阶段不存在的字段。使用 [E03 的小型 DNS 抓包](#e03固定-pcap-的-basicsession-与-dns)时，将通道名改为 `dns_capture`。该文件里没有达到阈值的会话，将阈值改为 1 字节即可看到一行。
+
+```sql
+SELECT * FROM pcapfile.capture
+WHERE transport_protocol = 17
+USING npm.basic WITH observing='basic_ipv4'
+WHERE wire_bytes_total >= 1024
+INTO dataframe.large_udp;
+```
+
+| 执行路径 | 可以怎样过滤 |
+| --- | --- |
+| DataFrame 普通直读、投影 | 使用单字段与字面量的简单比较，如 `amount >= 100`。不要拼接多个条件 |
+| 统一聚合、结构化 Kafka 窗口 | 分组前执行类型化过滤。过滤掉的事件不推进窗口水位 |
+| 支持过滤的单个块来源 | 按来源结构绑定类型。可精确下推的条件交给来源执行，其余在本地过滤，保留相同的行和顺序 |
+| 提供可绑定输出结构的块转换算子 | 可在每个支持的算子后使用类型化条件。普通表算子和终端流算子没有这项通用能力 |
+| 数据库原生 SQL | 按数据库方言执行，函数、空值及比较规则由源库决定 |
+| Stream 通道 | 取决于通道过滤能力。多个任务共享输入还须满足[过滤一致性](#共享消费与运行观测) |
+
+### 类型化表达式
+
+| 条件 | 示例 | 规则 |
+| --- | --- | --- |
+| 逻辑 | `NOT (a = 1 OR b = 2) AND enabled` | 逻辑运算按 `NOT`、`AND`、`OR` 的顺序结合，括号优先。单独使用的字段必须是布尔值 |
+| 比较 | `amount >= 100` | 支持 `=`、`!=`、`<`、`<=`、`>`、`>=`，两侧类型须可比较 |
+| 集合 | `store IN ('A','B')`、`code NOT IN (1,2)` | 非空、同类型的字面量列表 |
+| 范围 | `amount BETWEEN 10 AND 20`、`ms NOT BETWEEN 0 AND 5` | 两端都包含在范围内 |
+| 空值 | `amount IS NULL`、`amount IS NOT NULL` | 不能用 `= NULL` 检查缺失 |
+| 字面量 | `-1`、`1.5`、`1e6`、`TRUE`、`'Tom''s'` | 文本用单引号，内部单引号写两次 |
+| 领域条件 | `timestamp_ns >= TIMESTAMP '2026-09-08T01:30:00Z'`、`port(443)` | 仅限注册了相应类型或布尔函数的来源，见 [PCAP 过滤](npm.md#pcap-离线过滤) |
+
+只有结果为真的行会通过，假和未知值都被排除。未知字段、未知函数、无效字面量和不兼容类型会报错。通用类型化表达式不支持 `LIKE`、正则、算术、位运算、数组下标、子查询或连续比较。区间可写为 `amount >= 10 AND amount < 20`。
 
 ## 有限数据聚合与时间窗口
 
@@ -60,18 +95,68 @@ INTO dataframe.store_5min;
 
 ## 任务类型与结束方式
 
-任务类型取决于 `FROM` 的实际来源。Web 工作台自动选择入口。程序可用 `POST /api/tasks/sql/classify` 判断单条 SQL，或用 `POST /api/tasks/sql/analyze` 分析多语句。分类结果只说明任务类型和异步要求。
+先用 [SQL 任务能力矩阵](../README.md#sql-任务能力矩阵)确认来源、持续性和长期任务资格。工作台自动选择入口。程序通过 Web 发送 JSON，以下接口均用 `POST`。
 
-| 来源 | Web API（POST） | 结果与结束条件 |
+| 操作 | 路径 | 请求和返回要点 |
 | --- | --- | --- |
-| DataFrame、数据库快照、离线 PCAP | `/api/tasks/batch/execute` | `sql_text`，默认异步，有限任务可显式选 `mode=sync`。输入读完后结束。 |
-| [网卡](netadapter.md)、持续 Kafka 来源 | `/api/tasks/batch/execute` | 只接受 `mode=async`。周期数据写入约定出口，任务状态与发布摘要可单独查询。 |
-| 单条 Stream 通道查询 | `/api/tasks/stream/execute` | 异步，`execution_kind=single`，需包含流式算子。 |
-| 多条 Stream 或混合任务 | `/api/tasks/stream/execute` | `execution_kind=group`，`group_mode=dag`。依赖关系由中间通道连接。同一条语句不能混用 Stream 与非 Stream 来源。 |
+| 分类单条语句 | `/api/tasks/sql/classify` | 请求字段为 `sql`，返回 `command_kind`、`task_kind`、`requires_async` |
+| 分析一段 SQL | `/api/tasks/sql/analyze` | 请求字段为 `sql_text`，执行语句还返回 `statement_count`、`statements`、`statement_kinds`，批流组合的 `task_kind` 为 `mixed` |
+| 批执行 | `/api/tasks/batch/execute` | `sql_text`、可选 `mode` 和 `timeout_s`。默认 `async`。若任一句要求异步，整批都不能选 `sync` |
+| 单条流式执行 | `/api/tasks/stream/execute` | `sql_text`、`execution_kind=single`、可选 `timeout_s`。恰好一条，显式指定一个流式算子和 `INTO` |
+| 流式或混合任务组 | `/api/tasks/stream/execute` | `sql_text`、`execution_kind=group`、`group_mode=dag`，可设置运行和共享就绪超时 |
 
-`/api/tasks/result` 使用提交返回的 `task_id`。Stream 任务用 `/api/tasks/stream/status` 查询和 `/api/tasks/stream/stop` 停止。提交成功只表示已受理，具体结果以任务终态和出口确认为准。
+分类按实际 `FROM` 来源进行。它不会验证所有参数、字段、凭证或出口写权限。`DESC` 交给[说明接口](data-semantics.md#程序接口)，不要与执行语句一起提交。多语句用分号分隔，换行不拆句，字符串或注释中的分号保留，避免 `;;` 空语句。
 
-**持续批任务的正常停止与取消有不同结果。** Scheduler 的 `POST /scheduler/batch/stop` 使用 `runtime_task_id` 和 `mode=stop`，会排空已接收批次并发布尾部结果。Web 的 `POST /api/tasks/cancel` 使用 `task_id`，对应立即取消，保留已交付数据，不保证产生尾部结果。
+例如，导入[订单 CSV](../README.md#查询第一份-csv) 后，可向 `/api/tasks/batch/execute` 发送下面的请求。两条语句均从已存在的表读取，第二条在第一条成功后执行。任一句失败，后续语句停止，已完成的外部写入不会统一回滚。
+
+```json
+{
+  "mode": "async",
+  "timeout_s": 120,
+  "sql_text": "SELECT COUNT(*) AS orders FROM dataframe.orders; SELECT store, AVG(amount) AS mean_amount FROM dataframe.orders GROUP BY store;"
+}
+```
+
+### 任务组与流式通道
+
+按上游在前、下游在后的顺序书写。调度器用前面语句的 `INTO` 与后面语句的 `FROM` 建立依赖。组内 Stream 节点可省略 `USING`，此时使用 `builtin.passthrough_stream`。单条 Stream 仍须显式写出算子。不要在请求中另传节点表或共享组定义。[单条示例](#e05单条流式查询与正常停止)和[两类 DAG 示例](#e06流式与混合任务的依赖关系)包含创建通道、提交和停止请求。
+
+- 每组 2～64 条语句，合计 SQL 文本最多 256 KiB，最多 256 条依赖边、16 组同源共享。单条语句分类上限为 64 KiB。
+- 多个节点写入同一 Stream 通道时，通道须支持多写者且生产者额度足够。组内同一非 Stream 目标只允许一个写者。Stream 写数据库时要指定到表，不能只写数据库通道名。
+- `timeout_s` 是非负整数秒，0 表示不设任务时限。任务组另可给出正整数 `share_set_ready_timeout_s`，默认 30 秒，若总时限更短则按总时限计算。单条执行不接受这个组参数。
+
+通道管理使用 `/api/channels/stream/` 下的 `definitions/query` 查看可创建类型，`query` 查看实例，`add`、`modify` 维护 `type`、`name`、`role` 和 `options`。先停止占用通道的任务。`reset` 用原配置重建运行态，内存队列中的数据和结束标记会清空。`remove` 删除通道定义。文件和持续采集来源另有各自的持久化与占用规则。
+
+### 共享消费与运行观测
+
+多个独立的单条 Stream 任务可以共享同一组实际来源。后加入的任务只收到加入后的批次。停止一个订阅不会停止其他订阅。任务组内自动建立的固定广播组则要等待成员就绪。Kafka 消费组的分区分配另见 [Kafka 通道](kafka.md#结构化事件)。
+
+同源任务必须使用一致的来源 `WHERE`。系统去掉首尾空白后比较条件文本，不推断两种写法是否逻辑等价。需要不同条件时，应先确定能否拆成独立输入或在下游分别处理。
+
+向 `/api/tasks/stream/status` 提交 `task_id` 查看单次运行，或向 `/api/tasks/stream/list` 提交 `{}` 查看列表。共享时可核对 `shared_hub_id`、`shared_source_keys` 和 `subscriber_count`。`subscriber_stats` 中的 `lag` 表示当前队列积压，`dropped_batches` 和 `dropped_rows` 记录丢弃。慢订阅者的队列满时可能丢失批次，积压回到零也不能证明数据完整。
+
+### 停止、取消与失败处理
+
+| 标识 | 何时使用 |
+| --- | --- |
+| `task_id` | 一次执行的 Web 标识。向 `/api/tasks/result` 查结果，向 `/api/tasks/stream/status`、`/api/tasks/stream/stop` 查或停单条 Stream 和整组任务 |
+| `runtime_task_id` | 调度器运行实例。内部 Batch 状态与停止使用它，不能替代 Web 请求中的 `task_id` |
+| `job_id` | 长期任务定义。每次启动产生独立 `task_id`，启停与修订检查见[长期任务接口](durable-tasks.md#http-接口) |
+| `run_id` | 一次 NPM 托管分析。查询数据库时用 `__npm_run_id` 限定该次运行 |
+
+**正常停止**会排空已接收的数据。对长期任务使用「停止」。内部持续 Batch 可向 Scheduler 的 `/scheduler/batch/stop` 提交 `runtime_task_id` 和 `mode=stop`。**立即取消**只保留已交付的数据，不保证补发尾窗或会话终态。普通异步 Batch 的 Web 接口 `/api/tasks/cancel` 使用 `task_id` 请求取消。单条 Stream 使用停止接口，不支持强制取消。请求已受理后仍需等到终态，并核对出口确认。
+
+Batch 执行的 Web 代理等待上游读取的时限为 30 秒，与 `timeout_s` 独立。耗时查询优先异步提交。同步请求遇到 `service unreachable` 或响应丢失时，先按任务 ID 或 SQL [查找原任务](#查找任务)，核对数据库、Kafka 等出口后再决定是否重提，避免重复写入。
+
+| 常见错误码 | 处理方式 |
+| --- | --- |
+| `STREAM_SQL_USE_STREAM_API`、`BATCH_SQL_USE_BATCH_API` | 重新分类，按整段 SQL 的类型选择入口 |
+| `ASYNC_EXECUTION_REQUIRED` | 检查持续来源和轮询算子，改用异步 Batch |
+| `STREAM_GROUP_SQL_TEXT_INVALID` | 检查语句数、分号、空语句及是否误传组参数 |
+| `STREAM_GROUP_SOURCE_MISMATCH`、`SHARED_SOURCE_WHERE_MISMATCH` | 分别核对实际来源集合和来源过滤文本 |
+| `STREAM_GROUP_SINK_CAPABILITY_MISMATCH`、`STREAM_GROUP_NON_STREAM_SINK_MULTI_WRITER` | 检查目标的多写能力，必要时拆分出口 |
+| `STREAM_GROUP_SHARE_SET_READY_TIMEOUT`、`STREAM_GROUP_TIMEOUT` | 分别检查同源成员就绪情况和整个任务组仍在等待的节点 |
+| `RESULT_CAPTURE_FAILED` | 快照保存失败，先核对已经确认的外部写入 |
 
 ## 查找任务
 
@@ -89,6 +174,25 @@ SQL 工作台在编辑器下方提供「任务历史 / 长期任务」两个页�
 - **保存报告**需要登录诊断工作台并具备报告写权限。报告复制数据集、依据和预设视图，每表最多 65,536 行，合计最多 64 MiB。保存成功后独立于任务的删除和过期。详见[证据与报告](diagnosis.md#证据与报告)。
 
 持续窗口逐行写入 Kafka，任务中保留水位、活动分组数和发布确认摘要。持续 NPM 则通过[托管结果](npm.md#保存所有实体并查询)查询各实体。
+
+### 通过接口读取结果
+
+先向 `POST /api/tasks/result` 提交 `task_id`，从 `results` 选择语句和阶段的 `result_id`。以下操作均在 `POST /api/tasks/results/` 下，请求都含这两个标识。完整字段见[结果接口 Schema](../config/task-results/api.schema.json)。
+
+| 操作 | 其他请求字段 | 用途 |
+| --- | --- | --- |
+| `describe` | 无 | 查看可用状态、数据集、字段、依据与图形。主表标识为 `primary` |
+| `read` | `dataset_id`，可选 `offset`、`limit`、`lease_id` | 按零基偏移读页，默认 100 行，最多 1,000 行 |
+| `select` | 在 `read` 基础上可带 `row_indices`、`view_id`、`conditions` | 最多 5,000 个行号、8 个条件。视图按声明映射追查成员，条件使用 `field_id`、`op` 和 `value`，支持 `eq`、`gte`、`lte` |
+| `lease` | `action=acquire` 和 `ttl_ms`，或 `action=release` 和 `lease_id` | 跨页读取前申请最长 300,000 毫秒的租约，读完释放。结果到期后已有租约可用到租期结束 |
+
+例如，向 `/api/tasks/results/read` 发送以下内容，先替换两个示例标识。
+
+```json
+{"task_id":"task_example","result_id":"result_example","dataset_id":"primary","offset":0,"limit":100}
+```
+
+按 `fields` 的位置解释 `rows`，保留 NULL 和带类型的精确文本。根据 `has_more` 继续读取，用本页实际行数增加 `offset`。每次响应最多 1 MiB，遇到 `RESULT_PAGE_LIMIT` 时减小 `limit` 并从相同偏移重试。单行仍超限时应报告失败，不能跳过该行。`RESULT_EXPIRED` 表示结果或租约已过期，服务不会自动重跑查询。
 
 ## 查询示例
 

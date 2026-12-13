@@ -31,7 +31,42 @@ Kafka 可以把日志和业务事件送到 FlowSQL，也可以把分析结果送
 
 来自 Kafka 的持续查询使用[异步批任务](sql-workflow.md#任务类型与结束方式)。独立分析需要独立消费组。同组消费者会分摊分区，来自不同分区的消息没有全局顺序保证。
 
-[仓库自带的 Kafka 示例](../tools/kafka-manual.sh)也采用这三个非空字段。它使用 PLAINTEXT，本机地址为 `127.0.0.1:19092`，同一示例网络中的容器地址为 `manual-kafka:9092`。对应下面的查询，输入通道 `metrics` 读取 `flowsql.manual.source`，消费组为 `flowsql_manual`。输出通道 `host_summary` 发布到 `flowsql.manual.sink`，结构化信封使用实体 `host_summary`、Schema 版本 1、`event` 语义，无需指定业务键。
+[仓库自带的 Kafka 示例](../tools/kafka-manual.sh)也采用这三个非空字段。它使用 PLAINTEXT，本机地址为 `127.0.0.1:19092`，同一示例网络中的容器地址为 `manual-kafka:9092`。在[本地验证](#本地验证输入和发布)中，输入通道 `metrics` 读取 `flowsql.manual.source`，消费组为 `flowsql_manual`。输出通道 `host_events` 发布到 `flowsql.manual.sink`，结构化信封使用实体 `host_events`、Schema 版本 1、`event` 语义，无需指定业务键。
+
+### 字段映射与失败条件
+
+每个来源配置 1～128 个唯一列名，`__kafka_` 前缀留给系统。字段类型可选 `bool`、`int64`、`uint64`、`float64` 和 `utf8`。时间使用 `int64` 并声明 `unix_s`、`unix_ms`、`unix_us` 或 `unix_ns`。JSON Pointer 从 `/` 开始，键名里的 `/` 写作 `~1`，`~` 写作 `~0`。
+
+例如 `/time` 取消息里的 `time`，SQL 使用映射后的 `time_ms`。输入可以有额外字段，但字符串 `"1024"` 不会自动转换成数值。缺失必填字段、类型不符或消息超限时，先按来源、分区和位点核对消息，再决定怎样修正和重放。调大批次行数不能解决单条消息超限。
+
+### 本地验证输入和发布
+
+本例在同一台开发机上原生运行 FlowSQL，用 Docker Compose 启动[专用单节点 Kafka](../config/docker-compose-kafka-manual.yml)。需要 Docker、Compose 和 Python 3。脚本只管理手动示例环境。启动 FlowSQL 后，在仓库根目录的另一个终端运行以下命令。
+
+```bash
+./tools/kafka-manual.sh up
+./tools/kafka-manual.sh status
+```
+
+1. 在「通道管理 → Kafka 通道」保存并验证一个连接，选择 `PLAINTEXT` 和 `127.0.0.1:19092`。此地址仅适用于本机原生示例。
+2. 按上表建立 `metrics`，角色选 `source`，Topic 填 `flowsql.manual.source`，消费组填 `flowsql_manual`，三个字段均不可空。选择 `earliest` 和 `after_success`，去掉与样例无关的默认字段。
+3. 用同一连接建立 `host_events`，角色选 `sink`，Topic 填 `flowsql.manual.sink`，启用 JSON 结果信封，实体填 `host_events`，Schema 版本填 1，选择 `event`。保存后检查输入和输出均已配置好。
+4. 先用以下直通查询确认读写权限。工作台会异步提交。等任务运行后再发送数据。
+
+```sql
+SELECT host, time_ms, value FROM kafka.metrics
+WHERE value > 0 INTO kafka.host_events;
+```
+
+```bash
+./tools/kafka-manual.sh seed
+./tools/kafka-manual.sh read source 3
+./tools/kafka-manual.sh read sink 3
+```
+
+首次使用空 Topic 时，依次核对 `api-1`、`api-2`、`api-3` 的值 1024、2048、4096，结果信封中的业务字段在 `data` 内。读完三条后 SQL 仍会等待新消息。`read` 从分区开头查看历史，不推进任务消费组。重复运行时按 `time_ms` 和 `publication_id` 区分新旧记录。需要重放时使用独立消费组。
+
+结束直通任务后再试窗口查询。窗口查询的输出列不同，另建结构化 `event` 出口 `host_summary`，使用同名业务实体和独立的目标 Topic。若沿用同一消费组，需要重新发送数据。连续发送时间相近的三条记录可能都在同一窗口，必须继续提供能推进水位的事件，或正常停止后检查尾窗。完成试用后先结束 SQL，再运行 `./tools/kafka-manual.sh down`，示例数据和位点会保留。
 
 ## 结构化流时间窗口
 
@@ -73,6 +108,22 @@ INTO kafka.host_summary;
 - **更新 `upsert`** 携带业务键和正整数修订号，每条记录给出完整替换值。接收方按键和修订处理重复或乱序，发布端不会生成业务修订号。
 
 `confirmed_rows` 表示 Broker 已确认，`not_sent_rows` 表示未被客户端接受，`unknown_rows` 表示已接受但结果无法确认。只有第一类计入 `rows_affected`。消费位点与目标写入没有跨系统事务，不能据此保证端到端恰好一次。
+
+### 接收方怎样读取消息
+
+每个结果行对应一条消息，空结果没有消息，也不另发结束标志。接收方先按下表核对信封，再读取业务字段。
+
+| 字段 | 解释 |
+| --- | --- |
+| `envelope_version`、`entity`、`schema_version` | 信封格式版本为 1，业务实体及其正整数版本由出口配置决定，和连接配置修订相互独立 |
+| `schema`、`schema_fingerprint` | 字段顺序、类型、可空性和元数据，以及结构指纹。同一业务版本发生冲突时应停止混用 |
+| `task_id`、`publication_id` | 执行与本次发布的身份，重跑会产生新发布身份 |
+| `record_kind`、`result_id`、`revision` | 事件或更新、按业务键顺序构建的身份、修订。事件的修订为 NULL，更新的修订为正整数十进制字符串 |
+| `data` | 保留显式 NULL。64 位整数和时间戳使用十进制字符串，时间单位及时区从 Schema 读取。二进制为 Base64，浮点值必须有限 |
+
+Kafka key 为 `[entity,schema_version,result_id]` 的紧凑 JSON。`key_fields` 最多 8 列，顺序固定且不能重复，键值不能为 NULL。`upsert` 还需要独立的 `revision_field`。投影要保留所有键列和修订列。同一键的新修订仍用相同的 Kafka key，接收方应按修订去重并处理乱序。
+
+出口默认每条 key 与 value 合计最多 1 MiB，key 最多 4,096 字节。`queue_max_messages` 默认 1,024，`queue_max_bytes` 默认 8 MiB，且不能小于消息上限。`delivery_timeout_ms` 默认 10,000 毫秒，覆盖单次写入的编码、排队、重试与确认。遇到结果未知时不要把入队数当作成功数。
 
 ## 原始包接入与发布
 
