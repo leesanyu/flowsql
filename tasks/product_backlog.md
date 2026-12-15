@@ -25,20 +25,12 @@
 
 ## 待办 Feature
 
-2026-12-08 按愿景差距复核补充下列能力。HTTP/1 性能与请求特征、TLS 可见握手指纹与证书分析均已完成并归档；
-其余待办按实际场景逐项冻结规格；已创建规格仍为待办，不表示公共接口已实现或验收。
-SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架，不恢复早期接口或建立兼容语法分支。
-2026-12-10 已按讨论建立任务结果展示与统计算子两份关联规格；结果快照/图表基础已于2026-12-11完成，统计算子按后续规格实施。
+以下待办按当前评估的用户价值从高到低排列，均未启动。其他规划见[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [x] | 内置 Python 算子自动部署 (`builtin-python-operators`) | P1 | 让部署 Worker 的用户无需上传源码、执行专用安装器或逐项激活，即可使用随包交付的标准 Python 算子；首次自动注册激活、内置源码只读、重启保留停用选择，自定义算子继续独立管理。 | [规格](archive/feat-builtin-python-operators.md) |
-| [x] | Web 页面统一整改 (`web-ui-consistency`) | P1 | 让使用管理控制台、SQL、探索、诊断和报告的用户，在全部现有页面及独立、嵌入入口中获得简洁一致的操作体验；消除补充信息常驻挤占、控件不齐与同类操作分散的问题，保留必要目标内容、功能和操作上下文，补充信息按需查看，统一明暗主题并完成全部页面的浏览器验收后整体交付。 | [规格](archive/feat-web-ui-consistency.md) |
-| [x] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关、检验及机器学习探索方法，减少重复编写 Python 和手工配图；依赖任务结果快照与图表展示，交付可发现、可配置、可编排的生产算子及配套默认图表、可追查明细、明确统计口径和适用条件，算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | [规格](archive/feat-statistical-exploration-operators.md) |
-| [ ] | 分析结果与后续算子衔接 (`analysis-result-composition`) | P2 | 让从 NPM 事实继续进行基线或统计分析的用户，在支持的链路中减少手工落库、另起任务和字段整理；交付可显式选择结果实体并衔接后续算子的 SQL 编排能力，使 Schema、累计/增量口径、时间进度和结束条件可核对，优先核实 NPM 与 Baseliner 的衔接，不承诺任意算子直接串联。 | 待创建 |
-| [ ] | SQL 直接来源引用与通道简写 (`sql-source-shorthand`) | P2 | 让使用已部署采集能力的 SQL 用户，可直接引用执行节点可见的网卡，例如 `FROM netadapter.eth0`，减少先到管理页创建来源的步骤；交付沿用当前 SQL 的按需通道准备、可查看的实际来源/配置及明确失败反馈，既有具名通道优先，自动创建的配置来源和生命周期可解释，不把简写扩大为任意出口兼容或网卡能力保证。 | 待创建 |
-| [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P2 | 让已经完成查询与绘图的分析用户，能够在刷新、重启或再次分析时恢复并复用成果，减少重复配置；交付可保存、恢复和复用的分析方案，包含来源、查询、参数、图表及相关版本引用，并明确来源或结构变化对复用的影响；复用已有诊断证据/报告能力的可用基础，保持普通探索方案自身的轻量使用和独立访问、升级边界。 | 待创建 |
-
+| [ ] | 规则检测与告警闭环 (`rule-detection-alerting`) | P2 | 让持续关注网络性能与安全异常的用户，将已有协议事实、统计或基线结果转化为可复用的检测条件与可追溯告警，并交付给使用者或外部系统，减少反复人工查询；当前聚焦检测、告警与结果交付的能力目标，后续再明确规则体系、告警生命周期、通知方式及集成范围。 | 待明确后创建 |
+| [ ] | 原始报文保存与调查 (`packet-evidence-investigation`) | P2 | 让网络调查用户能够从分析结果定位相关原始报文，复核会话与协议事实并取得调查所需证据；首期围绕已有 PCAP 与分析结果建立来源关联、按条件检索、证据回溯及导出路径，明确原始数据未保留、缺失或过期时的可用边界；实时滚动留包与存储策略后续作为独立能力规划。 | 待创建 |
 
 ---
 
@@ -56,6 +48,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | [x] | 通道与算子目录 (`operator-catalog`) | P1 | 建立通道、算子元信息和激活状态的统一目录与唯一真相。 | [归档](archive/feat-operator-catalog.md) |
 | [x] | C++ 算子插件 (`cpp-operators`) | P1 | 支持 C++ 算子插件独立编译、动态激活、去激活和安全卸载。 | [归档](archive/feat-cpp-operators.md) |
 | [x] | C++ 算子源码目录归位 (`operator-source-layout`) | P1 | 建立独立的 C++ 业务算子源码根目录，将 `npm_basic` 与通用能力插件分离，同时保持内置算子和运行时契约不变。 | [归档](archive/feat-operator-source-layout.md) |
+| [x] | 内置 Python 算子自动部署 (`builtin-python-operators`) | P1 | 让部署 Worker 的用户无需上传源码、执行专用安装器或逐项激活，即可使用随包交付的标准 Python 算子；首次自动注册激活、内置源码只读、重启保留停用选择，自定义算子继续独立管理。 | [规格](archive/feat-builtin-python-operators.md) |
 | [x] | 数据库平台 (`database-platform`) | P0 | 提供数据库插件、驱动、连接池、多数据库读写和 SQL 过滤闭环。 | [归档](archive/feat-database-platform.md) |
 | [x] | 测试环境可重复执行与预防约束 (`test-environment`) | P1 | 面向本地开发、WSL/Docker 及后续任务的数据库与 Kafka 回归，预防连接/认证配置分散、依赖准备遗漏、网络路径不确定和环境失败误计通过；交付统一运行时配置、数据库/Kafka 及必要身份服务的隔离夹具、执行前真实连接认证与依赖预检、一致的测试入口和新测试接入规则，使新终端及重复执行无需手工拼接配置，所需依赖不可用时有界失败并准确归因，完整验收可证明全部必需用例实际执行，并区分 Kafka 元数据验证与实际读写权限。 | [归档](archive/feat-test-environment.md) |
 | [x] | 当前实现统一与兼容冗余清理 (`current-implementation-cleanup`) | P1 | 面向产品尚未上线阶段的开发与维护者，消除旧接口、旧格式兼容分支及自有版本命名造成的重复维护，让实现、调用方、测试和文档统一使用当前契约；保留产品版本与构建发布身份，既有数据经备份和一次性整理后继续可查询、可恢复。 | [规格](archive/feat-current-implementation-cleanup.md) |
@@ -64,6 +57,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
+| [x] | FlowSQL 产品全景宣传片 (`product-overview-film`) | P2 | 让首次评估 FlowSQL 的数据工程师和网络运维人员在约 110 秒内看清平台能做什么，能把通道、算子和 SQL 任务对应到持续运行的网络性能分析，并知道如何探索结果、核对智能诊断的依据。 | [归档](archive/feat-product-overview-film.md) |
 | [x] | 长期任务管理 (`durable-task-lifecycle`) | P2 | 让持续采集与分析的用户将单条持续运行的 SQL 保存为具名任务，手动启动、停止、取消或重新运行，服务重启后仍能管理同一任务并核对历次运行的配置和结果。 | [归档](archive/feat-durable-task-lifecycle.md) |
 | [x] | 长期任务自动启动与故障恢复 (`durable-task-recovery`) | P2 | 让无人值守部署按用户意愿在服务重启后自动启动长期任务，对可恢复故障有限重试。用户能核对续算依据、数据缺口和重复处理风险，无法安全恢复时由用户决定下一步。依赖长期任务管理。 | [归档](archive/feat-durable-task-recovery.md) |
 | [x] | SQL 跨通道聚合与时间窗口（有限数据） (`sql-aggregation-windows`) | P2 | 让分析用户在 DataFrame 和四种数据库单表之间复用分组、聚合与固定时间窗口定义，得到可比较、可重读的指标，明确时间、空值和输入结束口径，保留等价的源端计算能力。 | [归档](archive/feat-sql-aggregation-windows.md) |
@@ -71,6 +65,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | [x] | DataFrame 启动恢复优化 (`dataframe-lazy-loading`) | P1 | 让持久化 DataFrame 数量多、数据量大的部署避免在进程启动和目录查询时全量读取 CSV；交付快速可用的服务与通道目录、首次访问时按需加载的数据，以及一致的并发读取、探索快照和通道管理行为。 | [归档](archive/feat-dataframe-lazy-loading.md) |
 | [x] | Python 算子与 Web 管理 (`python-web`) | P0 | 打通 C++ 与 Python 算子桥接，并提供算子、任务和通道的 Web 管理入口。 | [归档](archive/feat-python-web.md) |
 | [x] | Web 控制台 (`web-console`) | P1 | 提供可操作的任务、通道和系统状态管理界面。 | [归档](archive/feat-web-console.md) |
+| [x] | Web 页面统一整改 (`web-ui-consistency`) | P1 | 让使用管理控制台、SQL、探索、诊断和报告的用户，在全部现有页面及独立、嵌入入口中获得简洁一致的操作体验；消除补充信息常驻挤占、控件不齐与同类操作分散的问题，保留必要目标内容、功能和操作上下文，补充信息按需查看，统一明暗主题并完成全部页面的浏览器验收后整体交付。 | [规格](archive/feat-web-ui-consistency.md) |
 | [x] | Pipeline 与异步任务 (`pipeline-async`) | P1 | 支持多算子编排、异步执行、取消、超时和结构化诊断。 | [归档](archive/feat-pipeline-async.md) |
 | [x] | 流式运行时 (`stream-runtime`) | P2 | 提供流式通道、流式算子、共享 source 和 Group DAG 执行能力。 | [归档](archive/feat-stream-runtime.md) |
 | [x] | FlowSQL 阶段化过滤管线 (`stage-filter-pipeline`) | P0 | 支持 source 与每级 operator 输出的类型化 WHERE，以 Arrow 统一执行并允许 channel/operator 做精确谓词下推。 | [归档](archive/feat-stage-filter-pipeline.md) |
@@ -100,6 +95,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
 | [x] | SQL 任务结果快照与图表展示 (`sql-task-result-visualization`) | P2 | 让执行有限 SQL 分析的用户在同一工作台直接阅读图表、数据与说明，并在同步、异步及历史查看时取得同一次分析的依据；交付按执行实例保存的结果集合、分页读取、算子预设与普通查询按字段绘图、明细联动，以及按现有授权显式保存为报告的能力，使来源替换或服务重启后结果仍可复核，不包含持续流实时图表或通用 BI 编辑器。 | [归档](archive/feat-sql-task-result-visualization.md) |
+| [x] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关、检验及机器学习探索方法，减少重复编写 Python 和手工配图；依赖任务结果快照与图表展示，交付可发现、可配置、可编排的生产算子及配套默认图表、可追查明细、明确统计口径和适用条件，算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | [规格](archive/feat-statistical-exploration-operators.md) |
 | [x] | 基础探索与 Web 入口（SQLite，`visualization-database`） | P1 | 让需要探索 SQLite 数据表的用户，从现有 Web 顶栏“数据探索”进入独立、轻量的 Graphic Walker 工作区，使用过滤、分组和基础聚合观察柱状、折线及散点图；SQLite 原生 SQL 计算，查询有界且可取消，工作区也可直接访问并独立运行。 | [规格](archive/feat-visualization-database.md) |
 | [x] | 多数据库探索兼容 (`visualization-database-connectors`) | P1 | 让 MySQL、PostgreSQL、ClickHouse 用户在同一工作区直接探索已有数据库表，获得与 SQLite 基础探索一致且可解释的核心统计能力；依赖 visualization-database，查询使用各源库原生 SQL，并保持类型、只读访问、取消及资源回收保证。 | [规格](archive/feat-visualization-database-connectors.md) |
 | [x] | 数据库探索体验优化 (`visualization-experience`) | P1 | 让交互探索数据库表的用户获得充分利用页面空间的图表、按表保留的独立绘图工作页和一致的编辑入口，并能绘制常见 Decimal、识别近似精度及恢复查询错误；依赖已有基础探索与多数据库兼容能力。 | [规格](archive/feat-visualization-experience.md) |
@@ -191,14 +187,14 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 ## 长远规划
 
 以下 Feature 暂不纳入近期主线，保留待办状态及已有规格，后续按实际需求重新评估。
-通用模型与规则告警目前只明确目标能力，暂不冻结算法清单、技术路线或实施细节。
+通用模型目前只明确目标能力，暂不冻结算法清单、技术路线或实施细节。
 native AF_XDP 零拷贝、DPDK 采集及跨进程接入继续维持 P3；表格次序不代表近期实施安排。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 原始报文保存与调查 (`packet-evidence-investigation`) | P2 | 让网络调查用户能够从分析结果定位相关原始报文，复核会话与协议事实并取得调查所需证据；首期围绕已有 PCAP 与分析结果建立来源关联、按条件检索、证据回溯及导出路径，明确原始数据未保留、缺失或过期时的可用边界；实时滚动留包与存储策略后续作为独立能力规划。 | 待创建 |
+| [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P3 | 让数据探索用户主动将当前工作页保存到探索服务，换浏览器、换设备或服务重启后仍可从独立页或 Web 嵌入页打开同一方案，复用查询、参数和图表配置分析最新数据。来源或字段变化时明确提示，历史结果按需另行留档，保持探索独立访问与升级。 | [规格](specs/feat-exploration-workspace-persistence.md) |
+| [ ] | SQL 直接来源引用与通道简写 (`sql-source-shorthand`) | P3 | 让频繁切换采集环境的 SQL 用户直接引用执行节点可见的网卡，减少逐个登记通道的操作。现阶段沿用显式创建的具名通道。出现大量动态网卡、频繁切换环境或明确的零配置需求时，再评估能否在 NetAdapter 插件内轻量实现。 | 暂不立项 |
 | [ ] | 通用模型训练、评估与推理 (`model-lifecycle`) | P3 | 让需要流量分类、异常检测或模式识别的分析用户，将有价值的模型从训练和评估延续到保存、管理及重复推理，形成结果可追溯、可复用的分析能力；当前场景与契约尚需澄清，后续再确定算法范围和技术路线，不将已有 Baseline 模型能力等同通用模型平台。 | 待明确后创建 |
-| [ ] | 规则检测与告警闭环 (`rule-detection-alerting`) | P3 | 让持续关注网络性能与安全异常的用户，将已有协议事实、统计或基线结果转化为可复用的检测条件与可追溯告警，并交付给使用者或外部系统，减少反复人工查询；当前聚焦检测、告警与结果交付的能力目标，后续再明确规则体系、告警生命周期、通知方式及集成范围。 | 待明确后创建 |
 | [ ] | NPM 快速网卡采集通道 (`npm-af-xdp-native-zerocopy`) | P3 | 让具备 native XDP 与网卡零拷贝支持的 Linux 部署获得独立的快速直接采集入口，复用公共 packet、身份、生命周期与安全进度契约，并可验证驱动/队列能力、UMEM 回收和真实收包性能；通道名称待定（候选 netdirect），不以名称承诺固定速度。 | 待创建 |
 | [ ] | NPM DPDK 运行环境与设备管理 (`npm-dpdk-runtime`) | P3 | 提供 DPDK EAL、hugepage、PCI/VFIO、NUMA、核心绑定、设备发现、能力探测和启动诊断；不包含 NPM 分析和跨进程数据面。 | 待创建 |
 | [ ] | NPM 用户态高吞吐采集通道 (`npm-dpdk-capture`) | P3 | 让已配置 DPDK 运行环境的采集部署通过独立通道取得单进程持续收包能力，复用公共采集契约并可验证端口/队列范围、缓冲回收、时间戳及背压/丢包统计；通道名称待定（候选 netengine），不强制以 Linux 网卡名选择设备，不包含 Primary/Secondary。 | 待创建 |

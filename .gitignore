@@ -68,6 +68,9 @@ Makefile
 # Local benchmark and acceptance evidence cache
 /evidence/
 
+# Local documentation videos
+/docs/videos/
+
 # Core dumps
 /core
 core.*

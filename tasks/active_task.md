@@ -1,4 +1,8 @@
-# 即时工作台 · README 内嵌产品介绍视频
+# 即时工作台 · 忽略本地视频目录
+
+2026-12-15，独立配置切片已完成，WIP = 0，时间盒 10 分钟。仅改根目录 `.gitignore` 和本工作台，保留原片及 README。仓库根目录 `git check-ignore -v --no-index` 验证 `/docs/videos/` 匹配原片和子目录，未匹配相邻路径或其他同名目录。`git ls-files` 确认目录中无已跟踪文件，`git status --short --ignored` 显示 `!! docs/videos/`。每次补丁核对 `git diff --name-only`，`git diff --check -- .gitignore tasks/active_task.md` 通过，未提交。
+
+## 上次已完成 · README 内嵌产品介绍视频
 
 2026-12-15，README 内嵌视频和 Windows 宿主机补验均已完成，WIP = 0。补验时间盒 10 分钟，仅更新本工作台。使用 `powershell.exe -NoProfile -NonInteractive` 在内存中请求 GitHub Markdown 视频段落与播放器媒体，核对完整响应字节数及 SHA-256，检查 `git diff --name-only` 和 `git diff --check -- README.md tasks/active_task.md` 后停止。不改网络设置，不存临时媒体地址，不提交或推送。
 
