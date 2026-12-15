@@ -51,7 +51,7 @@ GROUP BY store;
 | --- | --- | --- |
 | 有哪些数据和算子可用？ | 查看通道结构、字段含义、单位、算子输入与参数，用 `DESC` 核对具体对象 | [通道与算子管理](docs/data-semantics.md) |
 | 各门店每五分钟有多少订单，平均金额是多少？ | 对 DataFrame 或 SQLite、MySQL、PostgreSQL、ClickHouse 单表做过滤、分组和固定时间窗口聚合，回看数据、图表和计算依据 | [SQL 查询与任务结果](docs/sql-workflow.md) |
-| 持续监控 SQL 如何保存后反复启停？ | 显式保存具名长期任务，手动启动、停止、编辑重跑，并核对各次运行 | [长期任务](docs/durable-tasks.md) |
+| 持续监控 SQL 如何在重启后继续运行？ | 保存为长期任务，按需开启重启自启和故障重试，核对各次运行的进度和缺口 | [长期任务](docs/durable-tasks.md) |
 | 怎样持续统计和发布事件？ | 处理 Kafka JSON 事件，按分区事件时间划分窗口，将汇总结果发布到 Kafka | [Kafka 接入与发布](docs/kafka.md) |
 | 哪些字段相关，哪些样本异常？ | 交互绘图，或用 11 个内置 Python 算子做统计检验、降维、聚类、回归和异常识别，追查样本明细 | [数据探索与统计分析](docs/exploration.md) |
 | 当前指标偏离常态多少？ | 用 `explore.baseliner` 对比观测值与预期区间，查看偏离程度和后续时段预测 | [基线分析与预测](docs/baseliner.md) |
@@ -75,7 +75,7 @@ GROUP BY store;
 
 - **Batch** 使用 `POST /api/tasks/batch/execute`，默认异步。工作台对多语句统一使用异步。直接调用 API 时，全部语句都允许同步才能指定 `mode=sync`。
 - **Stream** 使用 `POST /api/tasks/stream/execute`，仅异步。单条用 `execution_kind=single`，任务组用 `execution_kind=group` 和 `group_mode=dag`。多个单条任务支持[同源共享消费](docs/sql-workflow.md#共享消费与运行观测)。来源 `WHERE` 去掉首尾空白后须逐字一致。中途加入的任务从加入时开始读取，不回放历史。
-- **[长期任务](docs/durable-tasks.md)** 保存一条持续 SQL 的具名定义，保存与启动都检查实际来源、算子和出口。每次启动各有运行记录。服务重启后需手动启动，能否续算取决于来源位点与算子检查点。
+- **[长期任务](docs/durable-tasks.md)** 保存一条持续 SQL 的具名定义，保存与启动都检查实际来源、算子和出口。保存后手动启动一次。可分别开启服务重启自启和有限故障重试。系统核实来源进度、算子状态和出口交付后才会自动恢复，主动停止的任务保持停止。
 
 **提交后如何判断完成？** 异步提交返回 `task_id` 后，可用 `POST /api/tasks/result` 查询结果。同步 Batch 的 Web 代理等待上游响应为 30 秒，任务时限由 `timeout_s` 单独控制。响应丢失时先查任务历史和出口，避免重复写入。对支持停止的持续任务，正常停止会排空尾批。立即取消不保证交付尾批。具体支持范围见[停止、取消与失败处理](docs/sql-workflow.md#停止取消与失败处理)。
 

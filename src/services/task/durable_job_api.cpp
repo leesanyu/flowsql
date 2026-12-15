@@ -26,6 +26,9 @@ Json Definition(const TaskStoreSqlite::JobDefinition& job) {
     Set(result, "name", job.name, a);
     Set(result, "sql_text", job.sql_text, a);
     result.AddMember("timeout_s", job.timeout_s, a);
+    result.AddMember("auto_start", job.policy.auto_start, a)
+        .AddMember("max_retries", job.policy.max_retries, a)
+        .AddMember("retry_interval_s", job.policy.retry_interval_s, a);
     Set(result, "created_at", job.created_at, a);
     Set(result, "updated_at", job.updated_at, a);
     Set(result, "active_task_id", job.active_task_id.empty() ? Value() : Value(job.active_task_id.c_str(), a), a);
@@ -54,13 +57,24 @@ int TaskPlugin::JobFailure(int rc, const std::string& message, std::string* resp
     return rc;
 }
 
-int32_t TaskPlugin::ValidateJobSql(const std::string& sql, std::string* classification) {
+int32_t TaskPlugin::ValidateJobSql(const std::string& sql, std::string* classification,
+                                   const TaskStoreSqlite::JobRun* previous) {
     const auto command = ParseSqlCommand(sql);
     if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe || command.statements.size() != 1)
         return JobFailure(error::BAD_REQUEST, "长期任务只支持单条持续运行的 SELECT 语句", classification);
     Json request(rapidjson::kObjectType);
     Set(request, "sql", command.statements.front(), request.GetAllocator());
     request.AddMember("require_continuous", true, request.GetAllocator());
+    if (previous) {
+        auto& a = request.GetAllocator();
+        Value prior(rapidjson::kObjectType);
+        Json evidence, bindings;
+        evidence.Parse(previous->evidence.c_str());
+        bindings.Parse(previous->bindings_json.c_str());
+        Set(prior, "task_id", previous->task_id, a);
+        prior.AddMember("bindings", Copy(bindings, a), a).AddMember("evidence", Copy(evidence, a), a);
+        request.AddMember("previous_run", prior, a);
+    }
     int rc = scheduler_client_.ClassifySql(Encode(request), classification);
     if (rc != error::OK) {
         Json issue;
@@ -95,6 +109,23 @@ int TaskPlugin::JobView(TaskStoreSqlite::JobDefinition job, std::string* respons
     using namespace dataset;
     auto result = Definition(job);
     auto& a = result.GetAllocator();
+    const auto& d = job.decision;
+    Set(result, "desired_state", job.desired_state, a);
+    Value decision(rapidjson::kObjectType);
+    Set(decision, "job_id", job.job_id, a);
+    Set(decision, "task_id", d.task_id, a);
+    Set(decision, "state", d.state, a);
+    Set(decision, "trigger", d.trigger, a);
+    Set(decision, "reason", d.reason, a);
+    Set(decision, "last_error", d.last_error, a);
+    Json evidence;
+    evidence.Parse(d.evidence.c_str());
+    decision.AddMember("revision", job.revision, a)
+        .AddMember("retries", d.retries, a)
+        .AddMember("next_retry_at", d.next_retry_at ? Value(d.next_retry_at) : Value(), a)
+        .AddMember("needs_ack", d.needs_ack, a)
+        .AddMember("evidence", Copy(evidence, a), a);
+    result.AddMember("recovery", decision, a);
     std::string state = job.has_runs ? "history_cleared" : "never_started";
     std::string basis = "definition";
     const auto& task_id = job.active_task_id.empty() ? job.last_task_id : job.active_task_id;
@@ -129,11 +160,20 @@ int TaskPlugin::JobView(TaskStoreSqlite::JobDefinition job, std::string* respons
         result.AddMember("can_cancel", false, a);
         result.AddMember("can_stop", false, a);
     }
+    if (d.state == "waiting_retry" || d.state == "review_required" || d.state == "evaluating") {
+        state = d.state;
+        basis = "recovery";
+        result["can_stop"].SetBool(d.state != "review_required");
+    } else if (d.state == "stopped" && state == "failed") {
+        state = "stopped";
+        basis = "recovery";
+    }
+    const bool idle = job.active_task_id.empty() && job.desired_state == "stopped";
     Set(result, "state", state, a);
     Set(result, "state_basis", basis, a);
-    result.AddMember("can_start", job.active_task_id.empty(), a);
-    result.AddMember("can_edit", job.active_task_id.empty(), a);
-    result.AddMember("can_delete", job.active_task_id.empty(), a);
+    result.AddMember("can_start", idle, a);
+    result.AddMember("can_edit", idle, a);
+    result.AddMember("can_delete", idle, a);
     *response = Encode(result);
     return error::OK;
 }
@@ -146,7 +186,8 @@ int32_t TaskPlugin::HandleJobs(const std::string& operation, const std::string& 
         return JobFailure(error::BAD_REQUEST, "请求必须是有效的 JSON 对象", &response);
     const bool definition = operation == "create" || operation == "update";
     std::set<std::string> allowed;
-    if (definition) allowed = {"name", "sql_text", "timeout_s"};
+    if (definition) allowed = {"name", "sql_text", "timeout_s", "auto_start", "max_retries", "retry_interval_s"};
+    if (operation == "start") allowed.insert("acknowledged_task_id");
     if (operation != "create" && operation != "list") allowed.insert("job_id");
     if (operation == "update" || operation == "delete" || operation == "start") allowed.insert("revision");
     if (operation == "stop" || operation == "cancel") allowed.insert("task_id");
@@ -183,7 +224,13 @@ int32_t TaskPlugin::HandleJobs(const std::string& operation, const std::string& 
     if (operation == "start") {
         TaskStoreSqlite::JobDefinition job;
         rc = store_->GetJob(job_id, &job);
-        if (rc == 0) return StartJob(job, request["revision"].GetInt64(), &response);
+        TaskStoreSqlite::JobLaunch launch;
+        if (request.HasMember("acknowledged_task_id")) {
+            launch.acknowledged_task_id = Get(request, "acknowledged_task_id");
+            if (launch.acknowledged_task_id.empty() || launch.acknowledged_task_id.find('\0') != std::string::npos)
+                return JobFailure(error::BAD_REQUEST, "必须确认有效的上次运行身份", &response);
+        }
+        if (rc == 0) return StartJob(job, request["revision"].GetInt64(), launch, &response);
         return JobFailure(rc, "长期任务不存在", &response);
     }
     if (definition) {
@@ -196,6 +243,21 @@ int32_t TaskPlugin::HandleJobs(const std::string& operation, const std::string& 
             (request.HasMember("timeout_s") && (!request["timeout_s"].IsInt() || request["timeout_s"].GetInt() < 0)))
             return JobFailure(error::BAD_REQUEST, "名称、SQL 或超时参数无效", &response);
         if (request.HasMember("timeout_s")) job.timeout_s = request["timeout_s"].GetInt();
+        if (request.HasMember("auto_start")) {
+            if (!request["auto_start"].IsBool())
+                return JobFailure(error::BAD_REQUEST, "自启开关必须为布尔值", &response);
+            job.policy.auto_start = request["auto_start"].GetBool();
+        }
+        for (const auto& field : {std::make_pair("max_retries", &job.policy.max_retries),
+                                  std::make_pair("retry_interval_s", &job.policy.retry_interval_s)}) {
+            if (!request.HasMember(field.first)) continue;
+            const auto& value = request[field.first];
+            if (!value.IsInt() || value.GetInt() < 0)
+                return JobFailure(error::BAD_REQUEST, "重试次数和间隔必须为非负整数", &response);
+            *field.second = value.GetInt();
+        }
+        if (job.policy.max_retries && !job.policy.retry_interval_s)
+            return JobFailure(error::BAD_REQUEST, "启用重试时必须设置正整数秒间隔", &response);
         if (operation == "update") job.revision = request["revision"].GetInt64();
         std::string classification;
         rc = ValidateJobSql(job.sql_text, &classification);
@@ -266,6 +328,11 @@ int32_t TaskPlugin::HandleJobs(const std::string& operation, const std::string& 
                 bindings.Parse(run.bindings_json.c_str());
                 snapshot.AddMember("task", Copy(record, snapshot.GetAllocator()), snapshot.GetAllocator());
                 snapshot.AddMember("bindings", Copy(bindings, snapshot.GetAllocator()), snapshot.GetAllocator());
+                Set(snapshot, "trigger", run.trigger, snapshot.GetAllocator());
+                Set(snapshot, "previous_task_id", run.previous_task_id, snapshot.GetAllocator());
+                Json evidence;
+                evidence.Parse(run.evidence.c_str());
+                snapshot.AddMember("evidence", Copy(evidence, snapshot.GetAllocator()), snapshot.GetAllocator());
                 Set(snapshot, "dispatch_state", run.dispatch_state, snapshot.GetAllocator());
                 Set(snapshot, "control_requested", run.control_requested, snapshot.GetAllocator());
                 items.PushBack(Copy(snapshot, a), a);

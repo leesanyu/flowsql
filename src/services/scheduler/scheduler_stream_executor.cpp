@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 
+#include "job_recovery.h"
 #include "scheduler_plugin.h"
 
 #include <arrow/io/api.h>
@@ -1320,6 +1321,7 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
             return rc;
         }
     }
+    recovery::Execution durable(querier_);
     if (managed_sink && !specified_table) {
         if (!managed_task) {
             if (error) *error = "block transform task does not support managed sink";
@@ -1329,6 +1331,11 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         if (bind_rc != 0) {
             if (error) *error = "managed sink binding failed: " + SafeBlockTransformLastError(execution.get());
             return bind_rc;
+        }
+        if (durable.Automatic() && dataset::Get(durable.evidence, "method") == "checkpoint" &&
+            !durable.MatchesCheckpoint(managed_task->ManagedSinkResultJson())) {
+            if (error) *error = "实际托管检查点已变化，不能继续读取";
+            return ESTALE;
         }
     }
     if (database_source) {
@@ -1455,8 +1462,12 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
     };
 
     config.control = SchedulerBatchRuntime::CurrentControl();
-    config.opened_callback = [managed_task, control = config.control]() {
-        if (managed_task && control) control->Publish(managed_task->ManagedSinkResultJson());
+    config.opened_callback = [managed_task, control = config.control, &durable]() {
+        if (managed_task && control) {
+            const auto result = managed_task->ManagedSinkResultJson();
+            if (durable.Managed(result)) throw std::runtime_error("无法保存托管输出依据");
+            control->Publish(result);
+        }
     };
     config.progress_callback = config.opened_callback;
     const auto run_control = config.control;
@@ -1508,6 +1519,10 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
     if (managed_task) {
         const auto result_json = managed_task->ManagedSinkResultJson();
         if (managed_result_json) *managed_result_json = result_json;
+        if (durable.Managed(result_json)) {
+            if (error) *error = "无法保存最终托管输出依据";
+            return EIO;
+        }
         if (run_control) run_control->Publish(result_json);
     }
     if (rows_affected) *rows_affected = result.output_rows;
@@ -2155,6 +2170,8 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             if (terminal == BlockExecutionTerminal::kFailed && !rc) rc = EIO;
             bind_writer();
         } else if (block) {
+            recovery::Execution durable(querier_);
+            if (durable.ResumeKafka(block)) return finish_response(ESTALE, "failed", "KAFKA_RESUME_MISMATCH");
             auto schema = BlockSourceArrowSchema(source);
             BlockFilterStage filter(residual);
             std::shared_ptr<arrow::Schema> filtered;
@@ -2190,8 +2207,10 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                 BlockTransformOutput out;
                 if (filter.ProcessBlock(event.batch, 0, &out, &upstream_error) != FilterEvalError::kNone) rc = EINVAL;
                 auto selected = rc ? nullptr : ProjectResult(out.batch, stmt.columns);
+                if (!rc) rc = durable.BeforeDelivery();
                 if (!rc) rc = selected ? writer->Write(selected) : EINVAL;
                 if (!rc) rc = AcknowledgeProcessedBlock(block, event.batch);
+                if (!rc && durable.Kafka()) rc = durable.ConfirmDelivery(*event.batch, writer->Report());
                 int released = block->ReleaseBlock(event.batch);
                 if (!rc) rc = released;
             }
@@ -3777,6 +3796,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
             });
         }
     }
+    std::vector<std::string> components;
     if (continuous) {
         *continuous = operator_policy.continuous;
         for (const auto& channel : source_resolved.stream_channels) *continuous = *continuous || !channel->IsFinite();
@@ -3811,6 +3831,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
             bool ambiguous = false;
             int traversal = 0;
             const auto provider = FindBlockTransformOperator(op.category, op.name, &lease, &ambiguous, &traversal);
+            components.push_back(provider.component.component_revision);
             const auto instance = provider ? std::shared_ptr<IOperator>{} : FindOperator(op.category, op.name);
             if (ambiguous || traversal || (!provider && !instance)) {
                 *err_rsp = BuildErrorJson("算子不存在或不可用: " + op.category + "." + op.name);
@@ -3831,7 +3852,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
                 }
             }
         }
-        if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest)) {
+        if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest) && stmt.dest.rfind("kafka.", 0) != 0) {
             std::shared_ptr<IChannel> owner;
             auto* sink = FindChannel(stmt.dest, &owner);
             std::string category, name, relation;
@@ -3865,6 +3886,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
             Value op(rapidjson::kObjectType);
             Set(op, "category", stmt.operators[i].category, a);
             Set(op, "name", stmt.operators[i].name, a);
+            if (i < components.size() && !components[i].empty()) Set(op, "component_revision", components[i], a);
             const auto found = stmt.operator_with_params[i].find("config");
             if (found != stmt.operator_with_params[i].end() && found->second.rfind("config.", 0) == 0) {
                 auto* registry =
@@ -3883,6 +3905,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
         }
         bindings.AddMember("sources", sources, a).AddMember("operators", operators, a);
         Set(bindings, "sink", stmt.dest, a);
+        recovery::DescribeBindings(querier_, stmt, bindings);
         *bindings_json = Encode(bindings);
     }
     return error::OK;

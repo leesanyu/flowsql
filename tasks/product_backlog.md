@@ -32,7 +32,6 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 长期任务自动启动与故障恢复 (`durable-task-recovery`) | P2 | 让无人值守部署按用户意愿在服务重启后自动启动长期任务，对可恢复故障有限重试。用户能核对续算依据、数据缺口和重复处理风险，无法安全恢复时由用户决定下一步。依赖长期任务管理。 | [规格](specs/feat-durable-task-recovery.md) |
 | [x] | 内置 Python 算子自动部署 (`builtin-python-operators`) | P1 | 让部署 Worker 的用户无需上传源码、执行专用安装器或逐项激活，即可使用随包交付的标准 Python 算子；首次自动注册激活、内置源码只读、重启保留停用选择，自定义算子继续独立管理。 | [规格](archive/feat-builtin-python-operators.md) |
 | [x] | Web 页面统一整改 (`web-ui-consistency`) | P1 | 让使用管理控制台、SQL、探索、诊断和报告的用户，在全部现有页面及独立、嵌入入口中获得简洁一致的操作体验；消除补充信息常驻挤占、控件不齐与同类操作分散的问题，保留必要目标内容、功能和操作上下文，补充信息按需查看，统一明暗主题并完成全部页面的浏览器验收后整体交付。 | [规格](archive/feat-web-ui-consistency.md) |
 | [x] | 标准统计与探索算子库 (`statistical-exploration-operators`) | P2 | 让通过 SQL 分析流量指标和业务表的用户，直接复用描述统计、分布、相关、检验及机器学习探索方法，减少重复编写 Python 和手工配图；依赖任务结果快照与图表展示，交付可发现、可配置、可编排的生产算子及配套默认图表、可追查明细、明确统计口径和适用条件，算法覆盖在规格中冻结，不包含通用模型训练与部署生命周期。 | [规格](archive/feat-statistical-exploration-operators.md) |
@@ -66,6 +65,7 @@ SQL 能力补齐与使用简写分别立项，沿用当前 SQL 和插件框架�
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
 | [x] | 长期任务管理 (`durable-task-lifecycle`) | P2 | 让持续采集与分析的用户将单条持续运行的 SQL 保存为具名任务，手动启动、停止、取消或重新运行，服务重启后仍能管理同一任务并核对历次运行的配置和结果。 | [归档](archive/feat-durable-task-lifecycle.md) |
+| [x] | 长期任务自动启动与故障恢复 (`durable-task-recovery`) | P2 | 让无人值守部署按用户意愿在服务重启后自动启动长期任务，对可恢复故障有限重试。用户能核对续算依据、数据缺口和重复处理风险，无法安全恢复时由用户决定下一步。依赖长期任务管理。 | [归档](archive/feat-durable-task-recovery.md) |
 | [x] | SQL 跨通道聚合与时间窗口（有限数据） (`sql-aggregation-windows`) | P2 | 让分析用户在 DataFrame 和四种数据库单表之间复用分组、聚合与固定时间窗口定义，得到可比较、可重读的指标，明确时间、空值和输入结束口径，保留等价的源端计算能力。 | [归档](archive/feat-sql-aggregation-windows.md) |
 | [x] | SQL 结构化流时间窗口 (`sql-stream-windows`) | P2 | 让持续监测 Kafka 结构化事件的用户复用有限查询的指标定义，逐窗接收可核对的分析结果，区分事件时间封窗和停止时的未完成窗口，掌握迟到、位点确认及部分交付的影响。依赖 `sql-aggregation-windows`。 | [归档](archive/feat-sql-stream-windows.md) |
 | [x] | DataFrame 启动恢复优化 (`dataframe-lazy-loading`) | P1 | 让持久化 DataFrame 数量多、数据量大的部署避免在进程启动和目录查询时全量读取 CSV；交付快速可用的服务与通道目录、首次访问时按需加载的数据，以及一致的并发读取、探索快照和通道管理行为。 | [归档](archive/feat-dataframe-lazy-loading.md) |

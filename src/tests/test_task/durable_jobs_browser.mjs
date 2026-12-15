@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openBrowser } from '../test_visualization/browser_support.mjs'
 
-const [base, evidence, taskStorePath] = process.argv.slice(2)
+const [base, evidence, taskStorePath, phase] = process.argv.slice(2)
 const browser = await openBrowser(base)
 const { send, evaluate, wait, pause } = browser
 const sql15 = 'SELECT * FROM ring.durable_input USING builtin.count_window_stream WITH flush_interval_ms=15000 INTO dataframe.durable_output'
@@ -43,6 +43,63 @@ const clearSearch = async label => {
 try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
   await navigate('/tasks?tab=jobs')
+  if (phase) {
+    const drawer = `document.querySelector('.el-drawer')`
+    const find = async name => {
+      await input('input[aria-label="搜索长期任务"]', name)
+      await click('搜索', `document.querySelector('.jobs-toolbar')`)
+      await wait(() => evaluate(`document.querySelectorAll('.jobs-table .el-table__row').length===1 && document.querySelector('.jobs-table').innerText.includes(${JSON.stringify(name)})`), name)
+      await click(name)
+      await wait(() => evaluate(`!!document.querySelector('.el-drawer .jobs-toolbar')`), 'opened job')
+    }
+    const enter = async () => {
+      for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', text: type === 'keyDown' ? '\r' : '', windowsVirtualKeyCode: 13 })
+    }
+    if (phase === 'restart') {
+      await find('撤销测试')
+      await wait(() => evaluate(`${drawer}.innerText.includes('等待重试')`), 'scheduled retry')
+      await screenshot('retry-pending')
+      await click('撤销等待', drawer)
+      await wait(async () => (await api('list', { search: '撤销测试' })).items[0].desired_state === 'stopped', 'revoked')
+      await evaluate(`document.querySelector('.el-drawer__close-btn').click()`)
+      await pause(500)
+      await find('重启验证')
+      await click('重新运行', drawer)
+      await wait(() => evaluate(`document.querySelector('.el-message-box')?.innerText.includes('已经核对')`), 'risk prompt')
+      await screenshot('risk-confirmation')
+      await click('返回', `document.querySelector('.el-message-box')`)
+      await pause(350)
+      const original = (await api('list', { search: '重启验证' })).items[0]
+      assert.equal((await api('runs', { job_id: original.job_id })).total, 1)
+      await click('重新运行', drawer)
+      await click('确认重新运行', `document.querySelector('.el-message-box')`)
+      await wait(async () => (await api('runs', { job_id: original.job_id })).total === 2, 'acknowledged rerun')
+      const resumed = (await api('runs', { job_id: original.job_id })).items[0]
+      assert.equal(resumed.previous_task_id, original.recovery.task_id)
+      assert.equal(resumed.trigger, 'manual')
+      await click('停止', drawer)
+    } else {
+      await find('采集')
+      await wait(() => evaluate(`${drawer}.innerText.includes('重启自启') && ${drawer}.querySelectorAll('.el-table__row').length===2`), 'headless recovery')
+      await pause(400)
+      await evaluate(`${drawer}.querySelector('[aria-label="恢复详情"]').focus()`)
+      assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '恢复详情')
+      await enter()
+      await wait(() => evaluate(`document.querySelector('.ui-detail-dialog')?.innerText.includes('可能缺口')`), 'keyboard recovery details')
+      const job = (await api('list', { search: '采集' })).items[0]
+      assert.equal(job.state, 'running')
+      const details = await evaluate(`document.querySelector('.ui-detail-dialog').innerText`)
+      assert.ok(details.includes(job.recovery.evidence.run_id) && details.includes(job.recovery.evidence.previous_run_id))
+      for (const [theme,width,height] of [['light',1440,1000],['dark',390,844]]) {
+        await evaluate(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+        await send('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false })
+        await screenshot(`recovery-${theme}-${width}`)
+        assert.ok(await evaluate(`document.querySelector('.ui-detail-dialog').scrollWidth<=innerWidth`))
+      }
+    }
+    assert.deepEqual(browser.exceptions, [])
+    console.log('PASS recovery browser',phase)
+  } else {
   assert.equal(await evaluate(`[...document.querySelectorAll('.app-nav .el-menu-item')].some(e=>e.textContent.trim()==='长期任务')`), false)
   assert.equal(await evaluate(`document.getElementById('tab-jobs').getAttribute('aria-selected')`), 'true')
   assert.equal(await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存为长期任务').disabled`), true)
@@ -53,6 +110,10 @@ try {
   await click('保存为长期任务')
   await wait(() => evaluate(`!!document.querySelector('input[aria-label="长期任务名称"]')`), 'save dialog')
   await input('input[aria-label="长期任务名称"]', '出口流量监控')
+  await evaluate(`document.querySelector('[aria-label="服务重启后自动启动"]').click()`)
+  await evaluate(`document.querySelector('[aria-label="启用故障重试"]').click()`)
+  await wait(() => evaluate(`!!document.querySelector('[aria-label="重试间隔秒数"]')`), 'retry controls')
+  await screenshot('policy-editor')
   const lockedStore = new DatabaseSync(taskStorePath)
   lockedStore.exec('BEGIN IMMEDIATE')
   try {
@@ -70,6 +131,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('.sql-textarea textarea').value`), sql15)
   const saved = (await api('list')).items[0]
   assert.equal(saved.state, 'never_started')
+  assert.ok(saved.auto_start && saved.max_retries > 0 && saved.retry_interval_s > 0)
   assert.equal((await api('runs', { job_id: saved.job_id })).total, 0)
   await click('启动', `document.querySelector('.el-drawer')`)
   await wait(async () => (await api('detail', { job_id: saved.job_id })).state === 'running', 'real Stream running')
@@ -255,6 +317,7 @@ try {
   await wait(() => evaluate(`!document.querySelector('.tasks-history').textContent.includes('任务状态读取未完成')`), 'history read retry')
   assert.equal(browser.exceptions.length, 0, JSON.stringify(browser.exceptions))
   console.log('PASS combined tabs, independent search/pagination/context, filtered async result, lifecycle, themes/widths/keyboard and both read retries')
+  }
 } catch (error) {
   await screenshot('failure')
   await writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ jobs: await api('list'), text: await evaluate('document.body.innerText') }, null, 2))

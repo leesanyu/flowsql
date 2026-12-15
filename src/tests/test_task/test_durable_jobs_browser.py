@@ -24,7 +24,7 @@ def port():
 
 def main():
     output, node = Path(sys.argv[1]).resolve(), sys.argv[2]
-    evidence = ROOT / 'evidence/durable-task-workbench/browser'
+    evidence = ROOT / 'evidence/durable-task-recovery/browser'
     evidence.mkdir(parents=True, exist_ok=True)
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -97,8 +97,16 @@ def main():
             while request(upstream + '/tasks/jobs/detail', dict(job_id=saved['job_id']))['state'] != 'running':
                 assert time.monotonic() < deadline, 'restart fixture must be running before process exit'
                 time.sleep(.1)
+            # Restore a real interrupted Stream plus a separate, controlled source-open failure.
+            waiting = request(upstream + '/tasks/jobs/create', dict(name='撤销测试', auto_start=True,
+                max_retries=2, retry_interval_s=300, sql_text=saved['sql_text']))
             host.terminate()
             host.wait(timeout=15)
+            # Only this isolated task store is used. Seed the same terminal event as the capture fault fixture.
+            with sqlite3.connect(directory / 'tasks.db') as db:
+                db.execute("UPDATE durable_jobs SET desired_state='running',anchor_id=?,recovery_state='evaluating',"
+                           "reason='SOURCE_TEMPORARY_UNAVAILABLE',evidence=? WHERE job_id=?",
+                           ('controlled-open-error', json.dumps(dict(failure='source_unavailable', input='not_started', output='none')), waiting['job_id']))
             host = launch('host-restarted', host_args)
             ready(upstream + '/tasks/jobs/list', host, {})
             deadline = time.monotonic() + 8
@@ -116,7 +124,11 @@ def main():
             assert request(upstream + '/tasks/jobs/runs', dict(job_id=saved['job_id']))['total'] == 1
             with sqlite3.connect(directory / 'tasks.db') as db:
                 assert db.execute("SELECT count(*) FROM tasks WHERE status IN ('pending','running')").fetchone()[0] == 0
-            print('PASS real process restart, persisted definition, interrupted run and zero automatic dispatch')
+            assert reread['recovery']['needs_ack'] and reread['recovery']['task_id'] == run['task_id']
+            assert request(upstream + '/tasks/jobs/detail', dict(job_id=waiting['job_id']))['state'] == 'waiting_retry'
+            subprocess.run([node, str(Path(__file__).with_name('durable_jobs_browser.mjs')), base, str(evidence),
+                            str(directory / 'tasks.db'), 'restart'], check=True, timeout=60, env=env)
+            print('PASS real process restart, interrupted run, zero automatic dispatch, revoke and acknowledged rerun')
         finally:
             for child in reversed(children):
                 if child.poll() is None:

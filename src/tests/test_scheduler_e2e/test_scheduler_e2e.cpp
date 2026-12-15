@@ -49,6 +49,7 @@
 #include <framework/interfaces/iblock_transform_operator.h>
 #include <framework/interfaces/icapture_block_stream_reader.h>
 #include <framework/interfaces/ichannel_registry.h>
+#include <framework/interfaces/icheckpoint_recovery.h>
 #include <framework/interfaces/icpp_operator_plugin_registry.h>
 #include <framework/interfaces/idatabase_channel.h>
 #include <framework/interfaces/idatabase_factory.h>
@@ -632,9 +633,17 @@ class DatabaseInputProbe final : public IBlockTransformTask,
     bool timeout_sent_ = false;
     bool cancelled_ = false;
 };
-class DatabaseInputProvider final : public IBlockTransformOperator, public IBlockTransformExecutionPolicyProvider {
+class DatabaseInputProvider final : public IBlockTransformOperator,
+                                    public IBlockTransformExecutionPolicyProvider,
+                                    public ICheckpointRecovery {
  public:
     DatabaseInputTrace trace;
+    int InspectCheckpoint(const char*, const char*, std::shared_ptr<IDatabaseChannel> source, IDatabaseChannel* target,
+                          CheckpointRecovery* recovery) override {
+        if (!source || !target || recovery->config_hash != "verified" || recovery->generation > 12) return EINVAL;
+        recovery->generation = 12;
+        return 0;
+    }
     int DescribeExecution(const char* with, const char* source, BlockTransformExecutionPolicy* output) const override {
         ASSERT_EQ(std::string(source), "sqlite.local");
         rapidjson::Document config;
@@ -2976,6 +2985,11 @@ int main() {
                 }
                 ASSERT_EQ(std::string(running["status"].GetString()), cancel ? "cancelled" : "stopped");
                 if (durable) {
+                    const auto runs_job = FindRouteHandler(loader, "POST", "/tasks/jobs/runs");
+                    ASSERT_EQ(runs_job("", "{\"job_id\":\"" + job_id + "\"}", rsp), error::OK);
+                    dataset::Json history;
+                    history.Parse(rsp.c_str());
+                    ASSERT_EQ(dataset::Get(history["items"][0]["evidence"], "run_id"), run_id);
                     TaskRecord persisted;
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                     do {
@@ -3935,6 +3949,26 @@ int main() {
         ASSERT_TRUE(batch_doc.HasMember("task_kind") && batch_doc["task_kind"].IsString());
         ASSERT_EQ(std::string(batch_doc["task_kind"].GetString()), "batch");
 
+        {
+            dataset::Json req, classification, plan;
+            req.Parse(
+                R"({"sql":"SELECT * FROM sqlite.local USING test.database_input WITH mode='poll' INTO sqlite.local","require_continuous":true})");
+            ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
+            classification.Parse(rsp.c_str());
+            dataset::Json previous;
+            previous.Parse(
+                R"({"evidence":{"task_key":"test","run_id":"previous","config_hash":"verified","generation":11}})");
+            previous.AddMember("bindings", classification["bindings"], previous.GetAllocator());
+            req.AddMember("previous_run", previous.Move(), req.GetAllocator());
+            ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
+            plan.Parse(rsp.c_str());
+            ASSERT_TRUE(plan.HasMember("recovery") && plan["recovery"]["expected_generation"] == 12 &&
+                        !plan["recovery"].HasMember("restored_generation"));
+            req["previous_run"]["evidence"]["config_hash"].SetString("changed");
+            ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
+            plan.Parse(rsp.c_str());
+            ASSERT_TRUE(plan.HasMember("recovery_reason") && !plan.HasMember("recovery"));
+        }
         for (const auto& mode : {"snapshot", "poll", "finite_async"}) {
             const int before_created = database_input_provider.trace.created;
             const int before_released = database_input_provider.trace.task_released;

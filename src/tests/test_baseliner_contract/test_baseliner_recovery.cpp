@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <framework/interfaces/cpp_operator_plugin_abi.h>
 #include <framework/interfaces/iblock_transform_operator.h>
+#include <framework/interfaces/icheckpoint_recovery.h>
 #include <operators/baseliner/durable_store.h>
 #include <operators/baseliner/poll_input.h>
 #include <operators/baseliner/result_codec.h>
@@ -660,13 +661,46 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     Check(reference.Finish() == 0, reference.LastError());
     std::string expected_checkpoint;
     Check(reference.ExportCheckpoint(&expected_checkpoint) == 0, reference.LastError());
+    auto* inspector = dynamic_cast<ICheckpointRecovery*>(owner->provider);
+    Check(inspector, "checkpoint recovery capability");
+    CheckpointRecovery recovery;
+    auto inspect = [&] {
+        return inspector->InspectCheckpoint(With(c.original_json).c_str(), c.config.source.c_str(), effective,
+                                            target.get(), &recovery);
+    };
+    if (poll) Check(inspect() != 0, "missing checkpoint cannot start cold");
     // Crash midway through the input window, before released window progress is durable.
     {
         Session initial(owner, c, effective, target.get());
         for (int k = 0; k < 15; ++k) Check(initial.Step(), "initial partial window");
+        if (poll) {
+            rapidjson::Document report;
+            report.Parse(
+                dynamic_cast<IBlockTransformManagedSinkTask*>(initial.task.get())->ManagedSinkResultJson().c_str());
+            recovery.run_id = report["run_id"].GetString();
+            recovery.config_hash = report["config_hash"].GetString();
+            recovery.task_key = report["task_key"].GetString();
+            Check(inspect() == 0 && recovery.lease_remaining_ms > 0,
+                  "previous writer lease must expire before dispatch");
+        }
     }
     if (poll) {
+        Check(inspect() == 0 && recovery.generation > 0 && !recovery.lease_remaining_ms,
+              "published checkpoint eligible");
+        const auto actual = recovery;
+        recovery.config_hash = "other";
+        Check(inspect() != 0, "configuration mismatch");
+        recovery = actual;
+        recovery.run_id = "unrelated-writer";
+        Check(inspect() != 0, "foreign owner");
+        recovery = actual;
         auto generic = std::static_pointer_cast<GenericSource>(effective);
+        generic->facts->first = 1;
+        Check(inspect() != 0, "retention gap");
+        generic->facts->first = 0;
+        generic->facts->epoch = "changed";
+        Check(inspect() != 0, "source epoch changed");
+        generic->facts->epoch = "generic-epoch";
         generic->facts->first = 1;
         RejectRestoredSource(owner, c, effective, target.get());
         generic->facts->first = 0;

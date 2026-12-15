@@ -3,6 +3,7 @@
 #include <framework/interfaces/ischeduler_control_service.h>
 #include <services/task/task_plugin.h>
 #include <sqlite3.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <cassert>
 #include <chrono>
@@ -53,6 +54,9 @@ class Scheduler : public ISchedulerControlService {
         auto it = runtimes.find(id);
         if (it == runtimes.end()) return error::NOT_FOUND;
         *response = "{\"status\":\"" + it->second + "\"}";
+        if (it->second == "temporary")
+            *response =
+                R"({"status":"failed","error_code":"SOURCE_TEMPORARY_UNAVAILABLE","error_stage":"source_open","error_message":"unavailable"})";
         return 0;
     }
     int Control(const std::string& text, std::string* response) {
@@ -84,6 +88,10 @@ class Scheduler : public ISchedulerControlService {
         *response = std::string("{\"task_kind\":\"") + (sql.find("stream.") != std::string::npos ? "stream" : "batch") +
                     "\",\"continuous\":" + (continuous ? "true" : "false") +
                     ",\"bindings\":{\"sources\":[\"fixture\"]}}";
+        if (request.HasMember("previous_run") && sql.find("capture.") != std::string::npos) {
+            response->pop_back();
+            *response += R"(,"recovery":{"method":"live_capture","output":"isolated","gap":true}})";
+        }
         return 0;
     }
     int32_t SubmitBatch(const std::string& r, std::string* s) override { return Dispatch(r, s); }
@@ -128,7 +136,8 @@ int main() {
     assert(mkdtemp(directory));
     const auto db = std::string(directory) + "/task_store.db";
     Querier querier;
-    task::TaskPlugin plugin;
+    std::atomic<int64_t> clock{1000};
+    task::TaskPlugin plugin([&] { return clock.load(); });
     assert(plugin.Option(("db_path=" + db).c_str()) == 0);
     assert(plugin.Load(&querier) == 0 && plugin.Start() == 0);
     for (const auto* sql :
@@ -144,6 +153,11 @@ int main() {
          error::BAD_REQUEST);
     Call(plugin, "create", R"({"name":"bad","sql_text":"SELECT * FROM stream.continuous","execution_kind":"group"})",
          error::BAD_REQUEST);
+    for (const auto* policy : {R"("auto_start":1)", R"("max_retries":-1)", R"("max_retries":2)",
+                               R"("max_retries":1,"retry_interval_s":0)", R"("retry_interval_s":0.5)"})
+        Call(plugin, "create",
+             std::string(R"({"name":"bad-policy","sql_text":"SELECT * FROM capture.continuous",)") + policy + "}",
+             error::BAD_REQUEST);
     auto created = Call(plugin, "create",
                         R"({"name":"  流量监控  ","sql_text":"SELECT * FROM stream.continuous;\n","timeout_s":0})");
     assert(Get(created, "name") == "流量监控");
@@ -275,7 +289,8 @@ int main() {
     };
     scheduler.Finish(next, "stopped");
     await_status(next, TaskStatus::kStopped);
-    auto background = Call(plugin, "start", batch_start);
+    auto background =
+        Call(plugin, "start", "{" + batch_key + ",\"revision\":1,\"acknowledged_task_id\":\"" + uncertain_id + "\"}");
     const auto background_id = Get(background, "task_id");
     scheduler.Finish(background_id, "completed");
     await_status(background_id, TaskStatus::kCompleted);
@@ -325,5 +340,153 @@ int main() {
     assert(plugin.GetTask(timed_id, &active_timeout) == 0 && active_timeout.status == TaskStatus::kRunning);
     scheduler.Finish(timed_id, "stopped");
     await_status(timed_id, TaskStatus::kTimeout);
+    // The store, not the browser, drives restart. The original identity must be proven absent first.
+    auto automatic = Call(
+        plugin, "create",
+        R"({"name":"重启采集","sql_text":"SELECT * FROM capture.continuous","auto_start":true,"max_retries":2,"retry_interval_s":3})");
+    assert(automatic["auto_start"].GetBool() && Get(automatic, "desired_state") == "stopped");
+    const auto auto_key = "\"job_id\":\"" + Get(automatic, "job_id") + "\"";
+    const auto auto_start = "{" + auto_key + ",\"revision\":1}";
+    auto without = scheduler.dispatched.load();
+    assert(plugin.Stop() == 0 && plugin.Start() == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    assert(scheduler.dispatched == without);
+    const auto old = Get(Call(plugin, "start", auto_start), "task_id");
     assert(plugin.Stop() == 0);
+    scheduler.runtimes.erase(old);
+    scheduler.query_unavailable = true;
+    assert(plugin.Start() == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    assert(scheduler.dispatched == without + 1);
+    scheduler.query_unavailable = false;
+    await_status(old, TaskStatus::kFailed);
+    for (int i = 0; i < 100 && scheduler.dispatched == without + 1; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    assert(scheduler.dispatched == without + 2);
+    auto resumed = Call(plugin, "runs", "{" + auto_key + "}");
+    const auto& recent = resumed["items"][0];
+    assert(Get(recent, "trigger") == "service_restart" && Get(recent, "previous_task_id") == old);
+    const auto replacement = Get(recent, "task_id");
+    assert(replacement != old && resumed["items"].Size() == 2);
+    Call(plugin, "stop", "{" + auto_key + ",\"task_id\":\"" + old + "\"}", error::CONFLICT);
+    auto stopped = Call(plugin, "stop", "{" + auto_key + ",\"task_id\":\"" + replacement + "\"}");
+    assert(Get(stopped, "desired_state") == "stopped");
+    assert(plugin.Stop() == 0);
+    scheduler.runtimes.erase(replacement);
+    assert(plugin.Start() == 0);
+    await_status(replacement, TaskStatus::kFailed);
+    assert(scheduler.dispatched == without + 2);
+    Call(plugin, "start", auto_start, error::CONFLICT);
+    Call(plugin, "start", "{" + auto_key + ",\"revision\":1,\"acknowledged_task_id\":\"" + old + "\"}",
+         error::CONFLICT);
+    auto verified =
+        Call(plugin, "start", "{" + auto_key + ",\"revision\":1,\"acknowledged_task_id\":\"" + replacement + "\"}");
+    const auto verified_id = Get(verified, "task_id");
+    scheduler.Finish(verified_id, "completed");
+    await_status(verified_id, TaskStatus::kCompleted);
+    assert(plugin.Stop() == 0 && plugin.Start() == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    assert(scheduler.dispatched == without + 3);
+    auto wait_state = [&](const std::string& key, const std::string& expected) {
+        for (int n = 0; n < 300; ++n) {
+            auto view = Call(plugin, "detail", "{" + key + "}");
+            if (Get(view, "state") == expected) return view;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::cerr << Encode(Call(plugin, "detail", "{" + key + "}")) << std::endl;
+        std::abort();
+    };
+    auto fail = [&](const std::string& id, const char* output = "none") {
+        assert(plugin.RecordEvidence(
+                   id, std::string(R"({"failure":"source_unavailable","input":"not_started","output":")") + output +
+                           "\"}") == 0);
+        scheduler.Finish(id, "temporary");
+    };
+    auto begin = Get(Call(plugin, "start", auto_start), "task_id");
+    auto baseline = scheduler.dispatched.load();
+    fail(begin);
+    auto pending = wait_state(auto_key, "waiting_retry");
+    assert(pending["recovery"]["next_retry_at"] == 1003 && pending["recovery"]["retries"] == 0 &&
+           pending["can_stop"].GetBool());
+    Call(plugin, "start", auto_start, error::CONFLICT);
+    Call(plugin, "delete", auto_start, error::CONFLICT);
+    Call(plugin, "update",
+         "{" + auto_key + R"(,"revision":1,"name":"busy","sql_text":"SELECT * FROM capture.continuous"})",
+         error::CONFLICT);
+    assert(!plugin.Stop() && !plugin.Start());
+    clock = 1002;
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    assert(scheduler.dispatched == baseline &&
+           wait_state(auto_key, "waiting_retry")["recovery"]["next_retry_at"] == 1003);
+    for (int i = 1; i <= 2; ++i) {
+        clock = 1000 + 3 * i;
+        auto active = wait_state(auto_key, "running");
+        assert(Get(active["recovery"], "trigger") == "retry" && active["recovery"]["retries"] == i);
+        assert(scheduler.dispatched == baseline + i);
+        auto id = Get(active, "active_task_id");
+        Call(plugin, "stop", "{" + auto_key + ",\"task_id\":\"" + begin + "\"}", error::CONFLICT);
+        fail(id);
+        begin = id;
+        if (i == 1) wait_state(auto_key, "waiting_retry");
+    }
+    auto done = wait_state(auto_key, "stopped");
+    assert(Get(done["recovery"], "reason").find("耗尽") != std::string::npos && done["recovery"]["retries"] == 2);
+    assert(!plugin.Stop() && !plugin.Start());
+    clock += 30;
+    auto fresh = Call(plugin, "start", auto_start);
+    assert(fresh["recovery"]["retries"] == 0 && scheduler.dispatched == baseline + 3);
+    begin = Get(fresh, "task_id");
+    fail(begin);
+    wait_state(auto_key, "waiting_retry");
+    scheduler.validation_entered = false;
+    scheduler.release_validation = false;
+    scheduler.block_next_validation = true;
+    clock += 3;
+    for (int i = 0; i < 200 && !scheduler.validation_entered; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(scheduler.validation_entered);
+    auto revoked = Call(plugin, "stop", "{" + auto_key + ",\"task_id\":\"" + begin + "\"}");
+    scheduler.release_validation = true;
+    assert(Get(revoked, "desired_state") == "stopped" && revoked["recovery"]["next_retry_at"].IsNull());
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    assert(scheduler.dispatched == baseline + 3);
+    for (int limit : {0, 1, 2, 3}) {
+        auto def = Call(plugin, "create",
+                        std::string(R"({"sql_text":"SELECT * FROM capture.continuous","name":"retry case )") +
+                            std::to_string(limit) +
+                            "\",\"retry_interval_s\":3,\"max_retries\":" + std::to_string(limit) + "}");
+        const auto key = "\"job_id\":\"" + Get(def, "job_id") + "\"";
+        auto id = Get(Call(plugin, "start", "{" + key + ",\"revision\":1}"), "task_id");
+        if (limit == 3)
+            scheduler.Finish(id, "failed");
+        else
+            fail(id, limit == 2 ? "unknown" : "none");
+        if (limit == 1) {
+            wait_state(key, "waiting_retry");
+            assert(!plugin.Stop() && !plugin.Start());
+        }
+        auto decision = wait_state(key, limit < 2 ? "stopped" : "review_required");
+        assert(Get(decision, "desired_state") == "stopped" && decision["recovery"]["retries"] == 0);
+        clock += 20;
+    }
+    assert(scheduler.dispatched == baseline + 7);
+    // A different process observes the original database and dispatches only the live intention.
+    const auto cross_process = Get(Call(plugin, "start", auto_start), "task_id");
+    assert(plugin.Stop() == 0);
+    const auto child = fork();
+    assert(child >= 0);
+    if (!child) {
+        Querier fresh;
+        task::TaskPlugin service;
+        assert(service.Option(("db_path=" + db).c_str()) == 0 && service.Load(&fresh) == 0 && service.Start() == 0);
+        for (int i = 0; i < 100 && fresh.scheduler.dispatched == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(fresh.scheduler.dispatched == 1);
+        auto runs = Call(service, "runs", "{" + auto_key + "}");
+        assert(Get(runs["items"][0], "previous_task_id") == cross_process);
+        assert(service.Stop() == 0);
+        _exit(0);
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }

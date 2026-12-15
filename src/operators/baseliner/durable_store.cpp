@@ -205,12 +205,50 @@ int DurableStore::Load(StoredGeneration* output) {
     auto& session = fence_.Session();
     auto status = session.Begin();
     if (!status.ok()) return Fail(status.message);
+    return LoadPublished(session, output);
+}
+int DurableStore::Inspect(const ConfigSnapshot& config, IDatabaseChannel* channel, const std::string& owner,
+                          StoredGeneration* output, int64_t* lease_remaining_ms) {
+    auto* target = dynamic_cast<IDatabaseAtomicTarget*>(channel);
+    if (!target || config.config.persistence.restore == "fresh") return Fail("target cannot restore");
+    config_ = config;
+    DatabaseAtomicSessionOptions options;
+    options.operation_timeout_ms = config.config.persistence.operation_timeout_ms;
+    std::shared_ptr<IDatabaseAtomicSession> session;
+    auto status = target->AcquireAtomicSession(options, &session);
+    if (!status.ok()) return Fail(status.message);
+    status = session->Begin();
+    if (!status.ok()) return Fail(status.message);
+    std::shared_ptr<arrow::RecordBatch> batch;
+    int64_t now = 0;
+    status = ReadAtomicBatch(
+        *session,
+        "SELECT current_generation,lease_deadline FROM baseline_tasks WHERE task_key=? AND owner_run=? AND "
+        "config_hash=?",
+        {TextParameter(config.config.task_key), TextParameter(owner), TextParameter(RestoreCompatibilityHash(config))},
+        &batch);
+    if (!status.ok() || batch->num_rows() != 1 || !session->ReadDatabaseTime(&now).ok()) {
+        session->Rollback();
+        return Fail("unverified checkpoint owner");
+    }
+    *output = {};
+    output->generation = std::static_pointer_cast<arrow::Int64Array>(batch->column(0))->Value(0);
+    if (output->generation <= 0) {
+        session->Rollback();
+        return Fail("no published checkpoint");
+    }
+    const auto deadline = std::static_pointer_cast<arrow::Int64Array>(batch->column(1))->Value(0);
+    *lease_remaining_ms = std::max<int64_t>(0, deadline - now);
+    return LoadPublished(*session, output);
+}
+int DurableStore::LoadPublished(IDatabaseAtomicSession& session, StoredGeneration* output) {
     std::shared_ptr<arrow::RecordBatch> batch;
     auto p = std::vector<DatabaseParameter>{TextParameter(config_.config.task_key), IntParameter(output->generation)};
-    status = ReadAtomicBatch(session,
-                             "SELECT config_hash,checksum,checkpoint,config_json FROM baseline_model_versions WHERE "
-                             "task_key=? AND generation=?",
-                             p, &batch);
+    auto status =
+        ReadAtomicBatch(session,
+                        "SELECT config_hash,checksum,checkpoint,config_json FROM baseline_model_versions WHERE "
+                        "task_key=? AND generation=?",
+                        p, &batch);
     if (!status.ok() || batch->num_rows() != 1) {
         session.Rollback();
         return Fail("current model missing/corrupt");

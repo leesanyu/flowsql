@@ -242,6 +242,9 @@ int TaskStoreSqlite::CleanupOrphans() {
     }
     sqlite3_finalize(sel);
     if (sqlite3_exec(db_,
+                     "UPDATE durable_jobs SET recovery_state='stopped',desired_state='stopped',next_retry_at=0,"
+                     "reason='未开启重启自启，已撤销故障重试' WHERE NOT auto_start AND desired_state='running' "
+                     "AND recovery_state IN ('evaluating','waiting_retry');"
                      "UPDATE durable_job_runs SET dispatch_state='restart_pending' WHERE task_id IN "
                      "(SELECT task_id FROM tasks WHERE status IN ('pending','running'));",
                      nullptr, nullptr, nullptr) != SQLITE_OK)
@@ -571,17 +574,22 @@ int TaskStoreSqlite::DeleteTaskNoLock(const std::string& task_id) {
 
     sqlite3_stmt* sel = nullptr;
     std::string status;
-    if (sqlite3_prepare_v2(db_, "SELECT status FROM tasks WHERE task_id=?1;", -1, &sel, nullptr) != SQLITE_OK) {
+    bool recovering = false;
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT status,EXISTS(SELECT 1 FROM durable_jobs WHERE anchor_id=?1 AND "
+                           "desired_state='running') FROM tasks WHERE task_id=?1;",
+                           -1, &sel, nullptr) != SQLITE_OK) {
         return -1;
     }
     sqlite3_bind_text(sel, 1, task_id.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(sel) == SQLITE_ROW) {
         const unsigned char* v = sqlite3_column_text(sel, 0);
+        recovering = sqlite3_column_int(sel, 1) != 0;
         if (v) status = reinterpret_cast<const char*>(v);
     }
     sqlite3_finalize(sel);
     if (status.empty()) return -1;
-    if (!IsTerminal(ParseStatus(status))) return 1;
+    if (recovering || !IsTerminal(ParseStatus(status))) return 1;
 
     if (sqlite3_exec(db_, "BEGIN IMMEDIATE TRANSACTION;", nullptr, nullptr, nullptr) != SQLITE_OK) return -1;
 
@@ -622,7 +630,10 @@ int TaskStoreSqlite::DeleteTaskNoLock(const std::string& task_id) {
     }
 
     if (ok) {
-        if (sqlite3_prepare_v2(db_, "DELETE FROM tasks WHERE task_id=?1;", -1, &stmt, nullptr) != SQLITE_OK) {
+        if (sqlite3_prepare_v2(db_,
+                               "DELETE FROM tasks WHERE task_id=?1 AND NOT EXISTS(SELECT 1 FROM durable_jobs "
+                               "WHERE anchor_id=?1 AND desired_state='running');",
+                               -1, &stmt, nullptr) != SQLITE_OK) {
             ok = false;
         } else {
             sqlite3_bind_text(stmt, 1, task_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -677,7 +688,7 @@ int TaskStoreSqlite::RunRetentionCleanupNoLock() {
         const char* sql_count =
             "SELECT task_id FROM tasks "
             "WHERE status IN ('completed','failed','stopped','cancelled','timeout') "
-            "ORDER BY datetime(created_at) DESC, task_id DESC "
+            "ORDER BY datetime(created_at) DESC, rowid DESC "
             "LIMIT -1 OFFSET ?1;";
         add_ids(db_, sql_count, retention_max_count_);
     }

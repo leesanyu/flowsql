@@ -235,6 +235,28 @@ class BaselinerTask final : public IBlockTransformTask,
         }
         if (store_.Open(config_, channel, run_) != 0) return Fail(store_.LastError());
         if (store_.Load(&saved_) != 0) return Fail(store_.LastError());
+        return LoadEnvelope();
+    }
+    int Inspect(std::shared_ptr<IDatabaseChannel> source, IDatabaseChannel* target, CheckpointRecovery* checkpoint) {
+        if (config_.config.mode != Mode::kPoll || !config_.model_output.empty() ||
+            config_.sha256_hex != checkpoint->config_hash || config_.config.task_key != checkpoint->task_key)
+            return EINVAL;
+        if (store_.Inspect(config_, target, checkpoint->run_id, &saved_, &checkpoint->lease_remaining_ms) != 0 ||
+            saved_.generation < checkpoint->generation || LoadEnvelope())
+            return EINVAL;
+        checkpoint->generation = saved_.generation;
+        // A live lease can still own the algorithm task. Recheck the entire checkpoint after it expires.
+        if (checkpoint->lease_remaining_ms > 0) return 0;
+        PollInput poll;
+        if (poll.Initialize(config_, std::move(source), config_.config.source, progress_, pending_starts_,
+                            source_epochs_))
+            return ESTALE;
+        bound_ = true;
+        std::shared_ptr<arrow::Schema> result;
+        if (Open(MakeSchema(SchemaKind::kObservation), &result)) return EINVAL;
+        return 0;
+    }
+    int LoadEnvelope() {
         progress_ = saved_.progress;
         if (saved_.generation > 0) {
             rapidjson::Document doc;
@@ -823,6 +845,15 @@ int BaselinerOperator::CreateTask(const BlockTransformTaskConfig& config, IBlock
                               std::string(config.task_id) + ":" +
                                   std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     return 0;
+}
+int BaselinerOperator::InspectCheckpoint(const char* with, const char* exact_source,
+                                         std::shared_ptr<IDatabaseChannel> source, IDatabaseChannel* target,
+                                         CheckpointRecovery* checkpoint) {
+    auto* registry = static_cast<IConfigChannelRegistry*>(querier_->First(IID_CONFIG_CHANNEL_REGISTRY));
+    ConfigSnapshot config;
+    if (!ResolveConfig(with, exact_source, registry, &config).ok()) return EINVAL;
+    return BaselinerTask(std::move(config), querier_, checkpoint->run_id)
+        .Inspect(std::move(source), target, checkpoint);
 }
 void BaselinerOperator::ReleaseTask(IBlockTransformTask* task) { delete task; }
 int BaselinerOperator::ResolveInvocation(const char* request, std::string* result, DataSemanticsError* error) {

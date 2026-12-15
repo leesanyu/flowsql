@@ -57,6 +57,28 @@ class TaskStoreSqlite {
         std::string created_at;
     };
 
+    struct JobPolicy {
+        bool auto_start = false;
+        int max_retries = 0;
+        int retry_interval_s = 0;
+    };
+    struct JobDecision {
+        std::string task_id;  // Independent of history retention.
+        std::string state = "idle";
+        std::string trigger;
+        std::string reason;
+        std::string last_error;
+        int retries = 0;
+        int64_t next_retry_at = 0;
+        std::string evidence = "{}";
+        bool needs_ack = false;
+    };
+    struct JobLaunch {
+        std::string trigger = "manual";
+        std::string acknowledged_task_id;
+        std::string evidence = "{}";
+        int64_t now = 0;
+    };
     struct JobDefinition {
         std::string job_id;
         int64_t revision = 1;
@@ -68,6 +90,9 @@ class TaskStoreSqlite {
         std::string active_task_id;
         std::string last_task_id;
         bool has_runs = false;
+        JobPolicy policy;
+        std::string desired_state = "stopped";
+        JobDecision decision;
     };
 
     struct JobRun {
@@ -76,6 +101,9 @@ class TaskStoreSqlite {
         std::string bindings_json;
         std::string dispatch_state;
         std::string control_requested;
+        std::string trigger;
+        std::string previous_task_id;
+        std::string evidence;
     };
 
     // All job operations return flowsql::error codes. Runs follow task retention;
@@ -86,8 +114,11 @@ class TaskStoreSqlite {
     int ListJobs(int page, int page_size, const std::string& search, std::vector<JobDefinition>* items, int64_t* total);
     int UpdateJob(JobDefinition* definition);
     int DeleteJob(const std::string& job_id, int64_t revision);
-    int ClaimJobRun(const std::string& job_id, int64_t revision, const TaskCreateParams& params,
-                    const std::string& bindings_json);
+    int ClaimJobRun(const JobDefinition& expected, const TaskCreateParams& params, const std::string& bindings_json,
+                    const JobLaunch& launch);
+    int ListRecoveringJobs(std::vector<JobDefinition>* jobs);
+    int DecideJob(const JobDefinition& expected, const JobDecision& decision);
+    int RecordJobEvidence(const std::string& task_id, const std::string& evidence);
     int GetJobRun(const std::string& task_id, JobRun* run);
     int ListJobRuns(const std::string& job_id, int page, int page_size, std::vector<JobRun>* items, int64_t* total);
     int ListActiveJobRuns(std::vector<JobRun>* items);

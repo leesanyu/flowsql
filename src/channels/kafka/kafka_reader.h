@@ -5,6 +5,7 @@
 #include <framework/interfaces/iblock_stream_channel.h>
 #include <framework/interfaces/iblock_stream_schema.h>
 #include <framework/interfaces/ikafka_connection_service.h>
+#include <framework/interfaces/ikafka_recovery.h>
 #include <framework/interfaces/ikafka_window.h>
 #include <atomic>
 #include "kafka_structured.h"
@@ -12,7 +13,8 @@ namespace flowsql::channels::kafka {
 class StructuredReader final : public IBlockStreamChannel,
                                public IBlockStreamAcknowledgement,
                                public IBlockStreamSchema,
-                               public IKafkaWindowSource {
+                               public IKafkaWindowSource,
+                               public IKafkaRecoverySource {
  public:
     StructuredReader(std::string name, StructuredConfig config, std::shared_ptr<IKafkaClientSession> session);
     ~StructuredReader() override { Close(); }
@@ -23,6 +25,7 @@ class StructuredReader final : public IBlockStreamChannel,
     std::shared_ptr<arrow::Schema> ArrowSchema() const override { return arrow_schema_; }
     int AcquireWindows(const KafkaWindowTarget& target, KafkaWindowBinding* binding) override;
     int CheckAssignment() override;
+    int Resume(const std::vector<KafkaOffset>& positions) override;
     int Open() override;
     int Close() override;
     int Flush() override { return 0; }

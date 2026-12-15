@@ -399,11 +399,12 @@ int main() {
         loader->Regist(IID_KAFKA_CHANNEL_CATALOG, static_cast<IKafkaChannelCatalog*>(&factory));
         Runtime runtime(flowsql::test::WorkspacePath("packet-npm"));
         PublishLabels(runtime);
+        int conflict = 0;
         for (const auto& [setting, diagnostic] :
              {std::pair<std::string, std::string>{R"(parameters='{"schema_version":1,"core":{"run_mode":"offline"}}')",
                                                   "run_mode conflicts"},
               {"source_domains='0:8;1:8'", "source domain conflicts"}}) {
-            const auto id = "packet-conflict-" + diagnostic;
+            const auto id = "packet-conflict-" + std::to_string(++conflict);
             runtime.Submit(id, "SELECT * FROM kafka.remote USING npm.basic WITH features='basic'," + setting +
                                    " INTO sqlite.results");
             const auto failed = runtime.Terminal(id);

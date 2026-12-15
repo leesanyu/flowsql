@@ -12,13 +12,13 @@
         <template #default="{ row }"><el-button link @click="open(row)">{{ row.name }}</el-button></template>
       </el-table-column>
       <el-table-column label="状态" width="130">
-        <template #default="{ row }"><el-tag :type="stateTone(row.state)">{{ stateLabel(row.state) }}</el-tag></template>
+        <template #default="{ row }"><el-tag :type="stateTone(row.state)">{{ stateLabel(row.state, row.state_basis) }}</el-tag></template>
       </el-table-column>
       <el-table-column label="最近运行" min-width="180"><template #default="{ row }">{{ row.last_run?.created_at || '—' }}</template></el-table-column>
       <el-table-column label="操作" width="250">
         <template #default="{ row }">
-          <el-button v-if="row.can_start" type="primary" link :loading="busy === row.job_id" @click="act(row, 'start')">启动</el-button>
-          <el-button v-if="row.can_stop" link :loading="busy === row.job_id" @click="act(row, 'stop')">停止</el-button>
+          <el-button v-if="row.can_start" type="primary" link :loading="busy === row.job_id" @click="act(row, 'start')">{{ startLabel(row) }}</el-button>
+          <el-button v-if="row.can_stop" link :loading="busy === row.job_id" @click="act(row, 'stop')">{{ stopLabel(row) }}</el-button>
           <el-button v-if="row.can_edit" link @click="edit(row)">编辑</el-button>
           <el-button link @click="open(row)">详情</el-button>
           <el-dropdown trigger="click"><el-button link aria-label="更多长期任务操作">更多</el-button>
@@ -37,20 +37,25 @@
       <UiFeedback :message="detailError" title="详情读取失败" :retry="refreshDetail" />
       <el-skeleton v-if="!selected && !detailError" animated :rows="3" />
       <template v-if="selected">
-        <div class="jobs-toolbar"><el-tag :type="stateTone(selected.state)">{{ stateLabel(selected.state) }}</el-tag>
+        <div class="jobs-toolbar"><el-tag :type="stateTone(selected.state)">{{ stateLabel(selected.state, selected.state_basis) }}</el-tag>
           <span>修订 {{ selected.revision }}</span>
-          <el-button v-if="selected.can_start" type="primary" :loading="busy === selected.job_id" @click="act(selected, 'start')">启动</el-button>
-          <el-button v-if="selected.can_stop" :loading="busy === selected.job_id" @click="act(selected, 'stop')">停止</el-button>
+          <el-button v-if="selected.can_start" type="primary" :loading="busy === selected.job_id" @click="act(selected, 'start')">{{ startLabel(selected) }}</el-button>
+          <el-button v-if="selected.can_stop" :loading="busy === selected.job_id" @click="act(selected, 'stop')">{{ stopLabel(selected) }}</el-button>
           <el-button v-if="selected.can_edit" @click="edit(selected)">编辑</el-button>
           <el-button @click="refreshAll">刷新</el-button>
         </div>
         <UiFeedback :message="operationError" title="任务操作未完成" />
-        <UiDetails title="已保存 SQL 与参数"><pre>{{ selected.sql_text }}</pre><p>超时：{{ selected.timeout_s }} 秒；0 表示不限时</p><p>任务标识：{{ selected.job_id }}</p></UiDetails>
+        <div class="jobs-toolbar">
+          <span v-if="selected.state === 'waiting_retry'">下次重试 {{ new Date(selected.recovery.next_retry_at * 1000).toLocaleString('zh-CN') }}</span>
+          <JobRecovery :job="selected" />
+          <UiDetails title="已保存 SQL 与参数"><pre>{{ selected.sql_text }}</pre><p>超时：{{ selected.timeout_s }} 秒；0 表示不限时</p><p>任务标识：{{ selected.job_id }}</p></UiDetails>
+        </div>
         <h2>历次运行</h2>
         <UiFeedback v-if="runsError" :message="runsError" title="运行历史读取失败" :retry="loadRuns" />
         <el-table v-else :data="runs" empty-text="保留期内暂无运行" v-loading="runsLoading">
           <el-table-column label="修订" width="72" prop="revision" />
-          <el-table-column label="状态" width="110"><template #default="{ row }">{{ stateLabel(row.task.error_code === 'PROCESS_RESTART' ? 'interrupted' : row.task.status) }}</template></el-table-column>
+          <el-table-column label="状态" width="110"><template #default="{ row }">{{ runLabel(row) }}</template></el-table-column>
+          <el-table-column label="触发方式" width="110"><template #default="{ row }">{{ triggers[row.trigger] }}</template></el-table-column>
           <el-table-column label="开始时间" min-width="170"><template #default="{ row }">{{ row.task.started_at || row.task.created_at }}</template></el-table-column>
           <el-table-column label="操作" width="180"><template #default="{ row }">
             <el-button link @click="showRun(row)">查看本次运行</el-button>
@@ -61,7 +66,9 @@
     </el-drawer>
     <el-dialog :model-value="!!run" title="本次运行" width="1000px" @update:model-value="value => { if (!value) run = null }">
       <template v-if="run">
-        <div class="jobs-toolbar"><span>修订 {{ run.revision }} · {{ stateLabel(run.task.error_code === 'PROCESS_RESTART' ? 'interrupted' : run.task.status) }}</span>
+        <div class="jobs-toolbar"><span>修订 {{ run.revision }} · {{ runLabel(run) }}</span>
+          <span>{{ triggers[run.trigger] }}</span>
+          <JobRecovery v-if="run.previous_task_id || Object.keys(run.evidence).length" :job="run" />
           <el-button link @click="router.push('/tasks/runtime/' + encodeURIComponent(run.task_id))">运行拓扑</el-button>
           <el-button link @click="diagnostics">诊断</el-button>
         </div>
@@ -83,6 +90,7 @@ import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import api from '../api'
 import JobEditor from '../components/JobEditor.vue'
+import JobRecovery from '../components/JobRecovery.vue'
 import UiFeedback from '../components/UiFeedback.vue'
 import UiDetails from '../components/UiDetails.vue'
 import TaskResultView from '../components/TaskResultView.vue'
@@ -93,9 +101,17 @@ const operationError = ref(''), busy = ref(''), drawer = ref(false), selected = 
 const editorVisible = ref(false), editing = ref(null), runs = ref([]), runsTotal = ref(0), runsPage = ref(1), runsLoading = ref(false), runsError = ref('')
 const selectedId = ref('')
 const run = ref(null), diagnosticData = ref(null), diagnosticError = ref('')
-const labels = { never_started: '从未启动', history_cleared: '运行历史已清理', pending: '排队中', running: '运行中', stopping: '停止中', cancelling: '取消中', completed: '已完成', stopped: '已停止', cancelled: '已取消', failed: '失败', timeout: '已超时', interrupted: '已中断', reconciliation_pending: '待核对' }
-const stateLabel = state => labels[state] || state
-const stateTone = state => ['failed', 'interrupted', 'timeout'].includes(state) ? 'danger' : ['running', 'completed'].includes(state) ? 'success' : 'info'
+const triggers = { manual: '手动启动', retry: '故障重试', service_restart: '重启自启' }
+const startLabel = job => job.recovery.needs_ack ? '重新运行' : '启动'
+const stopLabel = job => job.active_task_id ? '停止' : '撤销等待'
+const labels = { waiting_retry: '等待重试', evaluating: '核对中', review_required: '待核对', never_started: '从未启动', history_cleared: '运行历史已清理', pending: '已受理', running: '运行中', stopping: '停止中', cancelling: '取消中', completed: '已完成', stopped: '已停止', cancelled: '已取消', failed: '失败', timeout: '已超时', interrupted: '已中断', reconciliation_pending: '待核对' }
+const stateLabel = (state, basis) => state === 'pending' && basis === 'submitting' ? '提交中' : labels[state] || state
+const runLabel = item => {
+  if (item.task.error_code === 'PROCESS_RESTART') return labels.interrupted
+  if (item.task.status === 'pending' && !['submitting', 'accepted'].includes(item.dispatch_state)) return labels.reconciliation_pending
+  return stateLabel(item.task.status, item.dispatch_state)
+}
+const stateTone = state => ['failed', 'interrupted', 'timeout', 'review_required'].includes(state) ? 'danger' : ['running', 'completed'].includes(state) ? 'success' : 'info'
 const message = e => e.response?.data?.error?.message || (typeof e.response?.data?.error === 'string' ? e.response.data.error : e.message)
 let listGeneration = 0, detailGeneration = 0, timer
 async function load(quiet = false) {
@@ -146,12 +162,19 @@ async function saved(job) {
 }
 async function act(row, operation) {
   if (busy.value) return
+  let acknowledged
+  if (operation === 'start' && row.recovery.needs_ack) {
+    try {
+      await ElMessageBox.confirm(`“${row.name}”上次运行可能有数据缺口或重复写入。请确认已经核对上次输出，再按当前定义重新运行。`, '重新运行', { confirmButtonText: '确认重新运行', cancelButtonText: '返回', type: 'warning' })
+    } catch { return }
+    acknowledged = row.recovery.task_id
+  }
   if (operation === 'cancel') {
     try { await ElMessageBox.confirm(`强制取消“${row.name}”的本次运行？未交付的尾部结果可能丢失，已交付数据保留。`, '强制取消', { confirmButtonText: '强制取消', cancelButtonText: '返回', type: 'warning' }) }
     catch { return }
   }
   busy.value = row.job_id; operationError.value = ''
-  try { await api[{ start: 'startJob', stop: 'stopJob', cancel: 'cancelJob' }[operation]](row) }
+  try { await api[{ start: 'startJob', stop: 'stopJob', cancel: 'cancelJob' }[operation]](row, acknowledged) }
   catch (e) { operationError.value = message(e) }
   finally {
     busy.value = ''; await load(true)
@@ -176,7 +199,7 @@ onMounted(async () => {
   timer = setInterval(async () => {
     if (!props.active || loading.value || busy.value || editorVisible.value || document.hidden) return
     await load(true)
-    if (drawer.value && selected.value?.active_task_id) { await refreshDetail(); await loadRuns() }
+    if (drawer.value && (selected.value?.active_task_id || selected.value?.desired_state === 'running')) { await refreshDetail(); await loadRuns() }
   }, 2000)
 })
 watch(() => props.active, active => { if (active) load() })

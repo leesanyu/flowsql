@@ -30,6 +30,7 @@
 #include <framework/interfaces/icpp_operator_plugin_registry.h>
 #include <framework/interfaces/ifilter_domain_resolver.h>
 #include <framework/interfaces/ifilter_pushdown.h>
+#include <services/scheduler/job_recovery.h>
 #include <services/scheduler/scheduler_plugin.h>
 
 #define ASSERT_TRUE(expr)                                                \
@@ -2920,12 +2921,42 @@ void TestBatchContractReferences() {
     }
     runtime.Stop();
 }
+// The NPM writer can finish before Task polls the terminal Scheduler status.
+void TestInterruptedCaptureEvidence() {
+    dataset::Json previous;
+    previous.Parse(R"({"bindings":{"sources":["netadapter.edge"],"capture_config":"edge","sink":"sqlite.metrics",
+        "output_database":"metrics","operators":[{"category":"npm","name":"basic"}]},
+        "evidence":{"output":"isolated_run","run_id":"old","metadata_status":"known","run_status":"writing"}})");
+    auto& prior = previous["evidence"];
+    auto check = [&](bool resume) {
+        dataset::Json plan(rapidjson::kObjectType);
+        const auto reason = recovery::Plan(nullptr, previous, previous["bindings"], &plan,
+                                           [](const auto&) { return std::string("unexpected checkpoint"); });
+        ASSERT_EQ(reason.empty(), resume);
+        ASSERT_EQ(plan.HasMember("method"), resume);
+        if (resume) {
+            ASSERT_TRUE(plan["method"] == "live_capture" && plan["previous_run_id"] == "old");
+            ASSERT_TRUE(plan["gap_from_ms"].IsNull() && plan["gap_to_ms"].IsNull());
+        }
+    };
+    check(true);
+    prior["metadata_status"].SetString("unknown");
+    check(false);
+    prior["metadata_status"].SetString("known");
+    prior["run_status"].SetString("incomplete");
+    check(false);
+    prior["run_status"].SetString("completed");
+    check(false);
+    prior.RemoveMember("run_status");
+    check(false);
+}
 }  // namespace scheduler
 }  // namespace flowsql
 
 int main() {
     std::puts("=== Scheduler mutation guard tests ===");
 
+    flowsql::scheduler::TestInterruptedCaptureEvidence();
     flowsql::scheduler::TestBlockProviderTraversal();
     flowsql::scheduler::TestBlockSourceAndManagerRouting();
     flowsql::scheduler::TestBlockOperatorSchemaGate();

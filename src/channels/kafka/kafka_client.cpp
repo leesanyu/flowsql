@@ -233,6 +233,9 @@ int Client::QueryInterface(const Guid& iid, void** capability) {
     return ENOTSUP;
 }
 int Client::StartConsumer(const char* reset, uint32_t max_message_bytes) {
+    return OpenConsumer(reset, max_message_bytes, true);
+}
+int Client::OpenConsumer(const char* reset, uint32_t max_message_bytes, bool subscribe) {
     std::lock_guard<std::mutex> operation(operation_mutex_);
     if (cancelled_) return ECANCELED;
     if (consumer_) return EALREADY;
@@ -276,6 +279,7 @@ int Client::StartConsumer(const char* reset, uint32_t max_message_bytes) {
         consumer_ = rd_kafka_new(RD_KAFKA_CONSUMER, config.get(), error, sizeof(error));
         if (!consumer_) return EIO;
         config.release();
+        if (!subscribe) return 0;
         rd_kafka_poll_set_consumer(consumer_);
         if (binding_.snapshot.payload_kind == "packet") {
             const int topology = CheckPacketTopology(3000);
@@ -440,6 +444,13 @@ void Client::StructuredRebalance(rd_kafka_t* consumer, rd_kafka_resp_err_t reaso
         for (int i = 0; i < partitions->cnt; ++i) {
             const auto& p = partitions->elems[i];
             if (p.topic != self->binding_.snapshot.topic || p.err) epoch.error = ESTALE;
+            if (!self->resume_offsets_.empty()) {
+                const auto start = self->resume_offsets_.find(p.partition);
+                if (start == self->resume_offsets_.end())
+                    epoch.error = ESTALE;
+                else
+                    partitions->elems[i].offset = start->second;
+            }
             ids.push_back(p.partition);
         }
     }
@@ -448,6 +459,44 @@ void Client::StructuredRebalance(rd_kafka_t* consumer, rd_kafka_resp_err_t reaso
         rd_kafka_assign(consumer, nullptr);
     }
     rd_kafka_yield(consumer);
+}
+int Client::VerifyCommitted(const std::vector<KafkaOffset>& positions) {
+    if (!consumer_) {
+        int rc = OpenConsumer("error", 1048576, false);
+        if (rc) return rc;
+    }
+    std::vector<int32_t> ids;
+    int rc = ReadPartitions(3000, &ids);
+    if (rc) return rc;
+    if (ids.empty() || ids.size() != positions.size()) return ESTALE;
+    const auto& topic = binding_.snapshot.topic;
+    auto list = std::unique_ptr<rd_kafka_topic_partition_list_t, decltype(&rd_kafka_topic_partition_list_destroy)>(
+        rd_kafka_topic_partition_list_new(ids.size()), rd_kafka_topic_partition_list_destroy);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] != positions[i].partition || positions[i].next_offset < 0) return ESTALE;
+        rd_kafka_topic_partition_list_add(list.get(), topic.c_str(), ids[i]);
+    }
+    if (rd_kafka_committed(consumer_, list.get(), 3000)) return EIO;
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto& p = list->elems[i];
+        if (p.err || p.partition != ids[i] || p.offset != positions[i].next_offset) return ESTALE;
+        int64_t low, high;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (remaining <= 0 ||
+            rd_kafka_query_watermark_offsets(consumer_, topic.c_str(), ids[i], &low, &high, remaining))
+            return EIO;
+        if (p.offset < low || p.offset > high) return ESTALE;
+    }
+    return 0;
+}
+int Client::Resume(const std::vector<KafkaOffset>& positions) {
+    for (const auto& p : positions) resume_offsets_.emplace(p.partition, p.next_offset);
+    std::vector<int32_t> assigned;
+    int rc = AcquireWindows({}, &assigned);
+    if (!rc) rc = CheckDedicatedGroup();
+    if (!rc) rc = VerifyCommitted(positions);
+    return rc;
 }
 int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions) {
     if (windows_) return EALREADY;

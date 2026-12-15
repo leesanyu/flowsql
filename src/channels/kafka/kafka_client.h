@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #pragma once
+#include <framework/interfaces/ikafka_recovery.h>
 #include <framework/interfaces/ikafka_window.h>
 
 #include <framework/interfaces/ikafka_consumer_session.h>
@@ -28,7 +29,10 @@ struct WindowAssignment {
     int Assign(std::vector<int32_t> partitions);
     int Check(const std::vector<int32_t>& partitions, bool lost);
 };
-class Client final : public IKafkaClientSession, public IKafkaConsumerSession, public IKafkaProducerSession {
+class Client final : public IKafkaClientSession,
+                     public IKafkaConsumerSession,
+                     public IKafkaProducerSession,
+                     public IKafkaRecoverySession {
  public:
     Client(Binding binding, const Deployment& deployment);
     ~Client() override;
@@ -45,11 +49,15 @@ class Client final : public IKafkaClientSession, public IKafkaConsumerSession, p
     int AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions);
     int CheckAssignment();
     int CheckDedicatedGroup();
+    int VerifyCommitted(const std::vector<KafkaOffset>& positions) override;
+    int Resume(const std::vector<KafkaOffset>& positions);
     int StartConsumer(const char* reset, uint32_t max_message_bytes) override;
     int PollMessage(uint32_t timeout_ms, KafkaMessage* message) override;
     int CommitOffsets(const std::vector<KafkaOffset>& offsets, uint32_t timeout_ms) override;
 
  private:
+    int OpenConsumer(const char* reset, uint32_t max_message_bytes, bool subscribe);
+    std::map<int32_t, int64_t> resume_offsets_;
     Binding binding_;
     Deployment deployment_;
     rd_kafka_t* client_ = nullptr;

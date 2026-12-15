@@ -6,12 +6,15 @@
 
 #include <common/iplugin.h>
 #include <framework/core/scheduler_control_client.h>
+#include <framework/interfaces/ijob_recovery.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/itask_store.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
 #include <atomic>
+#include <ctime>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -22,10 +25,12 @@
 namespace flowsql {
 namespace task {
 
-
-class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public IRouterHandle, public ITaskStore {
+class __attribute__((visibility("default"))) TaskPlugin : public IPlugin,
+                                                          public IRouterHandle,
+                                                          public ITaskStore,
+                                                          public IJobRecovery {
  public:
-    TaskPlugin();
+    explicit TaskPlugin(std::function<int64_t()> now = [] { return std::time(nullptr); });
     ~TaskPlugin() override;
 
     int Option(const char* arg) override;
@@ -44,6 +49,8 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     int ListTasks(int page, int page_size, const std::string& status_filter, std::vector<TaskRecord>* items,
                   int64_t* total) override;
     int DeleteTask(const std::string& task_id) override;
+    int GetExecution(const std::string& task_id, JobExecution* execution) override;
+    int RecordEvidence(const std::string& task_id, const std::string& evidence) override;
 
  private:
     int EnsureDb();
@@ -90,10 +97,15 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin, public
     void WriteResults(const std::string&, rapidjson::Writer<rapidjson::StringBuffer>&);
     int32_t HandleResultQuery(const std::string&, const std::string&, std::string&);
     int32_t HandleJobs(const std::string& operation, const std::string& request, std::string& response);
-    int32_t ValidateJobSql(const std::string& sql, std::string* classification);
+    int32_t ValidateJobSql(const std::string& sql, std::string* classification,
+                           const TaskStoreSqlite::JobRun* previous = nullptr);
     int JobView(TaskStoreSqlite::JobDefinition job, std::string* response);
     static int JobFailure(int rc, const std::string& message, std::string* response);
-    int StartJob(const TaskStoreSqlite::JobDefinition& job, int64_t revision, std::string* response);
+    int StartJob(const TaskStoreSqlite::JobDefinition& job, int64_t revision, TaskStoreSqlite::JobLaunch launch,
+                 std::string* response);
+    std::function<int64_t()> now_;
+    void PollJobs();
+    void RecoverJob(const TaskStoreSqlite::JobDefinition& job);
     int ControlJob(const std::string& job_id, const std::string& task_id, bool cancel, std::string* response);
     int SyncJobRun(const TaskStoreSqlite::JobRun& run);
     int JobResponse(const std::string& job_id, const std::string& task_id, const std::string& request_status,

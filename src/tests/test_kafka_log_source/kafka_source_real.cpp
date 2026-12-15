@@ -13,6 +13,8 @@
 #include <framework/interfaces/idataframe_channel.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <librdkafka/rdkafka.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <chrono>
 #include <common/loader.hpp>
 #include <filesystem>
@@ -176,7 +178,7 @@ class Collector final : public IBlockTransformOperator {
 };
 class Runtime {
  public:
-    Runtime(const rapidjson::Value& profile, const std::string& workspace) {
+    Runtime(const rapidjson::Value& profile, const std::string& workspace, bool reopen = false) {
         auto root = std::filesystem::path(workspace);
         std::ofstream(root / "key", std::ios::binary).write("12345678901234567890123456789012", 32);
         auto options = Parse("{}");
@@ -206,7 +208,7 @@ class Runtime {
         loaded_ = true;
         Check(loader->StartAll() == 0, "runtime_start");
         auto connection = Parse(Encode(profile["connection"]));
-        Call("/channels/kafka/connections/add", connection);
+        if (!reopen) Call("/channels/kafka/connections/add", connection);
         factory = static_cast<IBlockStreamReaderFactory*>(loader->First(IID_BLOCK_STREAM_READER_FACTORY));
         Check(factory, "reader_factory_missing");
     }
@@ -467,6 +469,16 @@ void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const s
         "total_ms, AVG(ms) AS avg_ms FROM ";
     const std::string suffix =
         " WHERE ms IS NULL OR ms >= 0 GROUP BY app WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE)";
+    auto classification = Parse(R"({"require_continuous":true})");
+    auto& alloc = classification.GetAllocator();
+    String(classification, "sql",
+           projection + "kafka.requests" + suffix + " WATERMARK DELAY INTERVAL 0 SECOND INTO kafka.results", alloc);
+    auto current = runtime.Call("/scheduler/sql/classify", classification);
+    current.AddMember("evidence", rapidjson::Value(rapidjson::kObjectType), current.GetAllocator());
+    classification.AddMember("previous_run", current.Move(), alloc);
+    Check(Text(runtime.Call("/scheduler/sql/classify", classification), "recovery_reason").find("窗口") !=
+              std::string::npos,
+          "window_no_resume");
     auto submit = [&](const std::string& name, const std::string& target, bool sync = false) {
         auto req = Parse("{}");
         String(req, "sql_text",
@@ -658,12 +670,100 @@ void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const s
                  "acknowledgement\n";
 }
 
-void Run(const Json& plan) {
+void Recovery(const Json& plan, bool reopen) {
+    auto profiles = ReadJson(Text(plan, "manifest"));
+    const auto topic = Text(plan, "topic") + "_recovery", group = Text(plan, "group") + "_recovery";
+    auto workspace = std::filesystem::path(Text(plan, "workspace")) / "recovery";
+    std::filesystem::create_directories(workspace);
+    Broker broker(profiles["PLAINTEXT"]);
+    Runtime rt(profiles["PLAINTEXT"], workspace.string(), reopen);
+    const std::string sql = "SELECT value, time_ms FROM kafka.samples INTO kafka.copies";
+    if (!reopen) {
+        rt.Add("samples", topic, group);
+        rt.Add("uncommitted", topic, group + "_none", "none");
+        auto sink = Parse(
+            R"({"name":"copies","connection_name":"real","role":"sink","payload_kind":"structured","payload_options":{"sink":{"encoding":"json","entity":"metrics","schema_version":1,"record_kind":"event","key_fields":["value"]}}})");
+        String(sink, "topic", topic + "_out", sink.GetAllocator());
+        rt.Call("/channels/kafka/channels/add", sink);
+        auto create = Parse(R"({"name":"copy","auto_start":true})");
+        String(create, "sql_text", sql, create.GetAllocator());
+        auto job = rt.Call("/tasks/jobs/create", create);
+        auto start = Parse(R"({"revision":1})");
+        String(start, "job_id", Text(job, "job_id"), start.GetAllocator());
+        rt.Call("/tasks/jobs/start", start);
+    } else {
+        broker.Produce(topic, 0, R"({"v":3,"t":1700000000001})");
+    }
+    const auto deadline = Clock::now() + std::chrono::seconds(30);
+    while (Clock::now() < deadline) {
+        auto jobs = rt.Call("/tasks/jobs/list", Parse("{}"));
+        auto& job = jobs["items"][0];
+        auto& decision = job["recovery"];
+        auto& e = decision["evidence"];
+        if (Text(job, "state") == "review_required") {
+            std::cerr << "Kafka recovery decision: " << Text(decision, "reason")
+                      << " code=" << Text(job["last_run"], "error_code") << "\n";
+            Check(false, "unexpected_kafka_review");
+        }
+        if (Text(e, "output") == "confirmed" && e["positions"].Size() == 2 &&
+            e["positions"][0]["next_offset"].GetInt64() == (reopen ? 2 : 1)) {
+            Check(broker.Committed(topic, group, 0) == (reopen ? 2 : 1) && broker.Committed(topic, group, 1) == 1,
+                  "recovery_offsets");
+            if (reopen) {
+                Check(Text(decision, "trigger") == "service_restart" && Text(e, "method") == "kafka_offsets" &&
+                          e["actual_starts"].Size() == 2 && e["actual_starts"][0]["next_offset"] == 1 &&
+                          e["actual_starts"][1]["next_offset"] == 1 && e["confirmed_rows"] == 1,
+                      "actual_resume");
+                auto stop = Parse("{}");
+                String(stop, "job_id", Text(job, "job_id"), stop.GetAllocator());
+                String(stop, "task_id", Text(job, "active_task_id"), stop.GetAllocator());
+                rt.Call("/tasks/jobs/stop", stop);
+            } else {
+                auto request = Parse(R"({"require_continuous":true})");
+                auto& a = request.GetAllocator();
+                String(request, "sql", sql, a);
+                auto classification = rt.Call("/scheduler/sql/classify", request);
+                rapidjson::Value previous(rapidjson::kObjectType);
+                previous.AddMember("bindings", classification["bindings"], a).AddMember("evidence", e, a);
+                request.AddMember("previous_run", previous, a);
+                auto& evidence = request["previous_run"]["evidence"];
+                evidence["positions"][0]["next_offset"].SetInt64(0);
+                Check(rt.Call("/scheduler/sql/classify", request).HasMember("recovery_reason"), "mismatched_commit");
+                evidence["positions"][0]["next_offset"].SetInt64(1);
+                String(evidence, "output", "unknown", a);
+                Check(rt.Call("/scheduler/sql/classify", request).HasMember("recovery_reason"), "unknown_delivery");
+                String(evidence, "output", "confirmed", a);
+                auto cold = Parse(
+                    R"({"require_continuous":true,"sql":"SELECT value, time_ms FROM kafka.uncommitted INTO kafka.copies"})");
+                auto uncommitted = rt.Call("/scheduler/sql/classify", cold);
+                request["sql"] = cold["sql"];
+                request["previous_run"]["bindings"] = uncommitted["bindings"];
+                Check(rt.Call("/scheduler/sql/classify", request).HasMember("recovery_reason"), "none_no_restart");
+            }
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    Check(false, "recovery_timeout");
+}
+void Run(const Json& plan, char* path) {
     auto profiles = ReadJson(Text(plan, "manifest"));
     const auto label = Text(plan, "profile"), topic = Text(plan, "topic"), group = Text(plan, "group"),
                workspace = Text(plan, "workspace");
     Broker broker(profiles["PLAINTEXT"]);
     if (plan["windows"].GetBool()) {
+        auto source = topic + "_recovery";
+        broker.Topic(source, 2);
+        broker.Topic(source + "_out", 1);
+        for (int p : {0, 1}) broker.Produce(source, p, R"({"v":1,"t":1700000000000})");
+        for (std::string phase : {"open", "resume"}) {
+            pid_t pid;
+            char binary[] = "/proc/self/exe";
+            char* args[] = {binary, path, phase.data(), nullptr};
+            Check(!posix_spawn(&pid, binary, nullptr, nullptr, args, environ), "recovery_spawn");
+            int status = 0;
+            Check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status), "recovery_process");
+        }
         Runtime runtime(profiles[label.c_str()], workspace);
         Windows(runtime, broker, topic, group, profiles["PLAINTEXT"]["connection"]["bootstrap_servers"][0].GetString());
         return;
@@ -768,9 +868,12 @@ void Run(const Json& plan) {
 }
 }  // namespace
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     try {
-        Run(ReadJson(argv[1]));
+        if (argc == 3)
+            Recovery(ReadJson(argv[1]), std::string(argv[2]) == "resume");
+        else
+            Run(ReadJson(argv[1]), argv[1]);
         return 0;
     } catch (const Failure& error) {
         std::cerr << "FAIL: " << error.code << " stage=" << error.stage << '\n';

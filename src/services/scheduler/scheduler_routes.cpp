@@ -3,6 +3,7 @@
 #include <framework/interfaces/iblock_transform_result_output.h>
 
 #include <framework/interfaces/iblock_transform_dataframe_input.h>
+#include "job_recovery.h"
 #include "scheduler_plugin.h"
 
 #include <rapidjson/document.h>
@@ -428,6 +429,27 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
         w.Bool(continuous);
         w.Key("bindings");
         w.RawValue(bindings.c_str(), bindings.size(), rapidjson::kObjectType);
+        if (doc.HasMember("previous_run")) {
+            dataset::Json parsed, plan(rapidjson::kObjectType);
+            parsed.Parse(bindings.c_str());
+            const auto reason = recovery::Plan(querier_, doc["previous_run"], parsed, &plan, [&](const auto& prior) {
+                const auto stmt = SqlParser().Parse(doc["sql"].GetString());
+                const auto& op = stmt.operators.front();
+                CppOperatorCapabilityLease lease;
+                bool ambiguous = false;
+                int traversal = 0;
+                const auto provider = FindBlockTransformOperator(op.category, op.name, &lease, &ambiguous, &traversal);
+                return recovery::CheckpointPlan(querier_, dynamic_cast<ICheckpointRecovery*>(provider.capability), stmt,
+                                                prior, &plan);
+            });
+            if (!reason.empty()) {
+                w.Key("recovery_reason");
+                w.String(reason.c_str());
+            } else {
+                w.Key("recovery");
+                plan.Accept(w);
+            }
+        }
     }
     w.EndObject();
     rsp = buf.GetString();
@@ -1080,6 +1102,20 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         rsp = source_err_rsp.empty() ? BuildErrorJson("source resolve failed") : source_err_rsp;
         return source_rc;
     }
+    recovery::Execution durable(querier_);
+    if (durable.status != 0 && durable.status != error::NOT_FOUND) {
+        rsp = BuildErrorJson("运行身份核对失败");
+        return error::INTERNAL_ERROR;
+    }
+    if (durable.Durable()) {
+        std::string kind, bindings;
+        bool continuous = false;
+        if (ClassifySqlTaskKind(sql_text, &kind, &source_err_rsp, nullptr, &continuous, &bindings) != 0 ||
+            bindings != durable.run.bindings) {
+            rsp = BuildExecutionErrorJson("来源、算子或出口已变化", "RECOVERY_BINDING_CHANGED", "source_resolve");
+            return error::CONFLICT;
+        }
+    }
     const bool stream_window = stmt.aggregation && stmt.aggregation->streaming;
     if (stream_window && !SchedulerBatchRuntime::CurrentControl()) {
         rsp = BuildExecutionErrorJson("ASYNC_EXECUTION_REQUIRED", "ASYNC_EXECUTION_REQUIRED", "request");
@@ -1123,7 +1159,8 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             rsp = BuildErrorJson("block stream source currently supports one source");
             return error::BAD_REQUEST;
         }
-        const std::string block_runtime_id = NextStreamTaskId();
+        const std::string block_runtime_id =
+            durable.Durable() ? SchedulerBatchRuntime::CurrentExecutionId() : NextStreamTaskId();
         BlockSourceFilterPlan source_filter_plan;
         std::string source_plan_error;
         const int source_plan_rc = BuildBlockSourceFilterPlan(source_resolved.block_channels.front().get(), stmt,
@@ -1140,6 +1177,10 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             querier_, block_runtime_id, source_resolved.block_channels.front().get(),
             source_filter_plan.pushed_filter_plan_json, &exclusive_block_reader, &reader_error);
         if (reader_rc == 0) {
+            if (durable.CaptureOpened()) {
+                rsp = BuildErrorJson("无法登记实际采集起点");
+                return error::INTERNAL_ERROR;
+            }
             block_source_residual = std::move(source_filter_plan.exclusive_residual);
             source_resolved.block_channels.front() = exclusive_block_reader;
             input_channels.front() = exclusive_block_reader.get();
@@ -1161,6 +1202,10 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
                 reinterpret_cast<void*>(1),
                 [this, block_runtime_id](void*) { ReleaseStreamTaskLeases(block_runtime_id); });
         } else {
+            if (durable.TemporaryOpenFailure(reader_rc)) {
+                rsp = BuildExecutionErrorJson("采集来源暂时不可用", "SOURCE_TEMPORARY_UNAVAILABLE", "source_open");
+                return error::UNAVAILABLE;
+            }
             rsp = BuildExecutionErrorJson(reader_error.empty() ? "block stream reader factory failed" : reader_error,
                                           ErrorCodeId::kOpExecFail, ErrorStageId::kCapabilityCheck);
             return reader_rc == EEXIST ? error::CONFLICT : error::INTERNAL_ERROR;

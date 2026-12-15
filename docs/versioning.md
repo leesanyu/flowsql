@@ -110,7 +110,7 @@ docker compose -f docker-compose.yml -f docker-compose.databases.yml up -d
 | 需要保留的内容 | 默认原生位置 | Compose 位置与恢复边界 |
 | --- | --- | --- |
 | 数据库和 Stream 通道配置 | `config/flowsql.yml` 在首次构建时初始化，后续构建保留已有文件 | `flowsql-config` 挂载到 `/opt/flowsql/config`。数据库内容和内存队列中的消息不在配置文件中。 |
-| 任务历史、长期任务定义、配置修订、数据说明、算子目录 | `meta/flowsql_meta.db` | `pcap-uploads` 卷中的 `.meta/flowsql_meta.db`。恢复定义后仍需[手动启动](durable-tasks.md#冲突待核对与服务重启)。 |
+| 任务历史、长期任务定义与恢复决定、配置修订、数据说明、算子目录 | `meta/flowsql_meta.db` | `pcap-uploads` 卷中的 `.meta/flowsql_meta.db`。同时保存运行意愿和重试次数。服务重启后按[长期任务策略](durable-tasks.md#设置自动启动与故障重试)处理。 |
 | 抓包和网卡登记 | `uploads/pcapfile/`、`meta/flowsql_meta.db` 和 `meta/netadapter.db` | `pcap-uploads` 中的抓包文件、`.meta/pcapfile.db` 和 `.meta/netadapter.db`。文件与登记记录[一起备份](npm.md#pcap-文件通道持久化与备份)，换机后重新检查设备和权限。 |
 | DataFrame 和自定义算子 | `dataframes/`、`uploads/binaddon/`、`operators/` | `pcap-uploads` 中的 `dataframes/`、`binaddon/`，以及 `python-operators` 卷。和算子目录一起恢复。已落盘的 CSV 重启后按需加载。 |
 | [SQL 任务快照](sql-workflow.md#任务结果与图表) | Scheduler 的 `result_dir` 默认 `./task-results`，内含索引和 Arrow IPC 文件 | **基础 Compose 没有给默认结果目录挂卷。** 重建 Scheduler 容器时快照可能丢失。需要保留时，将 `result_dir` 指到独立持久卷，确保进程可设置目录权限 `0700`，同时备份 `index.sqlite` 和数据文件。每个目录只供一个 Scheduler 实例使用。 |
@@ -125,7 +125,7 @@ docker compose -f docker-compose.yml -f docker-compose.databases.yml up -d
 1. 记录正在使用的版本、镜像、Compose 项目名、配置和实际挂载位置。正常停止持续任务，核对最后的发布确认与消费进度。
 2. 暂停相关写入，按上表取得同一时点的备份。对 SQLite 使用一致性备份或停服后备份完整目录，避免单拷主文件遗漏尚在日志中的提交。外部数据库和消息系统按各自的备份流程处理。
 3. 确认配置和持久数据符合目标版本的当前契约。将 `FLOWSQL_IMAGE` 改为目标镜像，沿用原项目和挂载重新执行 `config --quiet`、`up -d` 和 `ps`。换机时先恢复数据及访问权限。不要用 `down -v` 做常规升级，它会删除项目管理的卷。
-4. 用 `/api/version`、通道预览、历史任务和一份未过期结果核对恢复情况。检查算子激活状态及源端位点，再手动启动需要继续的任务。若上次交付状态不明，先到出口核对是否已经写入。
+4. 用 `/api/version`、通道预览、历史任务和一份未过期结果核对恢复情况。先检查长期任务的当前状态、恢复详情、算子激活状态和源端位点。按第 1 步主动停止的任务会保持停止，需要继续时手动启动。若上次交付状态不明，先到出口核对是否已经写入。
 
 ## 发布校验
 

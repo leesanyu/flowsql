@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #include "kafka_reader.h"
+#include <framework/interfaces/ijob_recovery.h>
 #include <framework/interfaces/ipacket_family.h>
 #include <cerrno>
 #include <cstring>
@@ -39,6 +40,11 @@ int StructuredReader::AcquireWindows(const KafkaWindowTarget& target, KafkaWindo
     binding->connection_revision = snapshot.connection_revision;
     windowed_ = true;
     return 0;
+}
+int StructuredReader::Resume(const std::vector<KafkaOffset>& positions) {
+    if (config_.offset_reset != "error" || config_.commit_policy != "after_success") return EINVAL;
+    auto* client = dynamic_cast<Client*>(session_.get());
+    return client ? client->Resume(positions) : ENOTSUP;
 }
 int StructuredReader::CheckAssignment() {
     return windowed_ ? static_cast<Client*>(session_.get())->CheckAssignment() : EINVAL;
@@ -217,8 +223,14 @@ int Plugin::CreateReader(const BlockStreamReaderConfig& config, IBlockStreamChan
                         reader = std::make_unique<PacketReader>(
                             config.source_name, ParsePacketSourceConfig(Parse(options)), session, protocol);
                 } else {
-                    reader = std::make_unique<StructuredReader>(config.source_name,
-                                                                ParseStructuredConfig(Parse(options)), session);
+                    auto source = ParseStructuredConfig(Parse(options));
+                    if (auto* jobs =
+                            querier_ ? static_cast<IJobRecovery*>(querier_->First(IID_JOB_RECOVERY)) : nullptr) {
+                        JobExecution run;
+                        if (!jobs->GetExecution(config.task_id, &run) && run.trigger != "manual")
+                            source.offset_reset = "error";
+                    }
+                    reader = std::make_unique<StructuredReader>(config.source_name, source, session);
                 }
                 if (!rc) rc = reader->Open();
                 if (!rc) {

@@ -20,6 +20,8 @@ struct KafkaChannelDescription {
     std::string role;
     uint64_t revision = 0;
     bool source_adapter_available = false, sink_adapter_available = false;
+    std::string topic, consumer_group, payload_kind, commit_policy;
+    uint64_t connection_revision = 0;
 };
 interface IKafkaChannelCatalog {
     virtual ~IKafkaChannelCatalog() = default;

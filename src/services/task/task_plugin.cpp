@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "task_plugin.h"
+#include <common/iplugin_readiness.h>
 
 #include <common/error_code.h>
 #include <common/log.h>
@@ -457,7 +458,7 @@ bool LoadTaskRawSqlTextFromStore(TaskStoreSqlite* store, const std::string& task
 
 }  // namespace
 
-TaskPlugin::TaskPlugin() = default;
+TaskPlugin::TaskPlugin(std::function<int64_t()> now) : now_(std::move(now)) {}
 TaskPlugin::~TaskPlugin() = default;
 
 int TaskPlugin::Option(const char* arg) {
@@ -607,6 +608,8 @@ TaskStatus TaskPlugin::MapStreamRuntimeStatus(const std::string& runtime_status)
     if (runtime_status == "running" || runtime_status == "stopping") {
         return TaskStatus::kRunning;
     }
+    if (runtime_status == "completed") return TaskStatus::kCompleted;
+    if (runtime_status == "timeout") return TaskStatus::kTimeout;
     if (runtime_status == "stopped") return TaskStatus::kStopped;
     if (runtime_status == "cancelled") return TaskStatus::kCancelled;
     if (runtime_status == "failed") return TaskStatus::kFailed;
@@ -787,13 +790,15 @@ int TaskPlugin::ListTasksByKind(const std::string& task_kind, int page, int page
 
 int TaskPlugin::DeleteTask(const std::string& task_id) {
     if (!store_) return -1;
+    const int rc = store_->DeleteTask(task_id);
+    if (rc != 0) return rc;
     dataset::Json request(rapidjson::kObjectType);
     dataset::Set(request, "operation", "retire", request.GetAllocator());
     dataset::Set(request, "execution_id", task_id, request.GetAllocator());
     std::string response;
     const auto cleanup = scheduler_client_.QueryTaskResults(dataset::Encode(request), &response);
     if (cleanup != 0) LOG_ERROR("result cleanup pending until retention: task=%s", task_id.c_str());
-    return store_->DeleteTask(task_id);
+    return 0;
 }
 
 void TaskPlugin::WriteResults(const std::string& task_id, rapidjson::Writer<rapidjson::StringBuffer>& writer) {
@@ -840,9 +845,11 @@ void TaskPlugin::TimeoutLoop() {
     auto last_retention_run = std::chrono::steady_clock::now();
     constexpr auto kRetentionInterval = std::chrono::seconds(1);
     while (running_.load()) {
-        std::vector<TaskStoreSqlite::JobRun> active_jobs;
-        if (store_ && store_->ListActiveJobRuns(&active_jobs) == 0)
-            for (const auto& run : active_jobs) (void)SyncJobRun(run);
+        auto* gate = querier_ ? static_cast<IPluginReadiness*>(querier_->First(IID_PLUGIN_READINESS)) : nullptr;
+        if (gate)
+            gate->WhileReady([this] { PollJobs(); });
+        else
+            PollJobs();
         std::vector<std::string> timed_out_ids;
         if (store_) (void)store_->ListTimedOutTaskIds(&timed_out_ids);
 

@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <common/channel_dataset.hpp>
 #include "kafka_plugin.h"
+#include "kafka_structured.h"
 
 namespace flowsql::channels::kafka {
 namespace {
@@ -371,7 +372,14 @@ int Plugin::DescribeChannel(const char* name, KafkaChannelDescription* descripti
     try {
         auto rows = store_.Query("channels", name);
         if (rows["items"].Empty()) return ENOENT;
-        description->role = Text(rows["items"][0], "role");
+        const auto& row = rows["items"][0];
+        description->role = Text(row, "role");
+        description->topic = Text(row, "topic");
+        description->consumer_group = Text(row, "consumer_group");
+        description->payload_kind = Text(row, "payload_kind");
+        description->connection_revision = row["connection_revision"].GetUint64();
+        if (description->payload_kind == "structured" && Text(row["adapter_status"], "source") == "ready")
+            description->commit_policy = ParseStructuredConfig(row["payload_options"]["source"]).commit_policy;
         description->revision = rows["items"][0]["revision"].GetUint64();
         description->source_adapter_available = Text(rows["items"][0]["adapter_status"], "source") == "ready";
         description->sink_adapter_available = Text(rows["items"][0]["adapter_status"], "sink") == "ready";

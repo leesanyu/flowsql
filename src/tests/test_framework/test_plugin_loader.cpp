@@ -174,13 +174,21 @@ bool TestSuccessfulBatch(flowsql::PluginLoader* loader, const char* libraries[3]
     ok = ExpectEvents(log_path, {"a.Option", "b.Option", "c.Option", "a.Load", "b.Load", "c.Load"},
                       "all Option calls must precede every Load call") &&
          ok;
+    auto* gate = static_cast<flowsql::IPluginReadiness*>(loader->First(flowsql::IID_PLUGIN_READINESS));
+    int passes = 0;
+    gate->WhileReady([&] { ++passes; });
+    ok = Expect(passes == 0, "no background dispatch during initialization") && ok;
     ok = Expect(loader->StartAll() == 0, "successful batch StartAll must succeed") && ok;
+    gate->WhileReady([&] { ++passes; });
+    ok = Expect(passes == 1, "full batch must enable dispatch") && ok;
     ok = ExpectEvents(
              log_path,
              {"a.Option", "b.Option", "c.Option", "a.Load", "b.Load", "c.Load", "b.Start", "c.Start", "a.Start"},
              "internal plugins must start before the external entry") &&
          ok;
     loader->StopAll();
+    gate->WhileReady([&] { ++passes; });
+    ok = Expect(passes == 1, "shutdown must fence background dispatch") && ok;
     loader->StopAll();
     ok = ExpectEvents(log_path,
                       {"a.Option", "b.Option", "c.Option", "a.Load", "b.Load", "c.Load", "b.Start", "c.Start",

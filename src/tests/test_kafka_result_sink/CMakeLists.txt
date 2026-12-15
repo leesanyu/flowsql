@@ -16,7 +16,7 @@ target_include_directories(test_kafka_sink_scheduler PRIVATE ${CMAKE_SOURCE_DIR}
 target_compile_options(test_kafka_sink_scheduler PRIVATE -UNDEBUG)
 target_link_libraries(test_kafka_sink_scheduler flowsql_kafka_runtime flowsql_common flowsql_task ${CMAKE_DL_LIBS})
 add_dependencies(test_kafka_sink_scheduler flowsql_scheduler flowsql_builtin flowsql_catalog flowsql_database flowsql_task flowsql_web flowsql_config_channel)
-target_sources(test_kafka_sink_scheduler PRIVATE ${CMAKE_SOURCE_DIR}/services/task/task_store_sqlite.cpp ${CMAKE_SOURCE_DIR}/services/web/web_server.cpp ${CMAKE_SOURCE_DIR}/services/web/db/database.cpp)
+target_sources(test_kafka_sink_scheduler PRIVATE ${CMAKE_SOURCE_DIR}/services/task/task_store_sqlite.cpp ${CMAKE_SOURCE_DIR}/services/task/durable_job_store.cpp ${CMAKE_SOURCE_DIR}/services/web/web_server.cpp ${CMAKE_SOURCE_DIR}/services/web/db/database.cpp)
 add_thirddepen(test_kafka_sink_scheduler httplib sqlite)
 set_target_properties(test_kafka_sink_scheduler PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
 add_test(NAME test_kafka_sink_scheduler COMMAND ${CMAKE_BINARY_DIR}/output/test_kafka_sink_scheduler)

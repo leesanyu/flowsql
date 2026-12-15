@@ -1,52 +1,81 @@
-# 即时工作台
+# 即时工作台 · 长期任务自动启动与故障恢复
 
-## 文档恢复
+2026-12-15，已完成并归档，关联 [durable-task-recovery](archive/feat-durable-task-recovery.md)。用户授权完整 Feature，按 T1 → T4 顺序，WIP = 1。每段完成后记录证据并冻结下一段，时间盒到期记录检查点后继续。只在整体验收并归档后停止，遇到授权内无法解决的实际阻塞则留证。保留既有用户改动，原工作台与需求池快照存于本地 `evidence/durable-task-recovery/`。
 
-- 用户授权按对比清单 A1～A8、B1～B12、C1～C10 恢复当前产品的能力契约和使用说明。独立文档任务，无新增 Feature。README 不设行数目标，保留入门主线。
-- 范围外：不改实现、运行配置、接口、测试逻辑和需求状态，不恢复历史别名或旧格式，不实操生产部署或访问用户数据，不提交 Git。
-- 契约依据：当前源码、配置、机器可读 Schema、随仓库示例和断言。历史版本 51993a5 只用来查漏。入口按问题选型，参数与失败边界在对应专题维护。
-- 证据放在 `evidence/docs-contracts/`（不入库）。用户原有改动已单独留存范围和摘要。每次 patch 执行 `git diff --name-only`，只允许基线和已冻结的文件。
-- 每片 30 分钟。每片以 `python3 evidence/docs-contracts/check.py` 核对当片文档的链接、锚点、表格、示例语法与关键契约，执行 `git diff --check`。通过后记录、冻结下一片，最终核对全部清单再收口。
-- 最终原生回归用 `tools/test.sh all --location native --filter '^(test_sql_workflow_(docs|discovery|finite|stream)|test_native_deploy_config|test_visualization_dataframe_native)$' --jobs 1`。这些测试直接读取受影响的 Markdown 或执行其中的请求。使用 `config/testing/{environment,dependencies}.json`、本机已有构建、隔离临时目录、SQLite、环形通道、测试抓包、本地服务端口及既有资源锁。无需外部数据库、Kafka、真实网卡、模型、容器启动或浏览器。按 summary 核对实际执行、零失败零跳过，验证原有无关修改未变。
+- 目标是用户明确启动的持续任务在无人访问时按策略安全恢复，意愿、重试预算和连续性可核实。排除有限任务、任务组、定时调度、跨节点协调、回放及新增通用检查点。只用受管或临时测试资源，不操作业务数据，不提交。
+- 共用允许文件为本工作台、当前规格、需求池、本地忽略的 `evidence/durable-task-recovery/` 及标准构建、测试证据缓存。每次 patch 后执行 `git diff --name-only`，核对新增文件与原始变动，结束检查 `git diff --check` 和触及的 C++ 格式。根目录原生执行 `cmake -B build src`、`cmake --build build -j8 --target <目标>`、`tools/test.sh all --filter '^(<用例>)$' --jobs 1`。用例同名目标，浏览器用例另列。依赖与配置来自 `config/testing/{dependencies,environment}.json`，核对实际通过清单，零跳过。
 
-## 已完成 · 入口和 SQL
+## T1 · 运行意愿与唯一登记（20 分钟）
 
-- 允许修改 `tasks/active_task.md`、`README.md`、`docs/sql-workflow.md` 和上述本地证据。
-- 校准来源分类、异步和长期任务资格，恢复两张矩阵、过滤、共享、执行、失败与结果读取契约。用现有断言核对同源迟加入、超时与取消及结果读取 Schema，保留 E01～E06、C01～C05。
-- 构建 `cmake --build build --target sql_workflow_runtime test_native_deploy_config -j$(nproc)`。除通用检查外运行 `python3 src/tests/test_sql_workflow/test_sql_workflow.py build/output docs`，最终统一跑真实示例。
+允许 `src/services/task/{task_store_sqlite.h,durable_job_store.cpp,task_store_sqlite.cpp}` 、`src/services/task/durable_job_runtime.cpp` 的唯一登记调用及 `src/tests/test_task/test_durable_job_store.cpp`。沿用定义 revision，策略为 auto_start、max_retries、retry_interval_s。新建停止，登记与 running 意愿同一事务，控制匹配活动身份后先写 stopped，终态同事务产生决定。定义保留最新判定身份、状态、重试次数及到期时间，运行冻结策略、触发、前次身份与证据。历史清理不得丢失恢复依据。验收 `test_durable_job_store`，覆盖临时 SQLite 重开、竞争、控制、终态和清理，无外部服务。通过后继续 T1 后台与接口。
 
-- 状态已完成。两目标构建通过（build.log），24 份请求、49 个示例关联链接检查通过，通用检查通过 93 个链接、35 个代码块、13 张表。无越界改动。
+已完成。`20261215T044022Z-3975678b` 通过 2/2（含环境检查）。首次测试定位同秒清理按标识字典序误删新运行，改为同秒按登记顺序保留。未发现待整理的本地 task_store.db。
 
-## 已完成 · 专业分析与发布
+## T1 · 后台核对与启动入口（25 分钟）
 
-- 允许修改 `tasks/active_task.md`、`docs/npm.md`、`docs/baseliner.md`、`docs/kafka.md` 和上述证据。30 分钟。
-- 补齐 B1～B7、B10、C3～C5。输入语法、配置形式、统计完整性、恢复、索引、消息交付和手动复现实例以当前代码与测试为准。保留通用 SQL 示例引用，不添加环境依赖或历史跑分。
-- 验收 `python3 evidence/docs-contracts/check.py docs/npm.md docs/baseliner.md docs/kafka.md`、`bash -n tools/kafka-manual.sh`，用脚本核对新增 SQL 内的 JSON 和源码参数，核对模板、默认值及脚本命令。复用前片构建的原生分析插件和部署测试，最终统一回归。检查完成后切换。
+仅允许 `src/common/{iplugin_readiness.h,loader.hpp}`、`src/tests/test_framework/test_plugin_loader.cpp`，`src/services/task/{task_plugin.h,task_plugin.cpp,durable_job_api.cpp,durable_job_runtime.cpp,task_store_sqlite.cpp,durable_job_store.cpp}` 及 `src/tests/test_task/test_durable_jobs.cpp`。全批启动完成后放行后台轮询，停止前收回，启动不等待恢复。后台按原身份核实，自动启动必须匹配修订、绑定与执行服务给出的恢复依据。API 返回策略、意愿、决定、历次触发与连续性，风险确认绑定原身份。非目标是改变临时 SQL、通用调度顺序或猜测丢失的提交。验收 `test_plugin_loader|test_durable_jobs|test_durable_job_store|test_task`，本机临时 SQLite、测试插件及可控 Scheduler，覆盖未就绪、重启、停止、取消、未启用、历史互斥与普通任务。进程实证在 T4 使用同一宿主夹具复核。切片内可用同名可执行文件或对应 `ctest --test-dir build -R ... --output-on-failure` 定位错误。
 
-- 已完成，44 个链接、22 个代码块、28 张表及脚本语法通过。首次参数核对发现 JSON 声明不包含运行时生成的数值范围，查明 `npm_data_contract.cpp` 绑定方式后按对应模块逐项核对（`check-analysis.py`），5 份 NPM 参数、基线字段和 Kafka 样例检查通过。
+T1 完成。标准汇总 `20261215T045004Z-032dabd6` 7/7，零跳过。独立子进程重开原库，受控执行服务核对派发与前次身份。原身份仍存在、执行服务未就绪、控制请求已落库、未启用策略、自然结束均未多派发。通过加载器全批就绪、正常关机顺序与普通任务回归。后续真实恢复能力按 T2 验证。
 
-## 已完成 · 开发与探索
+## T2 · 绑定核对、实时报文与 NPM（30 分钟）
 
-- 允许修改 `tasks/active_task.md`、`docs/framework.md`、`docs/data-semantics.md`、`docs/exploration.md` 和上述证据。30 分钟，WIP=1。
-- 对照当前头文件、Web、算子目录、标准库客户端、统计实现、探索服务配置，补齐 A8、B11～B12、C2、C6～C7、C10。覆盖注册、生命周期、结果声明、版本解析、统计口径与独立部署。
-- 验收 `cmake --build build --target flowsql_visualization -j$(nproc)`，`python3 evidence/docs-contracts/check.py docs/framework.md docs/data-semantics.md docs/exploration.md`，核对 API 和客户端调用、Python 发布接口及示例。标准探索原生回归在最终统一执行。通过后切换。
+允许 `src/framework/interfaces/ijob_recovery.h`，`src/services/task/{plugin_register.cpp,task_plugin.h,durable_job_runtime.cpp,durable_job_store.cpp}`、`src/services/scheduler/{job_recovery.h,scheduler_routes.cpp,scheduler_stream_executor.cpp}`，`src/tests/test_scheduler_e2e/{CMakeLists.txt,test_netadapter_web_e2e.cpp,test_scheduler_e2e.cpp}`。Scheduler 根据真实通道与算子声明校验前次绑定，按本次执行身份向 Task 记录实际来源时间、交付、运行与风险；只对能独立开新运行的实时采集放行，其他场景暂不放行。用受控后端、临时 SQLite 和实际插件核对缺口、运行隔离、手动控制，`cmake -B build src`（有 CMake 改动时）、同名目标及 `ctest --test-dir build -R '^(test_netadapter_web_e2e|test_scheduler_e2e|test_durable_jobs)$' --output-on-failure`；最终统一标准入口复验。无真实网卡、外部服务或生产数据。仅通过后继续 T2 的 Kafka 和基线。
 
-- 已完成，探索目标构建通过。检查 117 个链接、15 个代码块、13 张表，探索 Compose 渲染通过。用三笔订单执行两个 Python 示例，均价、最大值、视图和预检 Schema 通过。实际运行说明客户端，默认只读，激活后预检 compatible，执行得到一致的三行。按示例参数调用 11 个统计实现，均生成主表及视图。
+补充实证 `unshare --net python3 evidence/durable-task-recovery/live.py`。在全新网络命名空间用临时 veth 和测试库验证真实 AF_PACKET + NPM 的跨进程恢复，核对两次运行标识与数据库，主机网络与业务库不变。仅终止测试自己创建的子进程。
 
-## 已完成 · 部署与恢复
+已完成。`t2-live.log` 4/4。`live.log` 验证未固定实例标识时数据库身份改变会拒绝，`live-stable.log` 用相同 dataset_instance_id 在独立网络命名空间重启宿主，验证前后两个 NPM run_id 和缺口未知端点。
 
-- 允许修改 `tasks/active_task.md`、`docs/versioning.md`、`docs/diagnosis.md`、`docs/vision.md` 中的长期任务规划段以及上述本地证据。30 分钟，WIP=1。
-- 补回 A7、B8～B9、C8～C9。核对原生与 Compose 存储、跨机交付、开发依赖、受控服务和 Agent 的入口、权限与恢复条件。仅将愿景中已交付的长期任务能力与规划分开，不动用户其他修改。
-- 验收 `python3 evidence/docs-contracts/check.py docs/versioning.md docs/diagnosis.md docs/vision.md`，按文档逐个执行 `docker compose ... config --quiet`，核对 `tools/diagnosis_manual.py` 子命令、部署配置、Schema 与调用方，比较原愿景副本。只验证声明和命令参数，不启动容器、调用模型或发布镜像。复用已有产物，最终执行原生文档回归。通过后切换。
+## T2 · Kafka 位点与交付（30 分钟）
 
-- 已完成，68 个链接、15 个代码块、9 张表通过。基础、数据库叠加及三套独立开发 Compose 均可渲染，独立配置各有既有 `version` 字段弃用警告。核对 9 个诊断脚本子命令、18 个数据及报告工具、7 个会话入口和 JSON 参数。原愿景副本比对仅变化长期任务规划段。
+允许 `src/framework/interfaces/{ikafka_recovery.h,ikafka_connection_service.h}`，`src/channels/kafka/{kafka_control.cpp,kafka_client.h,kafka_client.cpp,kafka_reader.h,kafka_reader.cpp}`、`src/services/scheduler/{job_recovery.h,scheduler_stream_executor.cpp,scheduler_routes.cpp}` 和 `src/tests/test_kafka_log_source/{kafka_source_real.cpp,test_kafka_reader.cpp}`。契约为只读核对消费组和所有分区已提交位点，打开时校验实际分配、指定起点和禁止重置。结构化无状态直传先写交付未知，确认输出并完成提交后才记录各分区下一位置。窗口、原始包、缺少确认或位点不匹配均不派发。排除跨系统事务、回放与新增窗口持久化。验收构建 `kafka_source_real test_kafka_reader test_kafka_execution`、单测同名 CTest 和 `tools/test.sh doctor --location native --filter '^test_sql_stream_windows_native$'`、`tools/test.sh integration --filter '^test_sql_stream_windows_native$' --jobs 1`。延用该夹具的原生 PLAINTEXT 受管认证与元数据预检、独占 source/sink 资源及独立 Topic、组，不改认证矩阵，不使用业务环境。测试前准备仅限统一配置中的受管依赖与缓存。通过后继续托管基线。
 
-## 已完成 · 文档串联与验收
+阶段证据。原生受管 Kafka 首次准备超时，复用已验证的缓存按原预算重试，`kafka-doctor2.log` 认证与元数据就绪；`20261215T051354Z-6763a82f` 真实 Kafka 1/1，两个宿主进程分别使用同一任务库，第二次只消费新增的一条消息，确认实际两分区起点，窗口、无提交、交付未知和位点不一致被拒绝。单测发现无宿主加载读取器时崩溃，GDB 定位 `Plugin::CreateReader` 对空查询器的访问，已改为按宿主是否提供接口启用恢复。复跑本切片单测，真实测试纳入最终复验。
 
-- 允许修改 `tasks/active_task.md`、`README.md`、`docs/sql-workflow.md`、`docs/npm.md`、`docs/kafka.md` 和本地证据。30 分钟，WIP=1。统一从能力矩阵、开发与部署入口直达相应契约，核对前后示例标签、实体、字段与目标，按简洁、清晰、准确、完整审查，不设行数限制。
-- 用 `src/tests/test_sql_workflow/test_sql_workflow.py` 隔离原生服务、文档示例 CSV 和抓包实际执行首页聚合及新增两阶段过滤，核对结果页。运行顶部冻结的 6 项筛选回归并核对 summary。最终执行 `python3 evidence/docs-contracts/check.py README.md docs/{sql-workflow,npm,baseliner,kafka,framework,data-semantics,exploration,versioning,diagnosis,vision}.md`、`python3 evidence/docs-contracts/check-analysis.py`、`sha256sum -c evidence/docs-contracts/preexisting.sha256`、`git diff --check` 和允许范围核对。仅文档改动，无新构建目标，复用前片构建。通过后记录状态并停止。
+因变更 `KafkaChannelDescription` 与共享 `Client`，最终另构建并运行 `test_kafka_control|test_kafka_connection_auth|test_kafka_sink_scheduler|test_kafka_packet_sink_scheduler|test_kafka_packet_npm`，对应通道发现、客户端和其余读取该结构的调度适配器，均为本机临时资源及模拟服务，无新增外部身份矩阵。
 
-- 首页明确两张矩阵、来源判定、同源约束、常见失败及恢复范围。NPM 示例沿用模板的 HTTPS、DNS 标签，明文 HTTP 另设规则。Kafka 直通与窗口示例使用不同出口及实体。
-- 原生隔离执行首页订单聚合、结果分页和窗口示例，得到 A 店均价 150、B 店均价 40、两个窗口三行。测试抓包经来源与算子两次过滤，1,024 字节阈值为零行，1 字节为一行。证据脚本首次跨块误取 JSON，已按代码块独立读取并复验通过。
-- `tools/test.sh` 汇总 `evidence/test-environment/20261213T130344Z-1f6de34c/summary.json`，6 项目标测试及 5 项环境检查全部通过，11 项选中、执行、通过，失败、跳过、未执行均为 0。示例契约覆盖 24 份请求、53 个关联链接。11 份文档共检查 339 个本地链接、87 个代码块、64 张表，专项参数校验通过。
-- 本次只修改说明与工作台。未启动真实外部数据库、Kafka、网卡、模型、镜像部署或浏览器，未执行性能测量。用户原有需求与规格摘要一致，愿景只同步长期任务规划段。`git diff --check` 与允许文件核对通过。本次文档恢复已完成，停止，不提交。
+已完成 Kafka 切片，`kafka-units2.log` 2/2、`kafka-recheck.log` 1/1，新增共享契约回归在最终清单核对。
+
+## T2 · 托管基线与恢复前复核（30 分钟）
+
+允许 `src/framework/interfaces/icheckpoint_recovery.h`、`src/operators/baseliner/{baseliner_operator.h,baseliner_operator.cpp,durable_store.h,durable_store.cpp}`、`src/services/scheduler/{job_recovery.h,scheduler_routes.cpp,scheduler_stream_executor.cpp}`、`src/services/task/{durable_job_runtime.cpp,durable_job_store.cpp}`、`src/tests/test_baseliner_contract/test_baseliner_recovery.cpp`、`src/tests/test_scheduler_e2e/test_scheduler_e2e.cpp`。只读检查已发布代次、来源保留范围和配置，恢复前复核写入租约，实际打开后记录代次和进度，缺失或不相容不得冷启动。复核算子组件身份和 NPM 未知交付，不新增检查点格式。验收 `test_baseliner_recovery|test_baseliner_operator|test_scheduler_e2e` 同名目标、按名 CTest，终验统一标准入口。前者使用受管原生 MySQL、PostgreSQL、ClickHouse 及 SQLite，在统一夹具初始化与真实认证预检、资源锁下运行其既有连续计算对照及新检查点断言。`tools/test.sh doctor --location native --filter '^test_baseliner_recovery$'`、如需准备使用统一 fixture.prepare_databases 和实际探测。其余为本机临时 SQLite 与测试插件。只在 T2 完整验收后进入 T3。
+
+默认测试项目的 ClickHouse 同名卷缺少当前夹具归属证明（`db-prepare.log`），不操作既有卷。数据库矩阵使用 `evidence/durable-task-recovery/environment.json`，从统一配置派生专用项目 `flowsql_recovery_1215` 和未占用的本机发布端口，凭证只从受保护的运行时引用读取，准备、诊断和测试统一指定 `FLOWSQL_TEST_CONFIG`。Kafka 继续用已通过预检的原生夹具。待本切片验收后处理共享回归 `test_kafka_sink_scheduler` 链接失败，`kafka-shared-build.log` 第 62 行显示单独编译 task_store_sqlite.cpp 的目标漏链 EnsureJobSchemaNoLock。
+
+已完成。`db-prepare-new.log` 在隔离项目验证三种数据库原生来源与写入角色。首次直接 CTest 使用夹具默认 Docker 位置，GDB 用原生位置复现，第 5 代旧写入租约尚有效时重复创建算法任务，改为到期后二次核验。`FLOWSQL_TEST_LOCATION=native` 复验 `base-tests2.log` 3/3，含真实数据库对照。`base-scheduler.log` 1/1，`live-bound.log` 在组件身份和 NPM 交付复核后再次通过。
+
+## T2 · 共享调用方回归（20 分钟）
+
+只允许 `src/tests/test_kafka_result_sink/CMakeLists.txt`，该目标显式编译 Task SQLite 实现但遗漏同一存储拆出的长期任务实现，只补齐该目标源文件，不改生产链接。`cmake -B build src` 并构建 `test_kafka_sink_scheduler test_kafka_packet_sink_scheduler test_kafka_packet_npm`，对以上三个和已构建的 `test_kafka_control test_kafka_connection_auth` 按名执行 CTest，沿用上段声明的本机资源。全部通过后勾选 T2。
+
+共享回归 4/5，`npm-gdb.log` 证明包来源契约检测被测试标识中的空格阻断，运行身份校验直接返回 invalid result execution identity，未进入 NPM。为验证本次原始包不可自动恢复与普通包执行契约，允许补正 `src/tests/test_kafka_packet_source/test_kafka_packet_npm.cpp` 的两次提交标识，不改业务与期望，重建该目标并复跑原清单。
+
+T2 已完成。`kafka-shared2.log` 5/5，包含两种原始包来源契约冲突诊断。重启、Kafka、托管基线按上述证据验收。
+
+## T3 · 故障分类与有限重试（30 分钟）
+
+允许 `src/services/task/{task_plugin.h,task_plugin.cpp,task_store_sqlite.cpp,durable_job_store.cpp,durable_job_runtime.cpp,durable_job_api.cpp}`、`src/services/scheduler/{scheduler_routes.cpp,job_recovery.h}`，`src/tests/test_task/{test_durable_jobs.cpp,test_durable_job_store.cpp}`、`src/tests/test_scheduler_e2e/test_netadapter_web_e2e.cpp`。时钟注入提供秒级时间。只接受有执行器证明尚未消费和交付的暂时来源错误，原有连续性前提不可降级。到期重新核对，按上次身份撤销等待，重启遵循原预算与开关。不按错误文案猜测暂时性，不重发未知提交。构建并按名 CTest 验收 `test_durable_jobs|test_durable_job_store|test_task|test_netadapter_web_e2e`，使用测试时钟、受控采集后端和临时 SQLite，验证实际故障、重启、并发、停止、禁用、耗尽与永久错误。通过后继续 T4。
+
+T3 完成。`retry.log` 7/7。`retry-state.log` 覆盖时钟前移、重启开关、两次耗尽、人工启动重置、并发撤销与未知输出等；`retry-source.log` 覆盖真实 Scheduler + Task + 受控网卡首次 ENETDOWN，下一次成功采集。
+
+## T4 · 长期任务页面与跨进程操作（30 分钟）
+
+允许 `src/frontend/src/{api/index.js,components/JobEditor.vue,components/JobRecovery.vue,views/Jobs.vue}`、`src/tests/test_task/{durable_jobs_browser.mjs,test_durable_jobs_browser.py}` 和本地隔离实证。SQL 工作台保存及长期任务页编辑策略、列表识别状态与停止、详情和本次运行查看恢复依据、核对后重新运行。复用 Element Plus 表单、表格、抽屉、确认框与 UiFeedback、UiDetails，长信息按需打开。沿用列表空态、加载、长文本、冲突、禁用、编辑、删除和普通历史回归，补充等待撤销、键盘操作、重启风险、实际恢复缺口。冻结 1440、390 像素及原夹具已有宽度，明暗主题，检查主页面与浮层滚动和操作可达性。排除导航和其他页面重构。构建 `flowsql_frontend flowsql_web flowsql`，运行 `ctest --test-dir build -R '^test_durable_jobs_browser$' --output-on-failure`，本机 Chromium、Node、临时测试宿主、SQLite 和受控等待记录，另用前述隔离 veth `live.py` 在后台恢复后启动 Chromium 验证 NPM 详情，检查实际截图和控制台。验收后继续使用说明和整体回归。
+
+页面切片完成。`ui-build2.log`、`ui2.log` 2/2（含环境检查）。`live-tcp2.log` 记录两个相同配置的独立宿主，隔离网卡使用 `WHERE transport_protocol = 6` 仅接收夹具的 TCP 流量。两次运行先有实际会话行，再打开 Chromium，断言缺口起点等于上次进度、终点等于实际采集起点，运行标识不同且页面均可读。复核 `browser/review.png`、撤销等待和确认弹窗，控制台无异常。无过滤输入的 `live-browser3.log` 另见 NPM 批次处理失败，故障已正常进入待核对，算子处理本身超出本项范围。
+
+## T4 · 跨进程验收发现的 NPM 终态冲突（20 分钟）
+
+`live-browser.log` 已复现 NPM 将 `run_status=incomplete` 写入运行证据、Task 仍为 running 时被中断，自动处理误把算子故障当成宿主退出。仅允许 `src/services/scheduler/job_recovery.h` 和 `src/tests/test_scheduler_e2e/test_scheduler_mutation_guard.cpp`。不改变普通 NPM 处理或其他恢复策略。先用既有直接编译 Scheduler 的本地单测断言上次为 writing 且元数据已知时允许新开，未完成、未知或已结束均待核对。按目标构建 `test_scheduler_mutation_guard flowsql_scheduler test_netadapter_web_e2e`，`ctest --test-dir build -R '^(test_scheduler_mutation_guard|test_netadapter_web_e2e)$' --output-on-failure`，无新外部依赖。`unshare --net python3 evidence/durable-task-recovery/live.py --browser` 以同一隔离夹具复验正常重启和页面，终验回归 Scheduler 与实际 Kafka、基线。通过后更新说明并整体验收。
+
+已完成。新增检查在 `guard-red.log` 复现未完成记录仍产生恢复计划，修复后 `guard.log` 2/2。`live-final.log` 再次验证 NPM 运行写入、不同结果标识、毫秒缺口、同一任务的两条历史、键盘打开浮层及明暗截图。
+
+## T4 · 使用说明、整体回归与归档（30 分钟）
+
+允许 `README.md`、`docs/{durable-tasks,versioning,vision}.md` 中长期任务相关内容、`src/services/task/durable_job_runtime.cpp` 的头文件排序、`tasks/archive/feat-durable-task-lifecycle.md` 的关联链接、当前规格和对应归档文件、工作台与需求池。保留已有其他变动。不增加新功能、部署矩阵、历史兼容层或全库验收。依据前述各切片的实际改动和共享接口，复查下列清单。全部通过、截图及 diff 核对完成后勾选 T4，将该规格文件归档并标记需求池完成，停止。
+
+- `cmake -B build src`，`cmake --build build -j8 --target` 构建以下同名目标，浏览器对应 `flowsql_frontend flowsql_web flowsql`，真实 Kafka 对应 `kafka_source_real`。`git diff --check`，`clang-format-diff -p1 -style file` 检查改动 C++ 及 `clang-format --dry-run --Werror` 检查新头文件，`node --check` 浏览器脚本，检查文档链接与状态。
+- `tools/test.sh all --location native --filter '^(test_plugin_loader|test_task|test_durable_jobs|test_durable_job_store|test_task_result_execution|test_netadapter_web_e2e|test_scheduler_e2e|test_scheduler_mutation_guard|test_kafka_reader|test_kafka_execution|test_kafka_control|test_kafka_connection_auth|test_kafka_sink_scheduler|test_kafka_packet_sink_scheduler|test_kafka_packet_npm|test_sql_stream_windows_native|test_durable_jobs_browser)$' --jobs 1`。覆盖启动门控、Task 存储/控制/重试、历史删除与结果生命周期、调度及网卡、Kafka 共享契约与真实重启、Web。`test_task_result_execution` 因任务删除和结果退役顺序而选入，使用本机临时资源。其余沿用上述依赖与锁，原生受管 Kafka 用默认统一运行时配置。
+- `FLOWSQL_TEST_CONFIG="$PWD/evidence/durable-task-recovery/environment.json" tools/test.sh all --location native --filter '^(test_baseliner_recovery|test_baseliner_operator)$' --jobs 1`，使用前述隔离项目与受管数据库，再核对读取、写入、检查点恢复及连续计算对照。逐项核对两份 summary，含运行环境检查，禁止跳过。
+
+
+T4 和 Feature 已完成并归档，WIP = 0。`final-configure.log`、`final-build.log` 成功，`final-core.log` 22/22 和 `final-baseline.log` 3/3。检查两组 `summary.json` 的选中、实际运行和通过清单与工作台完全一致，19 个业务用例与 6 个环境检查零跳过，1,433 份源文件与 274 份产物摘要在两组前后一致。`git diff --check`、变更 C++ 行与新头格式、版权、Node 语法和文档示例检查通过。已核对明暗和宽窄截图、风险确认、错误恢复和键盘操作。已同步长期任务使用说明、README、部署说明及愿景的对应段落，保留原有其他编辑。未运行全库、其他 Kafka 身份或镜像矩阵，未操作业务数据和原有数据库卷，未提交。

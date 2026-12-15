@@ -106,11 +106,13 @@ class Session final : public ICaptureBackendSession {
     std::vector<CaptureBackendInput> inputs_;
 };
 
+std::atomic<int> open_failure{0};
 class Provider final : public ICaptureBackendProvider {
  public:
     explicit Provider(const char* name) : name_(name) {}
     const char* Backend() const override { return name_; }
     int Open(const CaptureBackendConfig& config, std::shared_ptr<ICaptureBackendSession>* out, std::string*) override {
+        if (int rc = open_failure.exchange(0)) return rc;
         *out = std::make_shared<Session>(config);
         return 0;
     }
@@ -143,15 +145,26 @@ class Runtime {
                         static_cast<IBlockStreamChannelDescriptor*>(&block_sources_));
         const int port = server_->bind_to_any_port("127.0.0.1");
         assert(port > 0);
-        const char* libraries[] = {"libflowsql_config_channel.so", "libflowsql_netadapter.so", "libflowsql_builtin.so",
-                                   "libflowsql_catalog.so",        "libflowsql_scheduler.so",  "libflowsql_web.so"};
+        const char* libraries[] = {"libflowsql_config_channel.so",
+                                   "libflowsql_netadapter.so",
+                                   "libflowsql_builtin.so",
+                                   "libflowsql_catalog.so",
+                                   "libflowsql_scheduler.so",
+                                   "libflowsql_web.so",
+                                   "libflowsql_task.so"};
         const std::string netadapter = "{\"db_path\":\"" + db + "\"}";
         const std::string web = "db_path=:memory:;gateway=127.0.0.1:" + std::to_string(port);
         const std::string semantics_option = "db_path=" + db + ".semantics";
         const std::string catalog_option = "data_dir=" + db + ".frames;operator_db_path=" + db + ".catalog";
-        const char* options[] = {
-            semantics_option.c_str(), netadapter.c_str(), nullptr, catalog_option.c_str(), nullptr, web.c_str()};
-        assert(loader_->Load(get_absolute_process_path(), libraries, options, 6) == 0);
+        const auto task = "db_path=" + db + ".tasks";
+        const char* options[] = {semantics_option.c_str(),
+                                 netadapter.c_str(),
+                                 nullptr,
+                                 catalog_option.c_str(),
+                                 nullptr,
+                                 web.c_str(),
+                                 task.c_str()};
+        assert(loader_->Load(get_absolute_process_path(), libraries, options, 7) == 0);
         for (const auto* operation : {"definitions/query", "query", "add", "modify", "remove"}) {
             const std::string uri = std::string("/channels/stream/") + operation;
             const auto handler = Route(loader_, uri);
@@ -183,6 +196,35 @@ class Runtime {
         doc.Parse(response.c_str());
         assert(!doc.HasParseError());
         return doc;
+    }
+    rapidjson::Document Job(const std::string& operation, const std::string& body) {
+        std::string reply;
+        auto uri = "/tasks/jobs/" + operation;
+        assert(Route(loader_, uri)(uri, body, reply) == 0);
+        rapidjson::Document result;
+        result.Parse(reply.c_str());
+        return result;
+    }
+    std::string AwaitCapture(const std::string& key, const std::string& trigger) {
+        for (int i = 0; i < 250; ++i) {
+            auto runs = Job("runs", "{" + key + "}");
+            if (!runs["items"].Empty()) {
+                const auto& run = runs["items"][0];
+                const auto& data = run["evidence"];
+                if (run["trigger"] == trigger.c_str() && data.HasMember("capture_start_ms")) {
+                    assert(data["capture_start_ms"].GetInt64() > 0);
+                    if (trigger == "service_restart") {
+                        assert(data["gap"].GetBool() && data["gap_from_ms"].IsNull());
+                        assert(data["gap_to_ms"] == data["capture_start_ms"]);
+                        assert(runs["total"].GetInt() == 2);
+                    }
+                    return run["task_id"].GetString();
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        assert(false);
+        return {};
     }
     void Acquire() {
         auto* factory = static_cast<IBlockStreamReaderFactory*>(loader_->First(IID_BLOCK_STREAM_READER_FACTORY));
@@ -229,6 +271,39 @@ int main() {
     const std::string modify =
         R"({"type":"netadapter","name":"edge","role":"source","options":{"backend":"pfring_classic","interfaces":["test2"],"snaplen":128,"buffer_mib":16,"promiscuous":false}})";
     const std::string remove = R"({"type":"netadapter","name":"edge"})";
+    const auto recovery_db = db + ".recovery";
+    std::string key, first;
+    {
+        Runtime runtime(recovery_db);
+        runtime.Request("add", add);
+        auto job = runtime.Job(
+            "create",
+            R"({"name":"实时采集","sql_text":"SELECT * FROM netadapter.edge INTO dataframe.live","auto_start":true})");
+        key = std::string("\"job_id\":\"") + job["job_id"].GetString() + "\"";
+        runtime.Job("start", "{" + key + ",\"revision\":1}");
+        first = runtime.AwaitCapture(key, "manual");
+    }
+    {
+        Runtime runtime(recovery_db);
+        auto resumed = runtime.AwaitCapture(key, "service_restart");
+        assert(resumed != first);
+        runtime.Job("stop", "{" + key + ",\"task_id\":\"" + resumed + "\"}");
+    }
+    {
+        Runtime runtime(db + ".retry");
+        runtime.Request("add", add);
+        auto job = runtime.Job(
+            "create",
+            R"({"name":"重试采集","sql_text":"SELECT * FROM netadapter.edge INTO dataframe.retried","max_retries":1,"retry_interval_s":1})");
+        const auto retry_key = std::string("\"job_id\":\"") + job["job_id"].GetString() + "\"";
+        open_failure = ENETDOWN;
+        runtime.Job("start", "{" + retry_key + ",\"revision\":1}");
+        auto id = runtime.AwaitCapture(retry_key, "retry");
+        auto history = runtime.Job("runs", "{" + retry_key + "}");
+        assert(history["total"] == 2 && history["items"][0]["evidence"]["method"] == "initial_start");
+        assert(history["items"][1]["evidence"]["output"] == "none");
+        runtime.Job("stop", "{" + retry_key + ",\"task_id\":\"" + id + "\"}");
+    }
     uint64_t domain;
     {
         Runtime runtime(db);

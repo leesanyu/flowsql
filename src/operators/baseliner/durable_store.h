@@ -16,6 +16,8 @@ class DurableStore {
  public:
     int Open(const ConfigSnapshot& config, IDatabaseChannel* channel, const std::string& owner);
     int Load(StoredGeneration* output);
+    int Inspect(const ConfigSnapshot& config, IDatabaseChannel* target, const std::string& owner,
+                StoredGeneration* output, int64_t* lease_remaining_ms);
     int Publish(const std::string& checkpoint, const BlockInputProgress& progress,
                 const std::vector<std::shared_ptr<arrow::RecordBatch>>& results);
     int Renew() { return fence_.Renew() == 0 ? 0 : Fail(fence_.LastError()); }
@@ -34,6 +36,7 @@ class DurableStore {
  private:
     int Fail(std::string error);
     int Initialize();
+    int LoadPublished(IDatabaseAtomicSession& session, StoredGeneration* output);
     int InsertResults(const arrow::RecordBatch& results, int64_t generation);
     std::string Quote(const std::string& id) const;
     ConfigSnapshot config_;

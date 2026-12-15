@@ -5,17 +5,20 @@
 #define _FLOWSQL_COMMON_LOADER_HPP_
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
+#include "iplugin_readiness.h"
 
 #include "iplugin.h"
 #include "toolkit.hpp"
 
 namespace flowsql {
 
-class PluginLoader : public IRegister, public IQuerier {
+class PluginLoader : public IRegister, public IQuerier, public IPluginReadiness {
  public:
     int Load(const char* fullpath[], int count);
     int Load(const char* path, const char* relapath[], const char* option[], int count);
@@ -39,9 +42,15 @@ class PluginLoader : public IRegister, public IQuerier {
     // 插件启停
     int StartAll();
     void StopAll();
+    void WhileReady(const std::function<void()>& pass) override {
+        std::lock_guard<std::mutex> lock(readiness_mutex_);
+        if (ready_) pass();
+    }
 
  private:
     PluginLoader() {}
+    std::mutex readiness_mutex_;
+    bool ready_ = false;
 
     std::map<Guid, std::vector<void*>> ifs_ref_;
     std::vector<thandle> plugins_ref_;
@@ -186,6 +195,7 @@ inline int PluginLoader::Traverse(const Guid& iid, fntraverse proc) {
 }
 
 inline void* PluginLoader::First(const Guid& iid) {
+    if (std::memcmp(&iid, &IID_PLUGIN_READINESS, sizeof(Guid)) == 0) return static_cast<IPluginReadiness*>(this);
     auto _i = ifs_ref_.find(iid);
     if (_i != ifs_ref_.end() && !_i->second.empty()) {
         return _i->second[0];
@@ -237,10 +247,16 @@ inline int PluginLoader::StartAll() {
 
     for (int phase = 0; phase < 3; ++phase)
         if (start_phase(phase) != 0) return -1;
+    std::lock_guard<std::mutex> lock(readiness_mutex_);
+    ready_ = true;
     return 0;
 }
 
 inline void PluginLoader::StopAll() {
+    {
+        std::lock_guard<std::mutex> lock(readiness_mutex_);
+        ready_ = false;
+    }
     while (!started_plugins_.empty()) {
         started_plugins_.back()->Stop();
         started_plugins_.pop_back();
