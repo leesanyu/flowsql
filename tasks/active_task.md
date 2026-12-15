@@ -1,4 +1,28 @@
-# 即时工作台 · 长期任务自动启动与故障恢复
+# 即时工作台 · README 内嵌产品介绍视频
+
+2026-12-15，README 内嵌视频和 Windows 宿主机补验均已完成，WIP = 0。补验时间盒 10 分钟，仅更新本工作台。使用 `powershell.exe -NoProfile -NonInteractive` 在内存中请求 GitHub Markdown 视频段落与播放器媒体，核对完整响应字节数及 SHA-256，检查 `git diff --name-only` 和 `git diff --check -- README.md tasks/active_task.md` 后停止。不改网络设置，不存临时媒体地址，不提交或推送。
+
+本次文档切片仅改本工作台和 `README.md`，将用户给出的 GitHub 视频附件地址单独放在产品介绍与导航之间，移除导航原有视频文件链接。不改视频、产品代码。
+
+仓库根目录执行 `python3` 断言附件地址唯一、前后空行、位置正确、原相对链接已移除，核对其余 README 内容未变。用 `urllib` 或 `curl` 匿名读取附件并对照本机上传版摘要，无法读取则记录错误与未验证范围。每次补丁执行 `git diff --name-only`，结束检查 `git diff --check -- README.md tasks/active_task.md`，记录结果后停止。
+
+直接匿名访问附件地址返回 404，补充核对实际播放路径。只将用户给出的视频段落传入 GitHub Markdown 渲染接口，检查生成的视频控件，读取播放器媒体源比对 SHA-256。用本机 Playwright 和 Chromium 在内存中预览该段落，检查播放、拖动进度与暂停，不保存临时媒体地址，不变更文件范围。
+
+README 断言与 diff 检查通过。GitHub 返回带控件的播放器，Chromium 分段请求返回 206，实测开始播放、跳到 21 秒继续播放、暂停，时长 110 秒，1920×1080。WSL 分段比对完成 6/12 后超时，改用 Windows 完成全量核对。GitHub Markdown 和播放器媒体均返回 200，完整 MP4 为 9,948,662 字节，SHA-256 与本地上传版一致。两端直接匿名打开附件地址均返回 404，渲染预览可正常播放。未发布到仓库首页。
+
+## 上次已完成 · 产品介绍视频 GitHub 上传版
+
+2026-12-15，独立媒体切片已完成，WIP = 0，时间盒 15 分钟。由 `docs/videos/Overview.mp4` 生成小于 10,000,000 字节的 MP4，保留 110 秒、1080p、25 fps、H.264 与 AAC 立体声。仅写本工作台、`evidence/product-overview-film/github-upload/` 内的转码与核对材料及交付副本 `/mnt/data/FlowSQL-Overview-GitHub.mp4`。不覆盖原片，不上传、不改 README 或产品代码。
+
+在仓库根目录用本机 `/tmp/flowsql-film/ffmpeg`、`python3` 断言大小、时长、格式和帧数，`ffmpeg -xerror` 全片解码，抽查 SQL、表格、图表和字幕，核对音频与 `sha256sum` 原片摘要、`cmp` 交付副本。每次补丁检查 `git diff --name-only`，最终 `git diff --check -- tasks/active_task.md` 通过后停止。无外部服务依赖。
+
+验收通过。上传版 9,948,662 字节，完整解码 2,750 帧，音轨每声道 5,280,000 个采样。`acceptance.log`、`audio.log`、`ssim.log` 和 `compare.png` 记录本地检查，已对照 SQL、结果表、图表数值与中文字幕。原片摘要不变，交付副本逐字节一致。未上传或验证 GitHub 页面播放。
+
+## 上次已完成 · README 产品介绍视频入口
+
+2026-12-15，独立文档切片已完成，WIP = 0，时间盒 10 分钟。仅修改 `README.md` 和本工作台，在顶部导航用相对链接引用 `docs/videos/Overview.mp4`。未改视频、产品代码和已归档规格。仓库根目录 `python3` 断言链接唯一且目标文件非空，`file` 确认 MP4 格式，`git diff --name-only` 和本次改动的 `git diff --check` 核对通过。视频尚未纳入 Git 跟踪。
+
+## 上次已完成 · 长期任务自动启动与故障恢复
 
 2026-12-15，已完成并归档，关联 [durable-task-recovery](archive/feat-durable-task-recovery.md)。用户授权完整 Feature，按 T1 → T4 顺序，WIP = 1。每段完成后记录证据并冻结下一段，时间盒到期记录检查点后继续。只在整体验收并归档后停止，遇到授权内无法解决的实际阻塞则留证。保留既有用户改动，原工作台与需求池快照存于本地 `evidence/durable-task-recovery/`。
 
