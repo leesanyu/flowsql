@@ -296,6 +296,15 @@ USING npm.basic WITH features='basic,session'
 INTO mysql.npm;
 ```
 
+不指定 `observing` 时使用 `SELECT *`，不能在算子后加 `WHERE`。要筛选前台实体，可在 `WITH` 中指定 `observing`，再使用该实体的字段。下面只选择 `basic_ipv4` 的两列并按报文数过滤前台结果，数据库仍保存 `basic` 和 `session` 的全部启用实体。
+
+```sql
+SELECT a_port, session_id FROM pcapfile.capture
+USING npm.basic WITH features='basic,session', observing='basic_ipv4'
+WHERE packets_ab > 0
+INTO mysql.npm;
+```
+
 每次运行有独立的 `run_id`，可以在 `npm_result_runs` 核对。`npm_result_entities` 给出实际关系名。前台投影、`observing` 和结果阶段过滤不会减少已启用实体的入库范围。`rows_written` 只计确认写入的结果行。
 
 | 关系 | 内容 |

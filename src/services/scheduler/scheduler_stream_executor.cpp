@@ -79,6 +79,7 @@
 #include "scheduler_internal_utils.h"
 #include "scheduler_json_codec.h"
 #include "scheduler_stream_window.h"
+#include "scheduler_transform_output.h"
 
 namespace flowsql {
 namespace scheduler {
@@ -828,6 +829,68 @@ int ResolveAndBindStageFilter(IQuerier* querier, FilterDomainTargetKind target_k
     return 0;
 }
 
+std::shared_ptr<arrow::RecordBatch> ProjectResult(const std::shared_ptr<arrow::RecordBatch>& b,
+                                                  const std::vector<std::string>& columns) {
+    if (!b || columns.empty()) return b;
+    std::vector<int> indices;
+    for (const auto& column : columns) {
+        int i = b->schema()->GetFieldIndex(column);
+        if (i < 0) return {};
+        indices.push_back(i);
+    }
+    auto result = b->SelectColumns(indices);
+    return result.ok() ? *result : nullptr;
+}
+
+struct TransformOutputPlan {
+    BlockTransformExecutionPolicy policy;
+    std::shared_ptr<FilterExpr> expression;
+    std::shared_ptr<const BoundFilterExpr> foreground_filter;
+};
+
+int PlanTransformOutput(IQuerier* querier, IBlockTransformOperator* provider, const SqlStatement& stmt,
+                        bool continuous_input, bool managed, TransformOutputPlan* plan, std::string* error) {
+    auto& policy = plan->policy;
+    if (auto* declarer = dynamic_cast<IBlockTransformExecutionPolicyProvider*>(provider)) {
+        const auto with = MakeWithParamsJson(stmt.operator_with_params.front());
+        if (declarer->DescribeExecution({with.c_str(), stmt.sources.front().c_str(), continuous_input, managed},
+                                        &policy) != 0) {
+            *error = policy.error.empty() ? "operator execution policy invalid" : policy.error;
+            return EINVAL;
+        }
+        if (policy.requires_managed && !managed) {
+            *error = "operator requires INTO <database>.<name> managed target";
+            return EINVAL;
+        }
+    }
+    if (stmt.operators.size() != 1) return 0;
+    bool duplicate = false;
+    const auto* filter = FindStageFilterText(stmt, 1, &duplicate);
+    if (duplicate || std::any_of(stmt.stage_filters.begin(), stmt.stage_filters.end(),
+                                 [](const auto& item) { return item.after_stage > 1; })) {
+        *error = "invalid or duplicate block transform filter stage";
+        return EINVAL;
+    }
+    const auto& schema = policy.foreground_schema;
+    if ((managed || schema) && ((!stmt.columns.empty() && (!schema || !policy.allow_projection)) ||
+                                (filter && (!schema || !policy.allow_filter)))) {
+        *error = "output requires SELECT * and no operator-stage WHERE unless permitted on a foreground entity";
+        return EINVAL;
+    }
+    if (!ParseStageFilter(filter, 1, &plan->expression, error)) return EINVAL;
+    if (!schema) return 0;
+    std::unordered_set<std::string> selected;
+    for (const auto& column : stmt.columns) {
+        if (schema->GetFieldIndex(column) < 0 || !selected.insert(column).second) {
+            *error = "unknown or repeated foreground column: " + column;
+            return EINVAL;
+        }
+    }
+    const auto& op = stmt.operators.front();
+    return ResolveAndBindStageFilter(querier, FilterDomainTargetKind::kTransform, op.category, op.name, schema,
+                                     plan->expression, "operator-stage", &plan->foreground_filter, error);
+}
+
 std::string SafeBlockTransformLastError(IBlockTransformTask* task) {
     if (!task) return "";
     try {
@@ -952,33 +1015,6 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         return EINVAL;
     }
 
-    bool duplicate_transform_filter = false;
-    const auto* transform_filter_text = FindStageFilterText(stmt, 1, &duplicate_transform_filter);
-    if (duplicate_transform_filter) {
-        if (error) *error = "block transform stage contains duplicate filters";
-        return EINVAL;
-    }
-    if (managed_sink && (!stmt.columns.empty() || transform_filter_text != nullptr)) {
-        const auto& parameters = stmt.operator_with_params[0];
-        const auto observing = parameters.find("observing");
-        if (stmt.operators.front().category != "npm" || stmt.operators.front().name != "basic" ||
-            observing == parameters.end() || observing->second.empty()) {
-            if (error) *error = "managed sink without observing requires SELECT * without operator-stage WHERE";
-            return EINVAL;
-        }
-    }
-    for (const auto& filter : stmt.stage_filters) {
-        if (filter.after_stage > 1) {
-            if (error) *error = "block transform pipeline received an unsupported filter stage";
-            return EINVAL;
-        }
-    }
-
-    std::shared_ptr<FilterExpr> transform_expression;
-    if (!ParseStageFilter(transform_filter_text, 1, &transform_expression, error)) {
-        return EINVAL;
-    }
-
     if ((database_source || dataframe_source) &&
         (!provider.capability || !stmt.columns.empty() || !stmt.stage_filters.empty())) {
         if (error) *error = "database block input requires one block transform operator, SELECT *, and no WHERE";
@@ -1062,14 +1098,11 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         with_params_json = std::move(normalized);
     }
     auto* capture_reader = dynamic_cast<ICaptureBlockStreamReader*>(source);
-    if (capture_reader && !stmt.operators.empty() && stmt.operators.front().category == "npm" &&
-        stmt.operators.front().name == "basic" && !managed_sink) {
-        if (error)
-            *error =
-                "continuous npm.basic requires INTO <database>.<name> managed target; DataFrame/unbounded foreground "
-                "output is unsupported";
+    TransformOutputPlan output_plan;
+    const bool managed = managed_sink && (!managed_sink->relation || !managed_sink->relation[0]);
+    if (PlanTransformOutput(querier_, provider.capability, stmt, capture_reader != nullptr, managed, &output_plan,
+                            error))
         return EINVAL;
-    }
     CaptureSourceSet capture_sources;
     if (capture_reader) {
         int describe_rc = 0;
@@ -1087,7 +1120,9 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
     const std::string task_id = NextStreamTaskId();
     FilterTaskSessionPlan transform_filter_plan;
     transform_filter_plan.pushed_filter_plan_json = kEmptyCanonicalFilterPlan;
-    std::shared_ptr<arrow::Schema> planned_output_schema;
+    // A foreground predicate only sees emitted batches, after the operator has persisted its entities.
+    transform_filter_plan.residual_expression = std::move(output_plan.foreground_filter);
+    auto planned_output_schema = std::move(output_plan.policy.foreground_schema);
 
     auto make_task_holder = [provider](IBlockTransformTask* task) {
         return std::unique_ptr<IBlockTransformTask, std::function<void(IBlockTransformTask*)>>(
@@ -1109,7 +1144,7 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         return result;
     };
 
-    if (transform_expression) {
+    if (output_plan.expression && !planned_output_schema) {
         IBlockTransformTask* probe_raw = nullptr;
         IBlockTransformTimeDrivenTask* probe_time = nullptr;
         std::string plan_error;
@@ -1176,7 +1211,7 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         std::shared_ptr<const BoundFilterExpr> bound_transform_filter;
         const int filter_rc = ResolveAndBindStageFilter(
             querier_, FilterDomainTargetKind::kTransform, stmt.operators.front().category, stmt.operators.front().name,
-            planned_output_schema, transform_expression, "operator-stage", &bound_transform_filter, &plan_error);
+            planned_output_schema, output_plan.expression, "operator-stage", &bound_transform_filter, &plan_error);
         if (filter_rc != 0) {
             if (error) *error = plan_error;
             return filter_rc;
@@ -1323,6 +1358,11 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
         }
     }
     recovery::Execution durable(querier_);
+    if (durable.Durable() &&
+        provider.component.component_revision != dataset::Get(durable.bindings["operators"][0], "component_revision")) {
+        *error = "实际算子修订已变化，不能继续读取";
+        return ESTALE;
+    }
     if (managed_sink && !specified_table) {
         if (!managed_task) {
             if (error) *error = "block transform task does not support managed sink";
@@ -1433,32 +1473,12 @@ int SchedulerPlugin::ExecuteSingleBlockTransformPipeline(
     }
     config.output_consumer = [appendable_sink, managed_sink, result_sink,
                               columns = stmt.columns](const BlockTransformOutput& output) {
-        if (!output.batch) return EINVAL;
-        if (result_sink) {
-            if (columns.empty()) return result_sink->Write(output.batch);
-            std::vector<int> indices;
-            for (const auto& name : columns) {
-                int i = output.batch->schema()->GetFieldIndex(name);
-                if (i < 0) return EINVAL;
-                indices.push_back(i);
-            }
-            auto selected = output.batch->SelectColumns(indices);
-            return selected.ok() ? result_sink->Write(*selected) : EINVAL;
-        }
-        if (managed_sink) {
-            if (!columns.empty()) {
-                std::vector<int> indices;
-                for (const auto& name : columns) {
-                    const int index = output.batch->schema()->GetFieldIndex(name);
-                    if (index < 0) return EINVAL;
-                    indices.push_back(index);
-                }
-                if (!output.batch->SelectColumns(indices).ok()) return EINVAL;
-            }
-            return 0;
-        }
+        auto batch = ProjectResult(output.batch, columns);
+        if (!batch) return EINVAL;
+        if (result_sink) return result_sink->Write(batch);
+        if (managed_sink) return 0;
         DataFrame frame;
-        frame.FromArrow(output.batch);
+        frame.FromArrow(batch);
         return appendable_sink->Append(&frame);
     };
 
@@ -1586,13 +1606,10 @@ int SchedulerPlugin::ExecuteBlockTransformPipeline(
         return EINVAL;
     }
     auto* capture_reader = dynamic_cast<ICaptureBlockStreamReader*>(source);
-    if (capture_reader && stmt.operators.front().category == "npm" && stmt.operators.front().name == "basic") {
-        if (error)
-            *error =
-                "continuous npm.basic requires INTO <database>.<name> managed target; "
-                "DataFrame/unbounded foreground output is unsupported";
+    TransformOutputPlan output_plan;
+    if (PlanTransformOutput(querier_, providers.front().capability, stmt, capture_reader != nullptr, false,
+                            &output_plan, error))
         return EINVAL;
-    }
     CaptureSourceSet capture_sources;
     if (capture_reader) {
         int describe_rc = 0;
@@ -1989,19 +2006,6 @@ std::string PublicationJson(const ResultSinkReport& r, const std::string& target
     w.EndObject();
     return b.GetString();
 }
-std::shared_ptr<arrow::RecordBatch> ProjectResult(const std::shared_ptr<arrow::RecordBatch>& b,
-                                                  const std::vector<std::string>& columns) {
-    if (!b || columns.empty()) return b;
-    std::vector<int> indices;
-    for (const auto& column : columns) {
-        int i = b->schema()->GetFieldIndex(column);
-        if (i < 0) return {};
-        indices.push_back(i);
-    }
-    auto result = b->SelectColumns(indices);
-    return result.ok() ? *result : nullptr;
-}
-
 // 来源只读一次。过滤绑定投影前的实际结构，算子需要整行，直接查询只复制输出列。
 int ReadDataFrameSource(IDataFrameChannel* src, const SqlStatement& stmt, DataFrame* frame, std::string* error) {
     auto fail = [&](const std::string& detail) {
@@ -3809,8 +3813,18 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
         return error::BAD_REQUEST;
     }
 
-    BlockTransformExecutionPolicy operator_policy;
-    if (stmt.operators.size() == 1) {
+    bool continuous_input = false;
+    if (querier_ && !source_resolved.block_channels.empty()) {
+        querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
+            static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
+                for (const auto& channel : source_resolved.block_channels)
+                    if (IEquals(channel->Category(), type.channel_type) && !type.is_finite) continuous_input = true;
+            });
+            return 0;
+        });
+    }
+    bool operator_async = false, operator_continuous = false;
+    if (!stmt.operators.empty()) {
         CppOperatorCapabilityLease lease;
         bool ambiguous = false;
         int traversal = 0;
@@ -3820,48 +3834,50 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
             *err_rsp = BuildErrorJson("operator policy lookup failed");
             return error::BAD_REQUEST;
         }
-        auto* policy =
-            provider.capability ? dynamic_cast<IBlockTransformExecutionPolicyProvider*>(provider.capability) : nullptr;
-        if (policy) {
-            const auto& params = stmt.operator_with_params.front();
-            const auto with = MakeWithParamsJson(params);
-            if (policy->DescribeExecution(with.c_str(), stmt.sources.front().c_str(), &operator_policy) != 0) {
-                *err_rsp = BuildErrorJson("operator execution policy invalid");
+        if (provider) {
+            if (source_resolved.channels.size() == 1) {
+                auto* source = source_resolved.channels.front();
+                const bool database = dynamic_cast<IDatabaseChannel*>(source) != nullptr;
+                auto* frame = dynamic_cast<IBlockTransformDataFrameInputProvider*>(provider.capability);
+                const bool dataframe =
+                    dynamic_cast<IDataFrameChannel*>(source) && frame && frame->SupportsDataFrameInput();
+                if ((database || dataframe) && !ValidSnapshotTransform(stmt)) {
+                    *err_rsp = BuildErrorJson("snapshot block input requires one operator, SELECT *, and no WHERE");
+                    return error::BAD_REQUEST;
+                }
+                if (database) {
+                    std::string category, name, relation;
+                    if (!ParseDatabaseDestination(stmt.sources.front(), &category, &name, &relation) ||
+                        (!relation.empty() &&
+                         !dynamic_cast<IBlockTransformSourceConfigProvider*>(provider.capability))) {
+                        *err_rsp = BuildErrorJson("unsupported database block input");
+                        return error::BAD_REQUEST;
+                    }
+                }
+            }
+            TransformDestination destination;
+            const auto target_rc = destination.Resolve(querier_, provider.capability, stmt, err_rsp);
+            if (target_rc != error::OK) return target_rc;
+            TransformOutputPlan plan;
+            std::string reason;
+            if (PlanTransformOutput(querier_, provider.capability, stmt, continuous_input,
+                                    destination.database && destination.relation.empty(), &plan, &reason)) {
+                *err_rsp = BuildErrorJson(reason);
                 return error::BAD_REQUEST;
             }
+            operator_async = plan.policy.requires_async;
+            operator_continuous = plan.policy.continuous;
         }
     }
     *task_kind = source_resolved.has_stream_source ? "stream" : "batch";
     if (requires_async) {
         *requires_async = (stmt.aggregation && stmt.aggregation->streaming) || source_resolved.has_stream_source ||
-                          operator_policy.requires_async;
-        if (querier_ && !source_resolved.block_channels.empty()) {
-            querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
-                static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
-                    if (type.is_finite) return;
-                    for (const auto& channel : source_resolved.block_channels) {
-                        if (IEquals(channel->Category(), type.channel_type)) {
-                            *requires_async = true;
-                            break;
-                        }
-                    }
-                });
-                return 0;
-            });
-        }
+                          continuous_input || operator_async;
     }
     std::vector<std::string> components;
     if (continuous) {
-        *continuous = operator_policy.continuous;
+        *continuous = operator_continuous || continuous_input;
         for (const auto& channel : source_resolved.stream_channels) *continuous = *continuous || !channel->IsFinite();
-        if (querier_)
-            querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
-                static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
-                    for (const auto& channel : source_resolved.block_channels)
-                        if (IEquals(channel->Category(), type.channel_type) && !type.is_finite) *continuous = true;
-                });
-                return 0;
-            });
         if (!*continuous) {
             *err_rsp = BuildErrorJson("有限输入或有限执行模式不能保存为长期任务");
             return error::BAD_REQUEST;
@@ -3941,6 +3957,9 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
             Set(op, "category", stmt.operators[i].category, a);
             Set(op, "name", stmt.operators[i].name, a);
             if (i < components.size() && !components[i].empty()) Set(op, "component_revision", components[i], a);
+            Json parameters;
+            parameters.Parse(MakeWithParamsJson(stmt.operator_with_params[i]).c_str());
+            Set(op, "parameters_hash", Hash(Canonical(parameters)), a);
             const auto found = stmt.operator_with_params[i].find("config");
             if (found != stmt.operator_with_params[i].end() && found->second.rfind("config.", 0) == 0) {
                 auto* registry =

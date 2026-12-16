@@ -166,11 +166,13 @@ void ArrowPath() {
     auto* policy = dynamic_cast<IBlockTransformExecutionPolicyProvider*>(owner->provider);
     assert(policy);
     BlockTransformExecutionPolicy execution_policy;
-    assert(policy->DescribeExecution(With(json).c_str(), "sqlite.t4", &execution_policy) == 0 &&
+    assert(policy->DescribeExecution({With(json).c_str(), "sqlite.t4"}, &execution_policy) == 0 &&
            !execution_policy.requires_async && !execution_policy.continuous);
-    assert(policy->DescribeExecution(With(json).c_str(), "sqlite.wrong", &execution_policy) != 0);
+    assert(!execution_policy.foreground_schema && !execution_policy.requires_managed &&
+           !execution_policy.allow_filter && !execution_policy.allow_projection);
+    assert(policy->DescribeExecution({With(json).c_str(), "sqlite.wrong"}, &execution_policy) != 0);
     auto before = q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson);
-    assert(policy->DescribeExecution(R"({"config":"config.t4@1"})", "sqlite.t4", &execution_policy) == 0);
+    assert(policy->DescribeExecution({R"({"config":"config.t4@1"})", "sqlite.t4"}, &execution_policy) == 0);
     assert(before == q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson));
     const int lookups = q.lookups;
     auto exact = Task(owner, R"({"config":"config.t4@1"})");
@@ -330,7 +332,7 @@ void PollPolicyAndProgress() {
     auto with = With(text);
     auto* policy = dynamic_cast<IBlockTransformExecutionPolicyProvider*>(owner->provider);
     const auto before = q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson);
-    assert(policy->DescribeExecution(with.c_str(), "sqlite.t4", &execution_policy) == 0 &&
+    assert(policy->DescribeExecution({with.c_str(), "sqlite.t4"}, &execution_policy) == 0 &&
            execution_policy.requires_async && execution_policy.continuous);
     assert(before == q.baseline.QueryServiceSnapshot(BaselineSerializationFormat::kJson));
     auto task = Task(owner, with);
@@ -608,7 +610,7 @@ void ModelOutputTaskPath() {
     assert(std::string(parsed["model_output"].GetString()) == "dataframe.models");
     assert(std::string(parsed["parameters"].GetString()) == json);
     BlockTransformExecutionPolicy execution_policy;
-    assert(policy->DescribeExecution(with.c_str(), "sqlite.t4", &execution_policy) == 0 &&
+    assert(policy->DescribeExecution({with.c_str(), "sqlite.t4"}, &execution_policy) == 0 &&
            !execution_policy.requires_async && !execution_policy.continuous);
     for (int scenario = 0; scenario < 7; ++scenario) {
         auto task = Task(owner, with);

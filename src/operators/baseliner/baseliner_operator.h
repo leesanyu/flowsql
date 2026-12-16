@@ -38,7 +38,7 @@ class BaselinerOperator final : public IPlugin,
     int InspectCheckpoint(const char* with, const char* exact_source, std::shared_ptr<IDatabaseChannel> source,
                           IDatabaseChannel* target, CheckpointRecovery* checkpoint) override;
     void ReleaseTask(IBlockTransformTask* task) override;
-    int DescribeExecution(const char* with_json, const char* exact_source,
+    int DescribeExecution(const BlockTransformExecutionRequest& request,
                           BlockTransformExecutionPolicy* output) const override;
     int NormalizeSourceConfig(const char* with_json, const char* exact_source, std::string* output,
                               std::string* error) const override;

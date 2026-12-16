@@ -20,6 +20,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <common/channel_dataset.hpp>
 #include <new>
 #include <utility>
 
@@ -795,6 +796,64 @@ int NpmBasicOperator::Start() {
 
 int NpmBasicOperator::Stop() {
     started_ = false;
+    return 0;
+}
+
+IsolatedRunDecision NpmBasicOperator::InspectRun(const IsolatedRunRequest& request) const {
+    dataset::Json evidence;
+    evidence.Parse(request.evidence_json.c_str());
+    const auto run = dataset::Get(evidence, "run_id");
+    const auto task = dataset::Get(evidence, "operator_task_id");
+    if (request.previous_task_id.empty() || !request.target || run.empty() || task.empty() ||
+        dataset::Get(evidence, "metadata_status") != "known" || dataset::Get(evidence, "run_status") != "writing")
+        return {{}, "无法确认上次 NPM 在写入中被中断，请先核对运行和输出"};
+    NpmBasicTaskConfig config;
+    const auto* with = request.with_params_json.c_str();
+    const auto status = ParseNpmBasicTaskConfig(with, &config, NpmBasicTaskRequestsLabeling(with),
+                                                ProductionNpmModuleCatalog(), request.exact_source, true);
+    if (status.error != NpmBasicTaskConfigError::kNone ||
+        !VerifyInterruptedRun(request.target, run, task, config.domains.input_namespace))
+        return {{}, "目标库无法确认上次 NPM 运行的归属、写入状态或元数据"};
+    return {run, "重新采集，新建空会话，旧结果仍归原运行"};
+}
+
+int NpmBasicOperator::DescribeExecution(const BlockTransformExecutionRequest& request,
+                                        BlockTransformExecutionPolicy* output) const {
+    if (!output || !request.exact_source || !request.with_params_json) return EINVAL;
+    *output = {};
+    const auto& catalog = ProductionNpmModuleCatalog();
+    const bool labeling = NpmBasicTaskRequestsLabeling(request.with_params_json);
+    NpmBasicTaskConfig config;
+    const auto status = ParseNpmBasicTaskConfig(request.with_params_json, &config, labeling, catalog,
+                                                request.exact_source, request.managed_output);
+    if (status.error != NpmBasicTaskConfigError::kNone) {
+        output->error = BuildConfigError(status);
+        return EINVAL;
+    }
+    if (config.run_mode_explicit && (config.analysis.run_mode == NpmRunMode::kRealtime) != request.continuous_input) {
+        output->error = "npm.basic run_mode conflicts with bound source capabilities";
+        return EINVAL;
+    }
+    output->requires_async = output->continuous = request.continuous_input;
+    output->requires_managed =
+        request.continuous_input || config.result_retention_days || config.features.observing_entity.empty();
+    std::vector<NpmPreparedModule> modules;
+    const auto prepared = PrepareNpmModules(config, catalog, &modules);
+    if (prepared.error != NpmProtocolContractError::kNone) {
+        output->error = "invalid module configuration at /" + prepared.field;
+        return EINVAL;
+    }
+    for (const auto& module : modules) {
+        if (module.plan.requires_labeling && !labeling) {
+            output->error = "module requires labeling";
+            return EINVAL;
+        }
+        for (const auto& entity : module.plan.entities) {
+            if (entity.entity_id == config.features.observing_entity) output->foreground_schema = entity.schema;
+        }
+    }
+    if (!config.features.observing_entity.empty() && !output->foreground_schema) return EINVAL;
+    output->allow_projection = output->allow_filter = bool(output->foreground_schema);
     return 0;
 }
 

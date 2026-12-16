@@ -56,6 +56,7 @@
 #include <framework/interfaces/idataframe_channel.h>
 #include <framework/interfaces/ifilter_domain_resolver.h>
 #include <framework/interfaces/iflow_labeling.h>
+#include <framework/interfaces/iisolated_run_recovery.h>
 #include <framework/interfaces/ioperator.h>
 #include <framework/interfaces/ioperator_registry.h>
 #include <framework/interfaces/irouter_handle.h>
@@ -409,7 +410,7 @@ struct SchedulerE2eManagedTrace {
 
 class SchedulerE2eManagedTask final : public IBlockTransformTask, public IBlockTransformManagedSinkTask {
  public:
-    explicit SchedulerE2eManagedTask(SchedulerE2eManagedTrace* trace) : trace_(trace) {}
+    SchedulerE2eManagedTask(SchedulerE2eManagedTrace* trace, bool selected) : trace_(trace), selected_(selected) {}
 
     int BindManagedSink(const BlockTransformManagedSinkBinding& binding) override {
         if (trace_->bind_calls++ != 0 || trace_->open_calls != 0 ||
@@ -425,7 +426,7 @@ class SchedulerE2eManagedTask final : public IBlockTransformTask, public IBlockT
     }
 
     std::string ManagedSinkResultJson() const override {
-        return R"({"run_id":"probe-run","run_status":"completed","metadata_status":"known","rows_written":7,"entities":[]})";
+        return R"({"run_id":"probe-run","rows_written":)" + std::to_string(2 * trace_->input_rows) + "}";
     }
 
     int Open(std::shared_ptr<arrow::Schema> input_schema, std::shared_ptr<arrow::Schema>* output_schema) override {
@@ -433,7 +434,7 @@ class SchedulerE2eManagedTask final : public IBlockTransformTask, public IBlockT
             return EINVAL;
         }
         ++trace_->open_calls;
-        *output_schema = std::move(input_schema);
+        *output_schema = selected_ ? input_schema : arrow::schema({});
         return 0;
     }
 
@@ -442,7 +443,15 @@ class SchedulerE2eManagedTask final : public IBlockTransformTask, public IBlockT
         if (!input || !outputs || !outputs->empty() || !channel_->IsConnected()) return -EINVAL;
         ++trace_->process_calls;
         trace_->input_rows += input->num_rows();
-        outputs->push_back({input, ts_ms});
+        for (const auto* field : {"sequence", "captured_len"}) {
+            auto values = input->GetColumnByName(field);
+            for (int64_t i = 0; i < values->length(); ++i) {
+                auto sql = std::string("INSERT INTO probe_") + field + " VALUES (" +
+                           values->GetScalar(i).ValueOrDie()->ToString() + ")";
+                ASSERT_EQ(channel_->ExecuteSql(sql.c_str()), 0);
+            }
+        }
+        if (selected_) outputs->push_back({input, ts_ms});
         return static_cast<int>(BlockTransformStatus::kContinue);
     }
 
@@ -458,19 +467,40 @@ class SchedulerE2eManagedTask final : public IBlockTransformTask, public IBlockT
 
  private:
     SchedulerE2eManagedTrace* trace_;
+    bool selected_;
     IDatabaseChannel* channel_ = nullptr;
 };
 
-class SchedulerE2eManagedProvider final : public IBlockTransformOperator {
+class SchedulerE2eManagedProvider final : public IBlockTransformOperator,
+                                          public IBlockTransformExecutionPolicyProvider {
  public:
     explicit SchedulerE2eManagedProvider(SchedulerE2eManagedTrace* trace) : trace_(trace) {}
     void SetDatabaseFactory(IDatabaseFactory* factory) { factory_ = factory; }
     std::string Category() const override { return "test"; }
     std::string Name() const override { return "managed_probe"; }
     std::string Description() const override { return "managed sink lifecycle probe"; }
-    int CreateTask(const BlockTransformTaskConfig&, IBlockTransformTask** task) override {
+    int DescribeExecution(const BlockTransformExecutionRequest& request,
+                          BlockTransformExecutionPolicy* output) const override {
+        if (std::string(request.exact_source) != "pcapfile.managed_probe_source" &&
+            std::string(request.exact_source) != "capturetest.live")
+            return EINVAL;
+        dataset::Json params;
+        params.Parse(request.with_params_json);
+        output->requires_managed = true;
+        if (!params.HasMember("report")) return 0;
+        const auto report = dataset::Get(params, "report");
+        if (report != "packets" && report != "fixed") return EINVAL;
+        output->foreground_schema = packet::PacketSchema();
+        output->allow_projection = report == "packets";
+        output->allow_filter = true;
+        return 0;
+    }
+    int CreateTask(const BlockTransformTaskConfig& config, IBlockTransformTask** task) override {
+        ASSERT_EQ(std::string(config.pushed_filter_plan_json), R"({"version":1,"root":null})");
         if (!task) return EINVAL;
-        *task = new SchedulerE2eManagedTask(trace_);
+        dataset::Json params;
+        params.Parse(config.with_params_json);
+        *task = new SchedulerE2eManagedTask(trace_, params.HasMember("report"));
         return 0;
     }
     void ReleaseTask(IBlockTransformTask* task) override {
@@ -644,10 +674,12 @@ class DatabaseInputProvider final : public IBlockTransformOperator,
         recovery->generation = 12;
         return 0;
     }
-    int DescribeExecution(const char* with, const char* source, BlockTransformExecutionPolicy* output) const override {
-        ASSERT_EQ(std::string(source), "sqlite.local");
+    int DescribeExecution(const BlockTransformExecutionRequest& request,
+                          BlockTransformExecutionPolicy* output) const override {
+        ASSERT_EQ(std::string(request.exact_source), "sqlite.local");
+        ASSERT_TRUE(!request.continuous_input);
         rapidjson::Document config;
-        config.Parse(with);
+        config.Parse(request.with_params_json);
         if (config.HasParseError() || !config.IsObject()) return EINVAL;
         output->continuous =
             config.HasMember("mode") && config["mode"].IsString() && std::string(config["mode"].GetString()) == "poll";
@@ -2167,6 +2199,7 @@ int main() {
                                 "SELECT * FROM sqlite.local USING test.database_input THEN test.database_input"}) {
             database_input_provider.trace = {};
             std::string response;
+            ASSERT_TRUE(sql_classify("", MakeReq(sql), response) != error::OK);
             ASSERT_TRUE(exec("/scheduler/batch/execute", MakeReq(sql), response) != error::OK);
             ASSERT_EQ(database_input_provider.trace.created, 0);
         }
@@ -2212,6 +2245,26 @@ int main() {
         ASSERT_EQ(
             stream_add("/channels/stream/add", MakePcapSourceAddRequest("managed_probe_source", pcap_ok), managed_rsp),
             error::OK);
+        ASSERT_EQ(db->ExecuteSql("CREATE TABLE probe_sequence(value INTEGER)"), 0);
+        ASSERT_EQ(db->ExecuteSql("CREATE TABLE probe_captured_len(value INTEGER)"), 0);
+        const std::string probe = " FROM pcapfile.managed_probe_source USING test.managed_probe";
+        const auto before_polls = capture_fixture.poll_capture_calls;
+        for (const auto& sql : std::vector<std::string>{
+                 "SELECT sequence" + probe + " INTO sqlite.local",
+                 "SELECT sequence" + probe + " WITH report='fixed' INTO sqlite.local",
+                 "SELECT sequence,sequence" + probe + " WITH report='packets' INTO sqlite.local",
+                 "SELECT *" + probe + " WITH report='packets' WHERE missing > 1 INTO sqlite.local",
+                 "SELECT * FROM capturetest.live USING test.managed_probe WITH report='packets' INTO dataframe.denied",
+                 "SELECT sequence FROM pcapfile.managed_probe_source USING test.parameter_capture INTO sqlite.local"}) {
+            ASSERT_EQ(sql_classify("", MakeReq(sql), managed_rsp), error::BAD_REQUEST);
+            ASSERT_EQ(exec("", MakeReq(sql), managed_rsp), error::BAD_REQUEST);
+        }
+        ASSERT_EQ(capture_fixture.poll_capture_calls, before_polls);
+        ASSERT_EQ(managed_trace.bind_calls, 0);
+        ASSERT_EQ(managed_trace.process_calls, 0);
+        ASSERT_EQ(parameter_capture_transform.create_calls, 0);
+        ASSERT_EQ(QueryCount(db, "SELECT * FROM probe_sequence"), 0);
+        ASSERT_EQ(QueryCount(db, "SELECT * FROM probe_captured_len"), 0);
         ASSERT_EQ(exec("/scheduler/batch/execute",
                        MakeReq("SELECT * FROM pcapfile.managed_probe_source WHERE timestamp_ns >= 2000000000 "
                                "USING test.managed_probe INTO sqlite.local"),
@@ -2221,7 +2274,7 @@ int main() {
         response.Parse(managed_rsp.c_str());
         ASSERT_TRUE(!response.HasParseError() && response.IsObject());
         ASSERT_EQ(std::string(response["status"].GetString()), "completed");
-        ASSERT_EQ(response["rows"].GetInt64(), 7);
+        ASSERT_EQ(response["rows"].GetInt64(), 2);
         ASSERT_TRUE(response.HasMember("result") && response["result"].IsObject());
         ASSERT_EQ(std::string(response["result"]["run_id"].GetString()), "probe-run");
         ASSERT_TRUE(!response.HasMember("data"));
@@ -2234,6 +2287,22 @@ int main() {
         ASSERT_TRUE(managed_trace.channel_alive_at_release);
         ASSERT_EQ(managed_trace.database_release_rc, EBUSY);
         ASSERT_EQ(managed_trace.target, "sqlite.local");
+        for (const auto& predicate : {"", " WHERE captured_len < 0"}) {
+            managed_trace = {};
+            const auto sql = "SELECT sequence" + probe + " WITH report='packets'" + predicate + " INTO sqlite.local";
+            ASSERT_EQ(sql_classify("", MakeReq(sql), managed_rsp), error::OK);
+            ASSERT_EQ(managed_trace.bind_calls, 0);
+            ASSERT_EQ(exec("", MakeReq(sql), managed_rsp), error::OK);
+            ASSERT_EQ(managed_trace.open_calls, 1);
+            ASSERT_EQ(managed_trace.input_rows, 2);
+        }
+        for (const auto* field : {"sequence", "captured_len"}) {
+            const auto table = std::string("probe_") + field;
+            ASSERT_EQ(QueryCount(db, "SELECT * FROM " + table), 5);
+            ASSERT_EQ(QueryCount(db, "SELECT value FROM " + table + " WHERE rowid IN (2,3) EXCEPT SELECT value FROM " +
+                                         table + " WHERE rowid IN (4,5)"),
+                      0);
+        }
         ASSERT_EQ(
             stream_remove("/channels/stream/remove", MakePcapSourceRemoveRequest("managed_probe_source"), managed_rsp),
             error::OK);
@@ -2780,13 +2849,40 @@ int main() {
             R"JSON(SELECT * FROM capturetest.live USING npm.basic WITH input_namespace='periodic-equivalence',source_domains='7:77',parameters='{"schema_version":1,"core":{"output_interval_ns":10000000,"out_of_order_tolerance_ns":0}}')JSON";
         // Supply a valid observation selection so these cases reach the continuous-output boundary.
         const std::string unmanaged = live_base + ",observing='basic_ipv4'";
+        const auto policy_polls = capture_fixture.poll_capture_calls;
+        ASSERT_EQ(QueryCount(db, "SELECT name FROM sqlite_master WHERE name LIKE 'npm_%'"), 0);
+        auto check_policy = [&](const std::string& sql, int expected, int execute_error = error::BAD_REQUEST) {
+            auto request = MakeReq(sql);
+            ASSERT_EQ(sql_classify("", request, rsp), expected);
+            request.insert(request.size() - 1, R"(,"require_continuous":true)");
+            ASSERT_EQ(sql_classify("", request, rsp), expected);
+            if (expected == error::OK) {
+                dataset::Json plan;
+                plan.Parse(rsp.c_str());
+                ASSERT_TRUE(plan["continuous"].GetBool() && plan["requires_async"].GetBool());
+            } else {
+                const int rc = exec("/scheduler/batch/execute", MakeReq(sql), rsp);
+                ASSERT_EQ(rc, execute_error);
+                if (rc == error::UNPROCESSABLE_ENTITY) {
+                    ASSERT_TRUE(rsp.find("CONTRACT_INCOMPATIBLE") != std::string::npos);
+                    ASSERT_TRUE(rsp.find("/parameters/observing") != std::string::npos);
+                }
+            }
+        };
+        check_policy(live_base + " INTO sqlite.local", error::OK);
+        check_policy(unmanaged + " WHERE session_id > 0 INTO sqlite.local", error::OK);
+        check_policy(live_base + ",observing='session_ipv4' INTO sqlite.local", error::BAD_REQUEST,
+                     error::UNPROCESSABLE_ENTITY);
         for (const auto& sql : {unmanaged, unmanaged + " INTO dataframe.npm_live_rejected",
-                                unmanaged + " THEN test.parameter_capture INTO dataframe.npm_chain_rejected"}) {
-            ASSERT_TRUE(exec("/scheduler/batch/execute", MakeReq(sql), rsp) != error::OK);
-            if (rsp.find("continuous npm.basic requires INTO") == std::string::npos)
-                std::fprintf(stderr, "continuous output rejection: %s\n", rsp.c_str());
-            ASSERT_TRUE(rsp.find("continuous npm.basic requires INTO") != std::string::npos);
+                                unmanaged + " THEN test.parameter_capture INTO dataframe.npm_chain_rejected",
+                                unmanaged + " INTO sqlite.local.table_name", unmanaged + " INTO sqlite.missing",
+                                live_base + " WHERE session_id > 0 INTO sqlite.local",
+                                unmanaged + " WHERE unknown_field > 0 INTO sqlite.local",
+                                "SELECT unknown_field" + unmanaged.substr(8) + " INTO sqlite.local"}) {
+            check_policy(sql, error::BAD_REQUEST);
         }
+        ASSERT_EQ(capture_fixture.poll_capture_calls, policy_polls);
+        ASSERT_EQ(QueryCount(db, "SELECT name FROM sqlite_master WHERE name LIKE 'npm_%'"), 0);
         ASSERT_TRUE(
             exec(
                 "/scheduler/batch/execute",
@@ -3168,6 +3264,34 @@ int main() {
             if (entity_id == "basic_ipv4") basic_latest_relation = entity["latest_relation"].GetString();
         }
         ASSERT_TRUE(!managed_run_id.empty() && !basic_latest_relation.empty());
+        const auto filtered_family =
+            run_managed("SELECT session_id FROM " + input_namespace +
+                        " USING npm.basic WITH features='basic,session',observing='session_ipv4' WHERE session_id < 0 "
+                        "INTO sqlite.local");
+        for (const auto& entity : managed_result["entities"].GetArray()) {
+            const std::string table = entity["history_relation"].GetString();
+            const auto count = entity["rows_written"].GetInt64();
+            const auto history = [&](const std::string& id) {
+                return "SELECT * FROM " + table + " WHERE __npm_run_id='" + id + "'";
+            };
+            ASSERT_EQ(QueryCount(db, history(filtered_family)), count);
+            if (!count) continue;
+            const auto read = [&](const std::string& id, const std::string& name) {
+                ASSERT_EQ(exec("",
+                               MakeReq("SELECT * FROM sqlite.local." + table + " WHERE __npm_run_id='" + id +
+                                       "' INTO dataframe." + name),
+                               rsp),
+                          error::OK);
+                return read_frame(name);
+            };
+            const auto before = read(managed_run_id, "before_filter"), after = read(filtered_family, "after_filter");
+            ASSERT_TRUE(before->schema()->Equals(*after->schema()));
+            for (int i = 0; i < before->num_columns(); ++i) {
+                const auto& field = before->schema()->field(i)->name();
+                if (field.rfind("__npm_", 0) && field != "observed_at")
+                    ASSERT_TRUE(before->column(i)->Equals(*after->column(i)));
+            }
+        }
         const std::string managed_query_dataframe = "scheduler_npm_managed_latest";
         ASSERT_EQ(exec("/scheduler/batch/execute",
                        MakeReq("SELECT * FROM sqlite.local." + basic_latest_relation + " WHERE __npm_run_id='" +
@@ -3610,6 +3734,25 @@ int main() {
         ASSERT_EQ(std::string(writing_result["metadata_status"].GetString()), "known");
         ASSERT_EQ(writing_result["rows_written"].GetInt64(), 0);
         ASSERT_TRUE(writing_result["entities"].IsArray() && writing_result["entities"].Size() == 2);
+        const auto* inspector = dynamic_cast<IIsolatedRunRecovery*>(live_provider);
+        ASSERT_TRUE(inspector != nullptr);
+        IsolatedRunRequest inspection{"old-task", input_namespace, live_with, dataset::Encode(writing_result), db};
+        const auto writing_id = dataset::Get(writing_result, "run_id");
+        ASSERT_TRUE(!writing_id.empty() && inspector->InspectRun(inspection).previous_run_id == writing_id);
+        for (const auto& [key, value] :
+             std::vector<std::pair<const char*, const char*>>{{"run_status", "completed"},
+                                                              {"run_status", "incomplete"},
+                                                              {"metadata_status", "unknown"},
+                                                              {"run_id", "missing"},
+                                                              {"operator_task_id", "unrelated"}}) {
+            auto changed = inspection;
+            dataset::Json evidence;
+            evidence.Parse(changed.evidence_json.c_str());
+            dataset::Set(evidence, key, std::string(value), evidence.GetAllocator());
+            changed.evidence_json = dataset::Encode(evidence);
+            const auto decision = inspector->InspectRun(changed);
+            ASSERT_TRUE(decision.previous_run_id.empty() && !decision.reason.empty());
+        }
         ASSERT_EQ(deactivate("/operators/deactivate", plugin_request, rsp), error::CONFLICT);
         ASSERT_TRUE(rsp.find("plugin is in use") != std::string::npos);
         live_task->Cancel();
@@ -3618,6 +3761,8 @@ int main() {
         ASSERT_TRUE(!cancelled_result.HasParseError() && cancelled_result.IsObject());
         ASSERT_EQ(std::string(cancelled_result["run_status"].GetString()), "incomplete");
         ASSERT_EQ(std::string(cancelled_result["metadata_status"].GetString()), "known");
+        // Task may have persisted the writing snapshot before the database recorded the terminal status.
+        ASSERT_TRUE(inspector->InspectRun(inspection).previous_run_id.empty());
         live_provider->ReleaseTask(live_task);
         live_lease = {};
 
@@ -3709,7 +3854,7 @@ int main() {
         ASSERT_TRUE(protocol_name->IsNull(0));
         ASSERT_EQ(end_reason->GetString(0), "closed");
 
-        // Omitted WITH also works, including the separate Schema probe for an operator-stage WHERE.
+        // Bind the operator-stage predicate to the declared foreground Schema.
         const std::string default_dataframe = "scheduler_npm_defaults";
         ASSERT_EQ(exec("/scheduler/batch/execute",
                        MakeReq("SELECT * FROM " + input_namespace +
@@ -3728,6 +3873,25 @@ int main() {
         ASSERT_TRUE(default_domains != nullptr);
         ASSERT_EQ(default_domains->Value(0), 0);
         ASSERT_EQ(registry->Unregister(default_dataframe.c_str()), 0);
+
+        const auto projected_rc = exec(
+            "",
+            MakeReq(
+                "SELECT a_port,session_id FROM " + input_namespace +
+                " USING npm.basic WITH observing='basic_ipv4' WHERE packets_ab > 0 INTO dataframe.projected_entity"),
+            rsp);
+        ASSERT_EQ(projected_rc, error::OK);
+        dataset::Json projection_result;
+        projection_result.Parse(rsp.c_str());
+        const auto& foreground = projection_result["contract_checks"][0]["outputs"][0];
+        ASSERT_TRUE(foreground["output_check"] == "matched" && !dataset::Get(foreground, "binding_ref").empty());
+        const auto& fields = foreground["snapshot"]["fields"];
+        ASSERT_TRUE(fields.Size() == 2 && fields[0]["name"] == "a_port" && fields[1]["name"] == "session_id");
+        ASSERT_TRUE(foreground["expected_fields"] == fields);
+        const auto projected = read_frame("projected_entity");
+        ASSERT_EQ(projected->num_columns(), 2);
+        ASSERT_TRUE(projected->column(0)->Equals(*batch->GetColumnByName("a_port")));
+        ASSERT_TRUE(projected->column(1)->Equals(*batch->GetColumnByName("session_id")));
 
         const std::string parameters_basic_dataframe_name = "scheduler_npm_basic_parameters";
         const std::string parameters_basic =
@@ -3959,13 +4123,18 @@ int main() {
             classification.Parse(rsp.c_str());
             dataset::Json previous;
             previous.Parse(
-                R"({"evidence":{"task_key":"test","run_id":"previous","config_hash":"verified","generation":11}})");
+                R"({"evidence":{"task_key":"test","run_id":"previous","config_hash":"verified","generation":11,"output":"checkpoint_committed"}})");
             previous.AddMember("bindings", classification["bindings"], previous.GetAllocator());
             req.AddMember("previous_run", previous.Move(), req.GetAllocator());
             ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
             plan.Parse(rsp.c_str());
             ASSERT_TRUE(plan.HasMember("recovery") && plan["recovery"]["expected_generation"] == 12 &&
                         !plan["recovery"].HasMember("restored_generation"));
+            req["previous_run"]["evidence"]["output"].SetString("unknown");
+            ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
+            plan.Parse(rsp.c_str());
+            ASSERT_TRUE(plan.HasMember("recovery_reason") && !plan.HasMember("recovery"));
+            req["previous_run"]["evidence"]["output"].SetString("checkpoint_committed");
             req["previous_run"]["evidence"]["config_hash"].SetString("changed");
             ASSERT_EQ(sql_classify("", dataset::Encode(req), rsp), 0);
             plan.Parse(rsp.c_str());

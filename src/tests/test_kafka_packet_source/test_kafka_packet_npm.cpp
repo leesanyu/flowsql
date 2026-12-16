@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #include <channels/kafka/kafka_packet_reader.h>
+#include <common/error_code.h>
 #include <framework/core/packet_family_codec.h>
 #include <framework/interfaces/iblock_stream_channel_descriptor.h>
 #include <framework/interfaces/iblock_stream_factory.h>
@@ -399,17 +400,24 @@ int main() {
         loader->Regist(IID_KAFKA_CHANNEL_CATALOG, static_cast<IKafkaChannelCatalog*>(&factory));
         Runtime runtime(flowsql::test::WorkspacePath("packet-npm"));
         PublishLabels(runtime);
-        int conflict = 0;
-        for (const auto& [setting, diagnostic] :
-             {std::pair<std::string, std::string>{R"(parameters='{"schema_version":1,"core":{"run_mode":"offline"}}')",
-                                                  "run_mode conflicts"},
-              {"source_domains='0:8;1:8'", "source domain conflicts"}}) {
-            const auto id = "packet-conflict-" + std::to_string(++conflict);
-            runtime.Submit(id, "SELECT * FROM kafka.remote USING npm.basic WITH features='basic'," + setting +
-                                   " INTO sqlite.results");
+        const std::string basic = "SELECT * FROM kafka.remote USING npm.basic WITH features='basic',";
+        {
+            auto request = Parse(R"({"runtime_task_id":"packet-mode-conflict"})");
+            const auto sql =
+                basic + R"(parameters='{"schema_version":1,"core":{"run_mode":"offline"}}' INTO sqlite.results)";
+            String(request, "sql_text", sql, request.GetAllocator());
+            const auto rejected = runtime.Call("/scheduler/batch/submit", request, error::BAD_REQUEST);
+            Check(Text(rejected, "error").find("run_mode conflicts") != std::string::npos, "source_mode_accepted");
+            request.RemoveMember("sql_text");
+            runtime.Call("/scheduler/batch/status", request, error::NOT_FOUND);
+            Check(factory.state->released == 0, "mode_conflict_consumed_input");
+        }
+        {
+            const std::string id = "packet-domain-conflict";
+            runtime.Submit(id, basic + "source_domains='0:8;1:8' INTO sqlite.results");
             const auto failed = runtime.Terminal(id);
             Check(Text(failed, "status") == "failed" &&
-                      Text(failed, "error_message").find(diagnostic) != std::string::npos,
+                      Text(failed, "error_message").find("source domain conflicts") != std::string::npos,
                   "source_contract_conflict_accepted");
         }
         int next = 0;
@@ -449,14 +457,14 @@ int main() {
                     Check(count == prior_rows, "blocked_remote_time_closed_period");
                 prior_rows = count;
                 if (poll == 2 || poll == 4 || poll == 6 || poll == 8) {
-                    const auto end = runtime.Query(
-                        "SELECT MAX(period_end_ns) FROM npm_basic_ipv4_history WHERE period_complete=1 AND "
-                        "__npm_run_id=(SELECT run_id FROM npm_result_runs ORDER BY started_at_ns DESC LIMIT 1)");
-                    const auto value = end.front()->column(0)->GetScalar(0).ValueOrDie();
                     const int64_t safe_seconds[] = {0, 117, 0, 147, 0, 177, 0, 237};
-                    if (value->is_valid)
-                        Check(std::stoll(value->ToString()) <= safe_seconds[poll - 1] * 1000000000,
-                              "period_exceeded_slowest_input");
+                    const auto beyond = runtime.Query(
+                        "SELECT COUNT(*) FROM npm_basic_ipv4_history WHERE period_complete=1 AND "
+                        "__npm_run_id=(SELECT run_id FROM npm_result_runs ORDER BY started_at_ns DESC LIMIT 1) "
+                        "AND period_end_ns > " +
+                        std::to_string(safe_seconds[poll - 1] * 1000000000));
+                    Check(beyond.front()->column(0)->GetScalar(0).ValueOrDie()->ToString() == "0",
+                          "period_exceeded_slowest_input");
                 }
                 factory.state->permitted = poll + 1;
             }

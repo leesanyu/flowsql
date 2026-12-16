@@ -25,11 +25,10 @@
 
 ## 待办 Feature
 
-[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真、数据库原生查询边界和数据库普通聚合源端执行已完成。剩余 11 项先从算子执行策略到发布进度收拢三项框架职责，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
+[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真、数据库原生查询边界、数据库普通聚合源端执行和算子执行与恢复策略声明已完成。剩余 10 项先补齐托管数据集元数据和发布进度两项框架能力，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 算子执行与恢复策略声明 (`operator-execution-policy`) | P1 | 让多实体或持续算子的作者独立声明输出约束和恢复依据，调度器无需识别算子名称即可一致地校验、启动和恢复任务。 | [规格](specs/feat-operator-execution-policy.md) |
 | [ ] | 托管数据集元数据 (`managed-dataset-metadata`) | P1 | 让查询托管结果的用户在生产任务停止后仍可核对字段结构、实体和来源，新增专业算子无需修改数据库通道的识别逻辑。 | [规格](specs/feat-managed-dataset-metadata.md) |
 | [ ] | 数据集发布进度契约 (`published-dataset-progress`) | P1 | 让数据生产者按自身规则证明已提交的范围，下游可核验可读历史和完整时间桶，接入新生产者无需修改数据库通道。 | [规格](specs/feat-published-dataset-progress.md) |
 | [ ] | 数据流执行前预览 (`flow-execution-preview`) | P2 | 让工作台用户在提交前核对计算位置、数据搬运、阶段结构和恢复限制，识别会读取明细或占用整表内存的任务。 | [规格](specs/feat-flow-execution-preview.md) |
@@ -53,6 +52,7 @@
 
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
+| [x] | 算子执行与恢复策略声明 (`operator-execution-policy`) | P1 | 让多实体或持续算子的作者独立声明输出约束和恢复依据，调度器无需识别算子名称即可一致地校验、启动和恢复任务。 | [归档](archive/feat-operator-execution-policy.md) |
 | [x] | C++ 框架核心 (`framework-core`) | P0 | 提供插件式进程框架、统一数据接口和批处理 Pipeline。 | [归档](archive/feat-framework-core.md) |
 | [x] | 产品版本与构建信息 (`product-version`) | P1 | 让构建、交付和故障排查人员能够准确识别正在使用的产品版本与源码身份，统一 Web、命令行和交付产物的版本展示与查询，并在发布前核对版本、源码与打包产物一致，避免旧产物被误标为新版本。 | [归档](archive/feat-product-version.md) |
 | [x] | 路由与服务对等化 (`routing-services`) | P1 | 统一插件路由、错误映射和跨进程服务调用边界。 | [归档](archive/feat-routing-services.md) |

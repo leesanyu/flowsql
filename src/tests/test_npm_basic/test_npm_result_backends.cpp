@@ -477,8 +477,14 @@ void TestRelations(const Backend& backend, const std::vector<NpmEntityDescriptor
     assert(consumer->Consume({"task'\\special", run}, basic, *basic_rows) == 0);
     assert(consumer->Consume({"task'\\special", run}, session, *session_rows) == 0);
     AssertSummary(*consumer, run, "writing", 3, 2);
+    const auto interrupted = [&] {
+        return flowsql::npm::VerifyInterruptedRun(backend.channel.get(), run, "task'\\special",
+                                                  "pcapfile.quote'\\capture");
+    };
+    assert(interrupted());
     assert(consumer->Finish() == 0);
     AssertSummary(*consumer, run, "completed", 3, 2);
+    assert(!interrupted());
 
     const auto history =
         Query(backend.channel.get(), backend.category,

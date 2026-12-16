@@ -5,9 +5,11 @@
 #include <framework/core/sql_aggregation.h>
 #include <framework/core/sql_parser.h>
 #include <framework/interfaces/iblock_stream_manager.h>
+#include <framework/interfaces/iblock_transform_operator.h>
 #include <framework/interfaces/ichannel_registry.h>
 #include <framework/interfaces/icheckpoint_recovery.h>
 #include <framework/interfaces/idatabase_factory.h>
+#include <framework/interfaces/iisolated_run_recovery.h>
 #include <framework/interfaces/ijob_recovery.h>
 #include <framework/interfaces/ikafka_connection_service.h>
 #include <framework/interfaces/ikafka_recovery.h>
@@ -109,26 +111,43 @@ inline std::string KafkaPlan(IQuerier* q, const Value& prior, const Value& bindi
     Set(*plan, "publication_id", Get(prior, "publication_id"), a);
     return {};
 }
-inline std::string CheckpointPlan(IQuerier* q, ICheckpointRecovery* provider, const SqlStatement& stmt,
-                                  const Value& prior, Json* plan) {
+inline std::string InspectOperator(IQuerier* q, IBlockTransformOperator* provider, const SqlStatement& stmt,
+                                   const Value& previous, const Value& bindings, Json* plan) {
+    const auto& prior = previous["evidence"];
     auto* db = static_cast<IDatabaseChannelLeaseProvider*>(q->First(IID_DATABASE_CHANNEL_LEASE_PROVIDER));
-    if (!db || !provider || Get(prior, "run_id").empty() || Get(prior, "task_key").empty() ||
-        Get(prior, "config_hash").empty() || !prior.HasMember("generation") || !prior["generation"].IsInt64())
-        return "缺少可核实的托管检查点身份";
+    if (!db || !provider) return "无法取得上次运行的算子或数据库通道";
     auto channel = [db](const std::string& reference) {
         auto dot = reference.find('.');
         return db->AcquireChannel(reference.substr(0, dot).c_str(), reference.substr(dot + 1).c_str());
     };
-    auto source = channel(stmt.sources.front()), target = channel(stmt.dest);
+    auto target = channel(stmt.dest);
+    if (!target) return "无法取得上次运行的托管目标";
     Json with(rapidjson::kObjectType);
     for (const auto& [key, value] : stmt.operator_with_params.front())
         Set(with, key.c_str(), value, with.GetAllocator());
+    if (bindings.HasMember("capture_config")) {
+        const auto* inspector = dynamic_cast<IIsolatedRunRecovery*>(provider);
+        if (!inspector) return "算子无法核实独立运行";
+        const auto decision = inspector->InspectRun(
+            {Get(previous, "task_id"), stmt.sources.front(), Encode(with), Encode(prior), target.get()});
+        if (decision.previous_run_id.empty()) return decision.reason.empty() ? "无法核实旧运行的输出" : decision.reason;
+        if (decision.previous_run_id != Get(prior, "run_id")) return "算子核验的运行身份已变化";
+        Set(*plan, "previous_run_id", decision.previous_run_id, plan->GetAllocator());
+        Set(*plan, "reason", decision.reason, plan->GetAllocator());
+        return {};
+    }
+    auto* inspector = dynamic_cast<ICheckpointRecovery*>(provider);
+    if (!inspector || Get(prior, "task_key").empty() || Get(prior, "config_hash").empty() ||
+        !prior.HasMember("generation") || !prior["generation"].IsInt64() || prior["generation"].GetInt64() <= 0)
+        return "缺少可核实的托管检查点身份";
+    auto source = channel(stmt.sources.front());
     CheckpointRecovery checkpoint{Get(prior, "run_id"), Get(prior, "task_key"), Get(prior, "config_hash"),
                                   prior["generation"].GetInt64()};
-    if (!source || !target ||
-        provider->InspectCheckpoint(Encode(with).c_str(), stmt.sources.front().c_str(), source, target.get(),
-                                    &checkpoint) != 0 ||
-        checkpoint.generation <= 0)
+    if (!source ||
+        inspector->InspectCheckpoint(Encode(with).c_str(), stmt.sources.front().c_str(), source, target.get(),
+                                     &checkpoint) != 0 ||
+        checkpoint.generation < prior["generation"].GetInt64() || checkpoint.run_id != Get(prior, "run_id") ||
+        checkpoint.task_key != Get(prior, "task_key") || checkpoint.config_hash != Get(prior, "config_hash"))
         return "检查点缺失，或配置、写入归属、来源进度不相容，禁止冷启动";
     auto& a = plan->GetAllocator();
     Set(*plan, "method", "checkpoint", a);
@@ -166,25 +185,28 @@ inline std::string Plan(IQuerier* q, const Value& previous, const Value& binding
     }
     if (bindings.HasMember("active_window")) return "位点可能已提交，内存中的活动窗口已丢失，重放可能重复";
     if (bindings.HasMember("kafka_source")) return KafkaPlan(q, prior, bindings, plan);
-    if (ops.Size() == 1 && bindings.HasMember("input_database") && bindings.HasMember("output_database"))
-        return inspect(prior);
-    const bool npm = ops.Size() == 1 && Get(ops[0], "category") == "npm" && Get(ops[0], "name") == "basic";
-    if (npm && (Get(prior, "metadata_status") != "known" || Get(prior, "output") != "isolated_run"))
-        return "上次 NPM 输出状态未知，请先核对写入结果";
-    if (npm && Get(prior, "run_status") != "writing") return "无法确认上次 NPM 在写入中被中断，请先核对算子终态和输出";
-    if (bindings.HasMember("capture_config") &&
-        ((ops.Empty() && IsDataframeRefName(sink)) ||
-         (npm && bindings.HasMember("output_database") && !Get(prior, "run_id").empty()))) {
-        if (!npm) {
+    const bool managed = ops.Size() == 1 && bindings.HasMember("output_database");
+    if (managed && bindings.HasMember("input_database")) {
+        if (Get(prior, "run_id").empty() || Get(prior, "output") != "checkpoint_committed")
+            return "上次检查点交付未确认";
+        return inspect();
+    }
+    if (bindings.HasMember("capture_config") && (managed || (ops.Empty() && IsDataframeRefName(sink)))) {
+        auto& a = plan->GetAllocator();
+        if (managed) {
+            if (Get(previous, "task_id").empty() || Get(prior, "run_id").empty() ||
+                Get(prior, "output") != "isolated_run")
+                return "上次托管输出的运行身份或交付状态无法确认";
+            const auto reason = inspect();
+            if (!reason.empty()) return reason;
+            Set(*plan, "output", "isolated_run", a);
+        } else {
             auto* registry = static_cast<IChannelRegistry*>(q->First(IID_CHANNEL_REGISTRY));
             if (!registry || registry->Get(DataframeNamePart(sink).c_str())) return "已有同名输出，无法安全新开运行";
+            Set(*plan, "output", "new_dataframe", a);
+            Set(*plan, "reason", "从当前时刻采集，停机期间的报文无法补回", a);
         }
-        auto& a = plan->GetAllocator();
         Set(*plan, "method", "live_capture", a);
-        Set(*plan, "output", npm ? "isolated_run" : "new_dataframe", a);
-        Set(*plan, "reason", npm ? "重新采集，新建空会话，旧结果仍归原运行" : "从当前时刻采集，停机期间的报文无法补回",
-            a);
-        if (npm) Set(*plan, "previous_run_id", Get(prior, "run_id"), a);
         plan->AddMember("gap", true, a)
             .AddMember("gap_from_ms",
                        prior.HasMember("source_progress_ns") && prior["source_progress_ns"].IsInt64()
@@ -291,8 +313,9 @@ class Execution {
         Json next;
         next.CopyFrom(evidence, next.GetAllocator());
         auto& a = next.GetAllocator();
-        for (const auto* key : {"run_id", "run_status", "metadata_status", "rows_written", "task_key", "config_hash",
-                                "generation", "source_positions"})
+        if (Get(result, "run_id") == Get(evidence, "previous_run_id")) return ESTALE;
+        for (const auto* key : {"run_id", "operator_task_id", "run_status", "metadata_status", "rows_written",
+                                "task_key", "config_hash", "generation", "source_positions", "output"})
             if (result.HasMember(key)) Set(next, key, Copy(result[key], a), a);
         if (result.HasMember("generation")) {
             if (Get(next, "method") == "checkpoint" && !next.HasMember("restored_generation")) {
@@ -307,7 +330,6 @@ class Execution {
             if (diag.HasMember("common_candidate_ns") && diag["common_candidate_ns"].IsInt64())
                 Set(next, "source_progress_ns", Copy(diag["common_candidate_ns"], a), a);
         }
-        if (result.HasMember("run_status")) Set(next, "output", "isolated_run", a);
         if (next == evidence) return 0;
         evidence.Swap(next);
         return Save();

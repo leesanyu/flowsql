@@ -143,6 +143,16 @@ Apache Arrow 用列式数据和 Schema 表达一批记录。进程内的块通�
 
 每个算子库导出五个必需符号。`flowsql_abi_version` 声明 ABI，`flowsql_operator_count` 和 `flowsql_describe_operator` 枚举算子，`flowsql_create_operator_capability` 和 `flowsql_destroy_operator_capability` 配对管理实例。可选的 `flowsql_operator_data_contract` 按算子索引提供数据契约。
 
+#### 声明块算子的执行与恢复策略
+
+多实体算子在提供 `IBlockTransformOperator` 的同一对象上实现[执行策略接口](../src/framework/interfaces/iblock_transform_execution_policy.h)。`DescribeExecution` 接收精确来源、`WITH` 参数、输入是否持续及目标是否托管。分析 SQL、保存长期任务和启动时都会查询声明。这里只解析配置，不创建任务、读取数据或打开写入器。
+
+- `requires_async` 要求异步提交，`continuous` 表示执行会持续运行。有限任务也可以要求异步。必须写入托管数据库时设置 `requires_managed`。
+- 选定前台实体后返回其 Arrow `foreground_schema`，用 `allow_projection` 和 `allow_filter` 分别授权选列和结果过滤。启动时实际结构须与声明一致。托管输出未选前台时仅允许 `SELECT *`，不能加算子阶段的 `WHERE`。普通单表算子沿用自身输出契约。
+- 实时采集需隔离新旧运行时，实现[独立运行核验](../src/framework/interfaces/iisolated_run_recovery.h)。托管结果提供 `output=isolated_run`、`run_id` 和核验依据。`InspectRun` 只读核实原运行，返回原标识与原因，无法证明时返回空标识。需要从已发布代次续算的算子实现[检查点核验](../src/framework/interfaces/icheckpoint_recovery.h)。
+
+调度器还会检查来源、插件修订、配置和交付状态。任一项无法确认时，[长期任务](durable-tasks.md#核对恢复结果)保留待核对原因，停止意愿优先。插件需按当前接口头文件编译并重新激活。
+
 ### Python 算子
 
 要找出首页 CSV 中金额最高的一笔订单，可以把下面的代码保存为 `largest_order.py`，在「算子管理」上传并激活 `demo.largest_order`。普通自定义算子的 `work()` 接收 Polars DataFrame，可以返回 Polars DataFrame 或 PyArrow Table。

@@ -415,6 +415,22 @@ int DeriveOperatorOutputs(DataSemanticsRegistry& registry, const Value& contract
             }
             if (closed) Set(dictionary["entity"], "identity_fields", Semantic(group_ids, a), a);
         }
+        const auto& projection = At(invocation["execution_context"], "foreground_projection");
+        if (previews->Empty() && !projection.IsNull()) {
+            if (!projection.IsArray() || projection.Empty())
+                return Fail(error, "CONTRACT_INVALID", "invalid foreground projection");
+            std::map<std::string, const Value*> fields;
+            for (const auto& field : dictionary["fields"].GetArray()) fields.emplace(Get(field, "name"), &field);
+            Value selected(rapidjson::kArrayType);
+            for (const auto& column : projection.GetArray()) {
+                auto field = fields.find(column.IsString() ? Text(column) : "");
+                if (field == fields.end())
+                    return Fail(error, "CONTRACT_INVALID", "unknown or repeated foreground column");
+                selected.PushBack(Copy(*field->second, a), a);
+                fields.erase(field);
+            }
+            dictionary["fields"] = std::move(selected);
+        }
         PruneEntity(dictionary, preview["semantic_gaps"], a);
         Value expected(rapidjson::kArrayType);
         for (const auto& f : dictionary["fields"].GetArray()) {

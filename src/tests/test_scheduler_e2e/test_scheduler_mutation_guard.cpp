@@ -2924,34 +2924,38 @@ void TestBatchContractReferences() {
     }
     runtime.Stop();
 }
-// The NPM writer can finish before Task polls the terminal Scheduler status.
 void TestInterruptedCaptureEvidence() {
     dataset::Json previous;
-    previous.Parse(R"({"bindings":{"sources":["netadapter.edge"],"capture_config":"edge","sink":"sqlite.metrics",
-        "output_database":"metrics","operators":[{"category":"npm","name":"basic"}]},
-        "evidence":{"output":"isolated_run","run_id":"old","metadata_status":"known","run_status":"writing"}})");
+    previous.Parse(
+        R"({"task_id":"prior","bindings":{"sources":["netadapter.edge"],"capture_config":"edge","sink":"sqlite.metrics",
+        "output_database":"metrics","operators":[{"category":"plant","name":"report"}]},
+        "evidence":{"output":"isolated_run","run_id":"old","source_progress_ns":12345678}})");
     auto& prior = previous["evidence"];
-    auto check = [&](bool resume) {
+    auto check = [&](bool approved, bool resume, bool consulted) {
         dataset::Json plan(rapidjson::kObjectType);
-        const auto reason = recovery::Plan(nullptr, previous, previous["bindings"], &plan,
-                                           [](const auto&) { return std::string("unexpected checkpoint"); });
+        bool called = false;
+        const auto reason = recovery::Plan(nullptr, previous, previous["bindings"], &plan, [&] {
+            called = true;
+            if (!approved) return std::string("unknown producer state");
+            dataset::Set(plan, "previous_run_id", "old", plan.GetAllocator());
+            dataset::Set(plan, "reason", "separate run", plan.GetAllocator());
+            return std::string();
+        });
+        ASSERT_EQ(called, consulted);
         ASSERT_EQ(reason.empty(), resume);
         ASSERT_EQ(plan.HasMember("method"), resume);
         if (resume) {
             ASSERT_TRUE(plan["method"] == "live_capture" && plan["previous_run_id"] == "old");
-            ASSERT_TRUE(plan["gap_from_ms"].IsNull() && plan["gap_to_ms"].IsNull());
+            ASSERT_TRUE(plan["gap_from_ms"] == 12 && plan["gap_to_ms"].IsNull());
         }
     };
-    check(true);
-    prior["metadata_status"].SetString("unknown");
-    check(false);
-    prior["metadata_status"].SetString("known");
-    prior["run_status"].SetString("incomplete");
-    check(false);
-    prior["run_status"].SetString("completed");
-    check(false);
-    prior.RemoveMember("run_status");
-    check(false);
+    check(true, true, true);
+    check(false, false, true);
+    prior["output"].SetString("unknown");
+    check(true, false, false);
+    prior["output"].SetString("isolated_run");
+    prior.RemoveMember("run_id");
+    check(true, false, false);
 }
 }  // namespace scheduler
 }  // namespace flowsql

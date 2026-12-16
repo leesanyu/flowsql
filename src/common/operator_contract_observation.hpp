@@ -147,7 +147,7 @@ inline int ObservePrimary(IQuerier* querier, Invocation* invocation, const std::
 }
 // Called after a named result is registered. F2 supplies the new object's identity.
 inline int BindNamedOutput(IQuerier* querier, const std::string& name, std::string* checks_json, DataSemanticsError* e,
-                           const std::string& port = "") {
+                           const std::string& port = "", const std::vector<std::string>& projection = {}) {
     using namespace dataset;
     Json checks;
     checks.Parse(checks_json->c_str());
@@ -187,6 +187,12 @@ inline int BindNamedOutput(IQuerier* querier, const std::string& name, std::stri
     if (!selected || Get(*selected, "state") != "observed") {
         Fail(e, "CONTRACT_INVALID", "named output has no producer observation");
         return failed();
+    }
+    // The full producer observation was checked before the SQL projection. Rebind the named result in SQL order.
+    if (!projection.empty()) {
+        Value fields(rapidjson::kArrayType);
+        for (const auto& name : projection) fields.PushBack(Value(name.c_str(), a), a);
+        Set(document["execution_context"], "foreground_projection", std::move(fields), a);
     }
     Set(*selected, "snapshot", Copy(snapshot, a), a);
     Json request(rapidjson::kObjectType);

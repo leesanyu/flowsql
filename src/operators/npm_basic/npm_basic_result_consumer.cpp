@@ -1113,6 +1113,10 @@ class NpmDatabaseResultConsumer final : public INpmManagedResultConsumer, public
         writer.StartObject();
         writer.Key("run_id");
         writer.String(context_.run_id.c_str());
+        writer.Key("operator_task_id");
+        writer.String(context_.task_id.c_str());
+        writer.Key("output");
+        writer.String("isolated_run");
         writer.Key("run_status");
         writer.String(terminal_status_.c_str());
         writer.Key("metadata_status");
@@ -1783,6 +1787,19 @@ class NpmDatabaseResultConsumerFactory final : public INpmResultConsumerFactory 
 };
 
 }  // namespace
+
+bool VerifyInterruptedRun(IDatabaseChannel* target, const std::string& run_id, const std::string& operator_task_id,
+                          const std::string& input_namespace) {
+    DatabaseBackend backend;
+    if (!ParseBackend(target->Category(), &backend)) return false;
+    StringRows rows;
+    std::string error;
+    const auto sql = "SELECT run_id,task_id,input_namespace,status,metadata_status FROM npm_result_runs WHERE run_id=" +
+                     QuoteLiteral(backend, run_id) + " LIMIT 2";
+    return ReadStringRows(target, backend, sql, 5, &rows, &error) == 0 && rows.size() == 1 && rows[0][0] == run_id &&
+           rows[0][1] == operator_task_id && rows[0][2] == input_namespace && rows[0][3] == "writing" &&
+           rows[0][4] == "known";
+}
 
 std::unique_ptr<INpmResultConsumerFactory> MakeNpmDatabaseResultConsumerFactory(
     IDatabaseChannel* channel, std::string input_namespace, std::optional<uint32_t> retention_days) {

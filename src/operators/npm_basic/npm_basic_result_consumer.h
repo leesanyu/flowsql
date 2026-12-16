@@ -13,6 +13,10 @@
 
 namespace flowsql::npm {
 
+__attribute__((visibility("default"))) bool VerifyInterruptedRun(IDatabaseChannel* target, const std::string& run_id,
+                                                                 const std::string& operator_task_id,
+                                                                 const std::string& input_namespace);
+
 /** Database implementation for the task-private managed result consumer factory. */
 __attribute__((visibility("default"))) std::unique_ptr<INpmResultConsumerFactory> MakeNpmDatabaseResultConsumerFactory(
     IDatabaseChannel* channel, std::string input_namespace, std::optional<uint32_t> retention_days = std::nullopt);

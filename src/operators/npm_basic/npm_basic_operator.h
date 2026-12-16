@@ -6,7 +6,9 @@
 
 #include <common/iplugin.h>
 #include <framework/core/capture_progress_tracker.h>
+#include <framework/interfaces/iblock_transform_execution_policy.h>
 #include <framework/interfaces/iblock_transform_operator.h>
+#include <framework/interfaces/iisolated_run_recovery.h>
 #include <framework/interfaces/ioperator_contract_catalog.h>
 #include <framework/interfaces/ioperator_data_contract.h>
 
@@ -99,7 +101,11 @@ class NpmBasicTask final : public IBlockTransformTask,
     bool has_observed_at_ = false;
 };
 
-class NpmBasicOperator final : public IPlugin, public IBlockTransformOperator, public IOperatorConfigAdapter {
+class NpmBasicOperator final : public IPlugin,
+                               public IBlockTransformOperator,
+                               public IBlockTransformExecutionPolicyProvider,
+                               public IIsolatedRunRecovery,
+                               public IOperatorConfigAdapter {
  public:
     NpmBasicOperator() noexcept = default;
     /** Creates an already-started in-process provider for focused unit tests. */
@@ -115,6 +121,9 @@ class NpmBasicOperator final : public IPlugin, public IBlockTransformOperator, p
     std::string Name() const override;
     std::string Description() const override;
     int ResolveInvocation(const char* request_json, std::string* result_json, DataSemanticsError* error) override;
+    IsolatedRunDecision InspectRun(const IsolatedRunRequest& request) const override;
+    int DescribeExecution(const BlockTransformExecutionRequest& request,
+                          BlockTransformExecutionPolicy* output) const override;
     int CreateTask(const BlockTransformTaskConfig& config, IBlockTransformTask** task) override;
     void ReleaseTask(IBlockTransformTask* task) override;
 

@@ -888,8 +888,10 @@ int BaselinerOperator::NormalizeSourceConfig(const char* with, const char* sourc
     if (error) error->clear();
     return 0;
 }
-int BaselinerOperator::DescribeExecution(const char* with, const char* source,
+int BaselinerOperator::DescribeExecution(const BlockTransformExecutionRequest& request,
                                          BlockTransformExecutionPolicy* output) const {
+    const auto* source = request.exact_source;
+    const auto* with = request.with_params_json;
     if (!output || !source) return EINVAL;
     *output = {};
     ConfigSnapshot config;

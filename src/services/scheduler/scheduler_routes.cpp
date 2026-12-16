@@ -1,6 +1,6 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
-#include <framework/interfaces/iblock_transform_result_output.h>
+#include "scheduler_transform_output.h"
 
 #include <framework/interfaces/iblock_transform_dataframe_input.h>
 #include "job_recovery.h"
@@ -434,14 +434,17 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
         if (doc.HasMember("previous_run")) {
             dataset::Json parsed, plan(rapidjson::kObjectType);
             parsed.Parse(bindings.c_str());
-            const auto reason = recovery::Plan(querier_, doc["previous_run"], parsed, &plan, [&](const auto& prior) {
+            const auto reason = recovery::Plan(querier_, doc["previous_run"], parsed, &plan, [&] {
                 const auto& op = stmt.operators.front();
                 CppOperatorCapabilityLease lease;
                 bool ambiguous = false;
                 int traversal = 0;
                 const auto provider = FindBlockTransformOperator(op.category, op.name, &lease, &ambiguous, &traversal);
-                return recovery::CheckpointPlan(querier_, dynamic_cast<ICheckpointRecovery*>(provider.capability), stmt,
-                                                prior, &plan);
+                if (ambiguous || traversal || !provider ||
+                    provider.component.component_revision != dataset::Get(parsed["operators"][0], "component_revision"))
+                    return std::string("算子不可用或修订已变化");
+                return recovery::InspectOperator(querier_, provider.capability, stmt, doc["previous_run"], parsed,
+                                                 &plan);
             });
             if (!reason.empty()) {
                 w.Key("recovery_reason");
@@ -1286,8 +1289,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
         if (transform_matches == parsed_ops.size()) {
             std::shared_ptr<IDataFrameChannel> dataframe_input_source;
             if (dataframe_block_candidate) {
-                if (parsed_ops.size() != 1 || !transform_providers.front().capability || !stmt.columns.empty() ||
-                    !stmt.stage_filters.empty()) {
+                if (!ValidSnapshotTransform(stmt)) {
                     rsp = BuildErrorJson(
                         "DataFrame block input requires one BlockTransform operator, SELECT *, and no WHERE");
                     return error::BAD_REQUEST;
@@ -1303,8 +1305,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             std::shared_ptr<IDatabaseChannel> database_input_source;
             if (database_block_candidate) {
                 std::string category, name, relation;
-                if (parsed_ops.size() != 1 || !transform_providers.front().capability || !stmt.columns.empty() ||
-                    !stmt.stage_filters.empty() ||
+                if (!ValidSnapshotTransform(stmt) ||
                     !ParseDatabaseDestination(stmt.sources.front(), &category, &name, &relation)) {
                     rsp = BuildErrorJson(
                         "database block input requires one BlockTransform operator, SELECT *, and no WHERE");
@@ -1321,59 +1322,17 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 }
             }
 
-            auto* result_provider =
-                transform_providers.size() == 1 && transform_providers.front().capability
-                    ? dynamic_cast<IBlockTransformResultOutputProvider*>(transform_providers.front().capability)
-                    : nullptr;
-            const bool result_output = result_provider && result_provider->SupportsResultOutput();
-            const bool managed_result = !stmt.dest.empty() && !IsDataframeRefName(stmt.dest);
-            std::shared_ptr<IChannel> managed_channel;
+            TransformDestination destination;
+            const int target_rc = destination.Resolve(querier_, transform_providers.front().capability, stmt, &rsp);
+            if (target_rc != error::OK) return target_rc;
+            const bool managed_result = bool(destination.database);
             BlockTransformManagedSinkBinding managed_binding;
-            std::string db_category;
-            std::string db_name;
-            std::string db_relation;
             if (managed_result) {
-                if (!ParseDatabaseDestination(stmt.dest, &db_category, &db_name, &db_relation) ||
-                    (!db_relation.empty() && !result_output) ||
-                    (db_category != "sqlite" && db_category != "mysql" && db_category != "postgres" &&
-                     db_category != "clickhouse")) {
-                    rsp = BuildErrorJson("managed block transform requires a two-part database destination");
-                    return error::BAD_REQUEST;
-                }
-                const auto& parameters = stmt.operator_with_params[0];
-                const auto observing = parameters.find("observing");
-                const bool family_foreground = stmt.operators.size() == 1 && stmt.operators[0].category == "npm" &&
-                                               stmt.operators[0].name == "basic" && observing != parameters.end() &&
-                                               !observing->second.empty();
-                if (transform_providers.size() != 1 ||
-                    (!family_foreground &&
-                     (!stmt.columns.empty() ||
-                      std::any_of(stmt.stage_filters.begin(), stmt.stage_filters.end(),
-                                  [](const StageFilterClause& filter) { return filter.after_stage > 0; })))) {
-                    rsp = BuildErrorJson(
-                        "managed block transform requires one operator, SELECT *, and no operator-stage WHERE");
-                    return error::BAD_REQUEST;
-                }
-                auto* lease_provider = querier_ ? static_cast<IDatabaseChannelLeaseProvider*>(
-                                                      querier_->First(IID_DATABASE_CHANNEL_LEASE_PROVIDER))
-                                                : nullptr;
-                if (!lease_provider) {
-                    rsp = BuildErrorJson("database channel lease provider unavailable");
-                    return error::UNAVAILABLE;
-                }
-                auto leased_database = lease_provider->AcquireChannel(db_category.c_str(), db_name.c_str());
-                managed_channel = std::static_pointer_cast<IChannel>(std::move(leased_database));
-                auto* db = managed_channel ? dynamic_cast<IDatabaseChannel*>(managed_channel.get()) : nullptr;
-                if (!db || !managed_channel || !db->IsOpened() || !db->IsConnected() ||
-                    std::string(db->Category()) != db_category || std::string(db->Name()) != db_name) {
-                    rsp = BuildErrorJson("managed database destination is unavailable: " + stmt.dest);
-                    return error::BAD_REQUEST;
-                }
-                managed_binding.sink_channel = managed_channel.get();
+                managed_binding.sink_channel = destination.database.get();
                 managed_binding.target = stmt.dest.c_str();
-                managed_binding.category = db_category.c_str();
-                managed_binding.name = db_name.c_str();
-                managed_binding.relation = db_relation.c_str();
+                managed_binding.category = destination.category.c_str();
+                managed_binding.name = destination.name.c_str();
+                managed_binding.relation = destination.relation.c_str();
             }
             if (!stmt.dest.empty() && !managed_result && !ch_registry) {
                 rsp = BuildErrorJson("channel registry unavailable");
@@ -1451,7 +1410,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 rows = managed_summary["rows_written"].GetInt64();
             }
 
-            if (named_result && !result_output) {
+            if (named_result && !destination.result_output) {
                 if (ch_registry->Get(dataframe_name.c_str())) {
                     (void)ch_registry->Unregister(dataframe_name.c_str());
                 }
@@ -1464,7 +1423,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
 
             if (named_result) {
                 DataSemanticsError issue;
-                if (contracts::BindNamedOutput(querier_, dataframe_name, &contract_checks, &issue)) {
+                if (contracts::BindNamedOutput(querier_, dataframe_name, &contract_checks, &issue, "", stmt.columns)) {
                     return ContractExecutionError(issue.code + ": " + issue.message, contract_checks, &rsp);
                 }
             }

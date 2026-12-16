@@ -10,12 +10,15 @@
 #include <httplib.h>
 #include <plugins/npi/iprotocol.h>
 #include <rapidjson/document.h>
+#include <sqlite3.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <common/loader.hpp>
 
 #include <cassert>
 #include <filesystem>
 #include <thread>
+#include <vector>
 
 using namespace flowsql;
 
@@ -136,8 +139,10 @@ fnRouterHandler Route(PluginLoader* loader, const std::string& uri) {
 // All plugin callbacks and products are destroyed before the loader unloads its libraries.
 class Runtime {
  public:
-    explicit Runtime(const std::string& db) : loader_(PluginLoader::Single()) {
-        loader_->Regist(IID_PROTOCOL, &protocol_);
+    enum class Mode { kCapture, kManaged, kMissingPlugin };
+    explicit Runtime(const std::string& db, Mode mode = Mode::kCapture, const std::string& task_suffix = "")
+        : loader_(PluginLoader::Single()) {
+        if (mode == Mode::kCapture) loader_->Regist(IID_PROTOCOL, &protocol_);
         loader_->Regist(IID_CAPTURE_BACKEND_PROVIDER, &af_packet_);
         loader_->Regist(IID_CAPTURE_BACKEND_PROVIDER, &pfring_);
         loader_->Regist(IID_BLOCK_STREAM_FACTORY, static_cast<IBlockStreamFactory*>(&block_sources_));
@@ -145,26 +150,33 @@ class Runtime {
                         static_cast<IBlockStreamChannelDescriptor*>(&block_sources_));
         const int port = server_->bind_to_any_port("127.0.0.1");
         assert(port > 0);
-        const char* libraries[] = {"libflowsql_config_channel.so",
-                                   "libflowsql_netadapter.so",
-                                   "libflowsql_builtin.so",
-                                   "libflowsql_catalog.so",
-                                   "libflowsql_scheduler.so",
-                                   "libflowsql_web.so",
-                                   "libflowsql_task.so"};
         const std::string netadapter = "{\"db_path\":\"" + db + "\"}";
         const std::string web = "db_path=:memory:;gateway=127.0.0.1:" + std::to_string(port);
         const std::string semantics_option = "db_path=" + db + ".semantics";
         const std::string catalog_option = "data_dir=" + db + ".frames;operator_db_path=" + db + ".catalog";
-        const auto task = "db_path=" + db + ".tasks";
-        const char* options[] = {semantics_option.c_str(),
-                                 netadapter.c_str(),
-                                 nullptr,
-                                 catalog_option.c_str(),
-                                 nullptr,
-                                 web.c_str(),
-                                 task.c_str()};
-        assert(loader_->Load(get_absolute_process_path(), libraries, options, 7) == 0);
+        const auto task = "db_path=" + db + ".tasks" + task_suffix;
+        const auto database =
+            "type=sqlite;name=metrics;dataset_instance_id=interrupted_analysis;path=" + db + ".metrics";
+        const auto npi = std::string("{\"ldfile\":\"") + FLOWSQL_NPI_PROTOCOLS_PATH + "\",\"concurrency\":2}";
+        const auto addon = "operator_db_path=" + db + ".catalog;upload_dir=" + db + ".plugins";
+        std::vector<const char*> libraries, options;
+        auto add = [&](const char* library, const char* option = nullptr) {
+            libraries.push_back(library);
+            options.push_back(option);
+        };
+        add("libflowsql_config_channel.so", semantics_option.c_str());
+        if (mode != Mode::kCapture) {
+            add("libflowsql_database.so", database.c_str());
+            add("libflowsql_npi.so", npi.c_str());
+        }
+        add("libflowsql_netadapter.so", netadapter.c_str());
+        add("libflowsql_builtin.so");
+        add("libflowsql_catalog.so", catalog_option.c_str());
+        if (mode == Mode::kManaged) add("libflowsql_binaddon.so", addon.c_str());
+        add("libflowsql_scheduler.so");
+        add("libflowsql_web.so", web.c_str());
+        add("libflowsql_task.so", task.c_str());
+        assert(loader_->Load(get_absolute_process_path(), libraries.data(), options.data(), libraries.size()) == 0);
         for (const auto* operation : {"definitions/query", "query", "add", "modify", "remove"}) {
             const std::string uri = std::string("/channels/stream/") + operation;
             const auto handler = Route(loader_, uri);
@@ -226,6 +238,31 @@ class Runtime {
         assert(false);
         return {};
     }
+    void ActivateNpm(const std::string& db) {
+        const auto file = db + ".so";
+        std::filesystem::copy_file(FLOWSQL_NPM_BASIC_PLUGIN_PATH, file);
+        const auto upload = R"({"type":"cpp","filename":"libflowsql_npm_basic.so","tmp_path":")" + file + "\"}";
+        std::string reply;
+        assert(Route(loader_, "/operators/upload")("/operators/upload", upload, reply) == error::OK);
+        rapidjson::Document result;
+        result.Parse(reply.c_str());
+        const auto activate = std::string(R"({"type":"cpp","plugin_id":")") + result["plugin_id"].GetString() + "\"}";
+        assert(Route(loader_, "/operators/activate")("/operators/activate", activate, reply) == error::OK);
+    }
+    void AwaitWriting(const std::string& key, const char* trigger) {
+        for (int i = 0; i < 250; ++i) {
+            auto runs = Job("runs", "{" + key + "}");
+            const auto& run = runs["items"][0];
+            const auto& data = run["evidence"];
+            if (run["trigger"] == trigger && data.HasMember("run_status") && data["run_status"] == "writing") {
+                assert(data["metadata_status"] == "known" && data["output"] == "isolated_run");
+                assert(data["operator_task_id"].GetStringLength() && data["run_id"].GetStringLength());
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        assert(false);
+    }
     void Acquire() {
         auto* factory = static_cast<IBlockStreamReaderFactory*>(loader_->First(IID_BLOCK_STREAM_READER_FACTORY));
         assert(factory);
@@ -262,12 +299,84 @@ class Runtime {
     std::thread thread_;
     IBlockStreamChannel* reader_ = nullptr;
 };
+
+void FixtureSql(const std::string& path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    assert(sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    assert(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    if (sql.find("UPDATE") == 0) assert(sqlite3_changes(db) == 1);
+    assert(sqlite3_close(db) == SQLITE_OK);
+}
+
+void TestInterruptedAnalysis(const std::string& db, const std::string& add) {
+    using Mode = Runtime::Mode;
+    const auto child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        Runtime runtime(db, Mode::kManaged);
+        runtime.ActivateNpm(db);
+        runtime.Request("add", add);
+        auto job = runtime.Job(
+            "create",
+            R"({"name":"采集分析","sql_text":"SELECT * FROM netadapter.edge USING npm.basic WITH features='basic,session' INTO sqlite.metrics","auto_start":true})");
+        auto key = std::string("\"job_id\":\"") + job["job_id"].GetString() + "\"";
+        runtime.Job("start", "{" + key + ",\"revision\":1}");
+        runtime.AwaitWriting(key, "manual");
+        _exit(0);  // Interrupt a live writer without running plugin shutdown or finalizing metadata.
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    const auto tasks = db + ".tasks";
+    for (auto suffix : {".unknown", ".changed", ".missing", ".terminal"})
+        FixtureSql(tasks, "VACUUM INTO '" + tasks + suffix + "'");
+    FixtureSql(tasks + ".unknown", "UPDATE durable_job_runs SET evidence=json_set(evidence,'$.output','unknown')");
+    FixtureSql(tasks + ".changed",
+               "UPDATE durable_job_runs SET bindings_json=json_set(bindings_json,'$.capture_config','changed')");
+    auto job_key = [](Runtime& runtime) {
+        auto jobs = runtime.Job("list", "{}");
+        assert(jobs["total"] == 1);
+        return std::string("\"job_id\":\"") + jobs["items"][0]["job_id"].GetString() + "\"";
+    };
+    auto check_review = [&](const std::string& suffix, const char* reason, Mode mode = Mode::kManaged) {
+        Runtime runtime(db, mode, suffix);
+        const auto request = "{" + job_key(runtime) + "}";
+        for (int i = 0; i < 250; ++i) {
+            auto job = runtime.Job("detail", request);
+            if (job["recovery"]["state"] == "review_required") {
+                assert(job["recovery"]["needs_ack"].GetBool());
+                assert(std::string(job["recovery"]["reason"].GetString()).find(reason) != std::string::npos);
+                assert(runtime.Job("runs", request)["total"] == 1);
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        assert(false);
+    };
+    check_review(".unknown", "交付状态无法确认");
+    check_review(".changed", "绑定已变化");
+    check_review(".missing", "算子不存在或不可用", Mode::kMissingPlugin);
+    {
+        Runtime runtime(db, Mode::kManaged);
+        const auto key = job_key(runtime);
+        const auto id = runtime.AwaitCapture(key, "service_restart");
+        runtime.AwaitWriting(key, "service_restart");
+        auto runs = runtime.Job("runs", "{" + key + "}");
+        const auto& now = runs["items"][0]["evidence"];
+        const auto& prior = runs["items"][1]["evidence"];
+        assert(now["previous_run_id"] == prior["run_id"] && now["run_id"] != prior["run_id"]);
+        assert(runs["items"][0]["task_id"] != runs["items"][1]["task_id"]);
+        runtime.Job("stop", "{" + key + ",\"task_id\":\"" + id + "\"}");
+    }
+    FixtureSql(db + ".metrics", "UPDATE npm_result_runs SET status='completed' WHERE status='writing'");
+    check_review(".terminal", "目标库无法确认");
+}
 }  // namespace
 
 int main() {
     const std::string db = "/tmp/flowsql-netadapter-web-" + std::to_string(getpid()) + ".db";
     const std::string add =
         R"({"type":"netadapter","name":"edge","role":"source","options":{"backend":"af_packet","interfaces":["test1","test2"]}})";
+    TestInterruptedAnalysis(db + ".analysis", add);
     const std::string modify =
         R"({"type":"netadapter","name":"edge","role":"source","options":{"backend":"pfring_classic","interfaces":["test2"],"snaplen":128,"buffer_mib":16,"promiscuous":false}})";
     const std::string remove = R"({"type":"netadapter","name":"edge"})";
