@@ -368,11 +368,87 @@ class FilterEvaluator {
     std::shared_ptr<arrow::Schema> logical_schema_;
 };
 
+FilterEvalError ApplyFilterMask(const std::shared_ptr<arrow::RecordBatch>& batch,
+                                const std::shared_ptr<arrow::BooleanArray>& mask,
+                                std::shared_ptr<arrow::RecordBatch>* output, std::string* error) {
+#ifdef FLOWSQL_TEST_FILTER_COUNTS
+    testing::filter_counts.copied_columns.push_back(batch->schema()->field_names());
+#endif
+    const arrow::compute::FilterOptions options(arrow::compute::FilterOptions::DROP);
+    auto filtered = arrow::compute::Filter(arrow::Datum(batch), arrow::Datum(mask), options);
+    if (!filtered.ok()) {
+        if (error) *error = "Arrow RecordBatch filter failed: " + filtered.status().ToString();
+        return FilterEvalError::kArrowError;
+    }
+    if (filtered->kind() != arrow::Datum::RECORD_BATCH || !filtered->record_batch()) {
+        if (error) *error = "Arrow filter did not return a RecordBatch";
+        return FilterEvalError::kArrowError;
+    }
+
+    const auto& result = filtered->record_batch();
+    if (!result->schema()->Equals(*batch->schema(), true)) {
+        if (error) *error = "Arrow filter changed the RecordBatch Schema or metadata";
+        return FilterEvalError::kArrowError;
+    }
+    *output = result;
+    return FilterEvalError::kNone;
+}
+
 }  // namespace
+
+arrow::Result<DataFrameFilter> DataFrameFilter::Bind(const std::shared_ptr<arrow::Schema>& schema,
+                                                     const std::string& condition,
+                                                     const std::vector<std::string>& columns) {
+    DataFrameFilter filter;
+    std::shared_ptr<FilterExpr> expression;
+    std::string detail;
+    if (!ParseFilterExpression(condition, &expression, &detail))
+        return arrow::Status::Invalid("source-stage filter syntax failed: ", detail);
+    if (!schema) return arrow::Status::Invalid("source-stage filter binding failed: input schema unavailable");
+    if (BindFilterExpression(schema, expression, &filter.predicate_, &detail) != FilterBindError::kNone)
+        return arrow::Status::Invalid("source-stage filter binding failed: ", detail);
+    for (const auto& name : columns) {
+        const int index = schema->GetFieldIndex(name);
+        if (index < 0)
+            return arrow::Status::Invalid("source-stage filter binding failed: unknown or ambiguous output field: ",
+                                          name);
+        filter.projection_.push_back(index);
+    }
+    filter.schema_ = schema;
+    return filter;
+}
+
+arrow::Result<std::shared_ptr<arrow::RecordBatch>> DataFrameFilter::Apply(
+    const std::shared_ptr<arrow::RecordBatch>& batch) const {
+    if (!batch || !schema_->Equals(*batch->schema(), true))
+        return arrow::Status::Invalid("source-stage filter execution failed: input schema mismatch");
+    std::shared_ptr<arrow::RecordBatch> result;
+    std::string detail;
+    FilterEvalError status;
+    if (projection_.empty()) {
+        status = FilterRecordBatch(batch, predicate_, &result, &detail);
+    } else {
+        std::shared_ptr<arrow::BooleanArray> mask;
+        status = EvaluateFilterMask(batch, predicate_, &mask, &detail);
+        if (status == FilterEvalError::kNone) {
+            // SelectColumns 只引用已有列，Arrow Filter 才复制命中的行。
+            auto selected = batch->SelectColumns(projection_);
+            if (!selected.ok())
+                return arrow::Status::Invalid("source-stage filter execution failed: ", selected.status().message());
+            status = ApplyFilterMask(*selected, mask, &result, &detail);
+        }
+    }
+    if (status != FilterEvalError::kNone)
+        return arrow::Status::Invalid("source-stage filter execution failed: ", detail);
+    return result;
+}
 
 FilterEvalError EvaluateFilterMask(const std::shared_ptr<arrow::RecordBatch>& batch,
                                    const std::shared_ptr<const BoundFilterExpr>& expression,
                                    std::shared_ptr<arrow::BooleanArray>* output, std::string* error) {
+#ifdef FLOWSQL_TEST_FILTER_COUNTS
+    ++testing::filter_counts.evaluations;
+#endif
     if (output) output->reset();
     if (error) error->clear();
     if (!batch || !expression || !output) {
@@ -406,24 +482,7 @@ FilterEvalError FilterRecordBatch(const std::shared_ptr<arrow::RecordBatch>& bat
     const auto eval_error = EvaluateFilterMask(batch, expression, &mask, error);
     if (eval_error != FilterEvalError::kNone) return eval_error;
 
-    const arrow::compute::FilterOptions options(arrow::compute::FilterOptions::DROP);
-    auto filtered = arrow::compute::Filter(arrow::Datum(batch), arrow::Datum(mask), options);
-    if (!filtered.ok()) {
-        if (error) *error = "Arrow RecordBatch filter failed: " + filtered.status().ToString();
-        return FilterEvalError::kArrowError;
-    }
-    if (filtered->kind() != arrow::Datum::RECORD_BATCH || !filtered->record_batch()) {
-        if (error) *error = "Arrow filter did not return a RecordBatch";
-        return FilterEvalError::kArrowError;
-    }
-
-    const auto& result = filtered->record_batch();
-    if (!result->schema()->Equals(*batch->schema(), true)) {
-        if (error) *error = "Arrow filter changed the RecordBatch Schema or metadata";
-        return FilterEvalError::kArrowError;
-    }
-    *output = result;
-    return FilterEvalError::kNone;
+    return ApplyFilterMask(batch, mask, output, error);
 }
 
 }  // namespace flowsql

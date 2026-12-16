@@ -124,6 +124,68 @@ def check_sqlite_types(source, visual):
     passed('SQLite mean, text codes and unsafe chart integer in one DataFrame snapshot')
 
 
+def check_snapshot_filters(source, visual, sample):
+    def execute(sql):
+        status, result = call(source, '/scheduler/batch/execute', dict(sql=sql))
+        assert status == 200, (sql, result)
+
+    def preview(name):
+        rows, page = [], 1
+        while True:
+            status, result = call(source, '/channels/dataframe/preview', dict(name=name, page=page, page_size=100))
+            assert status == 200, result
+            rows.extend(row[0] for row in result['data'])
+            if len(rows) == result['rows']:
+                return rows
+            assert result['data'] and len(rows) < result['rows'], result
+            page += 1
+
+    def compute(snapshot, rule, query, **paging):
+        workflow = [dict(type='filter', filters=[rule]), dict(type='view', query=[query])]
+        status, result = call(visual, '/api/visualization/compute',
+                              dict(request_id=str(uuid.uuid4()), source_id=source_id,
+                                   snapshot_id=snapshot['snapshot_id'], schema_revision=snapshot['schema_revision'],
+                                   workflow_version='graphic-walker-0.5.3', detail_mode='complete',
+                                   workflow=dict(workflow=workflow, **paging)))
+        assert status == 200 and result['snapshot_id'] == snapshot['snapshot_id'], result
+        return result['rows']
+
+    def check(snapshot, rows, condition, rule, match):
+        expected = [key for key, value in rows if match(value)]
+        clause = ' FROM dataframe.comparable WHERE ' + condition
+        execute('SELECT row_id' + clause + ' INTO dataframe.matched_ids')
+        execute('SELECT COUNT(*) AS n' + clause + ' INTO dataframe.matched_total')
+        total = compute(snapshot, rule, dict(op='aggregate', groupBy=[], measures=[
+            dict(field='*', agg='count', asFieldKey='n')]))
+        assert preview('matched_total') == [total[0]['n']] == [len(expected)], condition
+        ids = []
+        for offset in range(0, len(expected), 100):
+            page = compute(snapshot, rule, dict(op='raw', fields=['f0']), limit=100, offset=offset)
+            ids.extend(row['f0'] for row in page)
+        assert preview('matched_ids') == ids == expected, condition
+
+    execute('SELECT * FROM sqlite.local.filter_rows ORDER BY row_id INTO dataframe.comparable')
+    source_id = dataframe_source(visual, 'dataframe.comparable')
+    original = acquire(visual, source_id)
+    assert original['row_count'] == len(sample) > 100
+    ge = dict(fid='f1', rule=dict(type='comparison', op='gte', value=2))
+    members = dict(fid='f1', rule=dict(type='one of', value=[1, 3]))
+    missing = dict(fid='f1', rule=dict(type='is null'))
+    combined = dict(op='or', filters=[dict(op='and', filters=[ge, members]), missing])
+    for case in [('value >= 2', ge, lambda v: v is not None and v >= 2),
+                 ('value IN (1, 3)', members, lambda v: v in (1, 3)),
+                 ('value IS NULL', missing, lambda v: v is None),
+                 ('(value >= 2 AND value IN (1, 3)) OR value IS NULL', combined, lambda v: v in (3, None))]:
+        check(original, sample, *case)
+    execute('SELECT * FROM sqlite.local.filter_rows WHERE row_id <= 8 ORDER BY row_id INTO dataframe.comparable')
+    assert count_rows(visual, source_id, original) == len(sample)
+    source_id = dataframe_source(visual, 'dataframe.comparable')
+    replacement = acquire(visual, source_id)
+    assert replacement['snapshot_id'] != original['snapshot_id'] and replacement['row_count'] == 8
+    check(replacement, sample[:8], 'value >= 2', ge, lambda v: v is not None and v >= 2)
+    passed('paged row ids and counts agree on each snapshot, including replacement')
+
+
 def main():
     # Default source artifacts and configurations must already describe the data plane.
     for artifact in ('flowsql', 'libflowsql_catalog.so', 'libflowsql_visualization.so', 'exploration/manifest.json'):
@@ -152,8 +214,11 @@ def main():
     (dataframes / 'preview_only.csv').write_text('name,value\ngamma,3\n')
     (dataframes / 'unused.csv').write_text('name,value\nunread,9\n')
     (dataframes / 'overwrite.csv').write_text('')
+    sample = [(i, (1, 2, 3, None)[(i - 1) % 4]) for i in range(1, 521)]
     database = root / 'source.db'
     with sqlite3.connect(database) as connection:
+        connection.execute('CREATE TABLE filter_rows(row_id INTEGER, value INTEGER)')
+        connection.executemany('INSERT INTO filter_rows VALUES(?,?)', sample)
         connection.execute('CREATE TABLE samples(host TEXT, value INTEGER)')
         connection.executemany('INSERT INTO samples VALUES(?,?)', [('alpha', 1), ('beta', 2)])
     source_url = f'http://127.0.0.1:{port()}'
@@ -176,14 +241,16 @@ def main():
     with (root / 'core.log').open('w+') as core_log, (root / 'visual.log').open('w+') as visual_log:
         core = subprocess.Popen([str(output / 'flowsql'), '--role', 'all', '--plugins', core_plugins],
                                 cwd=root, env=env, stdout=core_log, stderr=core_log)
-        visual = subprocess.Popen([str(output / 'flowsql'), '--role', 'visualization', '--plugins',
-                                   visualization_plugins, '--option', visualization_options],
-                                  cwd=root, env=env, stdout=visual_log, stderr=visual_log)
+        children = [core]
         try:
             wait_ready(source_url, '/channels/dataframe/exploration/sources', core, core_log, 'core')
-            wait_ready(visual_url, '/api/visualization/capabilities', visual, visual_log, 'visualization')
             assert shared.is_dir() and (shared.stat().st_mode & 0o077) == 0, oct(shared.stat().st_mode)
             assert (shared / '.owner.lock').exists()
+            visual = subprocess.Popen([str(output / 'flowsql'), '--role', 'visualization', '--plugins',
+                                       visualization_plugins, '--option', visualization_options],
+                                      cwd=root, env=env, stdout=visual_log, stderr=visual_log)
+            children.insert(0, visual)
+            wait_ready(visual_url, '/api/visualization/capabilities', visual, visual_log, 'visualization')
 
             status, listing = call(source_url, '/channels/dataframe')
             assert status == 200 and len(listing['channels']) == 4, listing
@@ -192,6 +259,11 @@ def main():
             status, generic = call(source_url, '/channels/dataframe/query', {})
             assert status == 200, generic
             assert all(item['schema'] == 'null' for item in generic if item['category'] == 'dataframe'), generic
+            status, selected = call(source_url, '/scheduler/batch/execute', dict(
+                sql='SELECT name FROM dataframe.restored WHERE value >= 2 AND value < 3 INTO dataframe.cold_filter'))
+            assert status == 200, selected
+            status, cold = call(source_url, '/channels/dataframe/preview', dict(name='cold_filter'))
+            assert status == 200 and cold['data'] == [['beta']], cold
             status, _ = call(source_url, '/scheduler/batch/execute',
                              dict(sql='SELECT * FROM dataframe.restored INTO dataframe.recovered_output'))
             assert status == 200
@@ -265,8 +337,9 @@ def main():
                                    dict(request_id=str(uuid.uuid4()), source_id=source_id))
             assert status in (404, 503), missing
             passed('source deletion keeps old snapshot and rejects recapture')
+            check_snapshot_filters(source_url, visual_url, sample)
         finally:
-            stop([visual, core])
+            stop(children)
         assert not [name for name in shared.iterdir() if name.name != '.owner.lock'], list(shared.iterdir())
         passed('shutdown leaves no published objects')
 

@@ -7,6 +7,21 @@ list(FILTER DIR_SRCS EXCLUDE REGEX "test_pcap_upload_contract\\.cpp$")
 list(FILTER DIR_SRCS EXCLUDE REGEX "test_plugin_loader\\.cpp$")
 list(FILTER DIR_SRCS EXCLUDE REGEX "test_stream_config_contract\\.cpp$")
 
+# 只在独立测试目标中编译计数点，服务和其他测试继续使用原共享库。
+list(FILTER DIR_SRCS EXCLUDE REGEX "test_dataframe_filter\\.cpp$")
+add_executable(test_dataframe_filter test_dataframe_filter.cpp
+    ${CMAKE_SOURCE_DIR}/framework/core/dataframe.cpp
+    ${CMAKE_SOURCE_DIR}/framework/core/filter_expression.cpp
+    ${CMAKE_SOURCE_DIR}/framework/core/filter_binding.cpp
+    ${CMAKE_SOURCE_DIR}/framework/core/filter_executor.cpp)
+target_include_directories(test_dataframe_filter PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_dataframe_filter arrow rapidjson)
+target_link_libraries(test_dataframe_filter flowsql_common)
+target_compile_definitions(test_dataframe_filter PRIVATE FLOWSQL_TEST_FILTER_COUNTS)
+target_compile_options(test_dataframe_filter PRIVATE -UNDEBUG -include ${CMAKE_CURRENT_SOURCE_DIR}/filter_counts.h)
+set_target_properties(test_dataframe_filter PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_dataframe_filter COMMAND $<TARGET_FILE:test_dataframe_filter>)
+
 add_executable(${PROJECT_NAME} ${DIR_SRCS})
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_SOURCE_DIR})

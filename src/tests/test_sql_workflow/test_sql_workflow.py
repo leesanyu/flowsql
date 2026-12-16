@@ -48,6 +48,10 @@ def documentation():
     assert re.findall(r'^\| (C\d{2}) ', text, re.M) == [f'C{i:02}' for i in range(1, 6)]
     assert 'conditional_template' in text and '未执行真实网卡或 Broker' in text
     assert '结构示意' in text and '尖括号和花括号不是可复制的 SQL' in text
+    filters = text.split('### 判断 DataFrame 过滤结果\n', 1)[1].split('\n## ', 1)[0]
+    for phrase in ('value >= 2 AND value < 3', '零命中', 'completed', 'source_filter', 'SOURCE_FILTER_FAILED',
+                   'syntax failed', 'binding failed', 'execution failed'):
+        assert phrase in filters, phrase
 
     # Validate the guide's local destinations and fragments, plus the new entry links.
     links = [(GUIDE, target) for target in re.findall(r'\]\(([^)]+)\)', text)]
@@ -76,10 +80,11 @@ def documentation():
     vision = (REPO / 'docs/vision.md').read_text()
     for match in re.finditer(r'^```(?:sql|C\+\+|Python)\n', vision, re.M):
         assert '规划' in vision[max(0, match.start() - 150):match.start()], match.start()
-    for heading in ['### 基于模型的数据探索', '### 任务生命周期管理']:
-        section = vision[vision.index(heading):]
+    current, planned = vision.split('## 仍在规划的能力\n')
+    assert '[长期任务](durable-tasks.md)' in current and 'SELECT <projection> FROM <source>' in current
+    for heading in ['### 基于模型的数据探索', '### 规则检测与告警']:
+        section = planned.split(heading, 1)[1].split('\n### ', 1)[0]
         assert '规划' in section.split('```', 1)[0], heading
-    assert 'SELECT <projection> FROM <source>' in vision
     print(f'PASS G5: {len(records)} document requests match execution calls; '
           f'{len(links)} local links/fragments; executable and planning boundaries', flush=True)
 
@@ -268,6 +273,54 @@ def discovery(rt):
     print('PASS G1/G2: real directories, lazy metadata, activation and execution entry contracts', flush=True)
 
 
+def check_dataframe_filters(rt):
+    with sqlite3.connect(rt.root / 'work.db') as db:
+        db.execute('CREATE TABLE filter_rows(name TEXT, value INTEGER)')
+        db.executemany('INSERT INTO filter_rows VALUES(?,?)',
+                       [('first', 1), ('A AND B', 2), ('third', 3), ('missing', None)])
+
+    def execute(sql, expected_status='completed'):
+        result = rt.ok('/api/tasks/batch/execute', dict(mode='sync', sql_text=sql))
+        assert result['status'] == expected_status, result
+        return result
+
+    execute('SELECT * FROM sqlite.work.filter_rows ORDER BY rowid INTO dataframe.filter_rows')
+    where = ' FROM dataframe.filter_rows WHERE value >= 2 AND value < 3'
+    row = {'name': 'A AND B', 'value': 2}
+    for select, operator, target, expected in [
+        ('*', '', 'matched', row), ('name', '', 'names', {'name': 'A AND B'}),
+        ('*', ' USING builtin.passthrough', 'forwarded', row), ('COUNT(*) AS n', '', 'hits', {'n': 1}),
+    ]:
+        execute(f'SELECT {select}{where}{operator} INTO dataframe.{target}')
+        assert preview(rt, target) == [expected], target
+    execute("SELECT name FROM dataframe.filter_rows WHERE value IS NULL OR name = 'A AND B' INTO dataframe.nulls")
+    assert preview(rt, 'nulls') == [{'name': 'A AND B'}, {'name': 'missing'}]
+    print('PASS: Web detail, narrow projection, operator and count agree on nullable input', flush=True)
+
+    empty = execute('SELECT * FROM dataframe.filter_rows WHERE value > 99 INTO dataframe.no_hits')
+    detail = rt.ok('/api/tasks/result', dict(task_id=empty['task_id']))
+    assert detail['status'] == 'completed' and detail['rows'] == 0 and detail['cols'] == 2, detail
+    source = rt.ok('/api/channels/dataframe/preview', dict(name='filter_rows'))
+    target = rt.ok('/api/channels/dataframe/preview', dict(name='no_hits'))
+    assert target['rows'] == 0 and target['data'] == [], target
+    assert target['columns'] == source['columns'] and target['types'] == source['types'], target
+    execute('SELECT COUNT(*) AS n FROM dataframe.filter_rows WHERE value > 99 INTO dataframe.zero_count')
+    assert preview(rt, 'zero_count') == [{'n': 0}]
+
+    for name in ('filter_rows', 'no_hits'):
+        for condition, kind in [('value >= 2 garbage', 'syntax'), ('value >= 2 AND', 'syntax'),
+                                ('missing = 1', 'binding'), ("value = 'bad'", 'binding')]:
+            failed = execute(f'SELECT * FROM dataframe.{name} WHERE {condition} INTO dataframe.matched', 'failed')
+            saved = rt.ok('/api/tasks/result', dict(task_id=failed['task_id']))
+            for response in (failed, saved):
+                assert response['status'] == 'failed' and response['error_stage'] == 'source_filter', response
+                assert response['error_code'] == 'SOURCE_FILTER_FAILED', response
+                assert f'source-stage filter {kind} failed' in response['error'], response
+            assert saved['error'] == failed['error'], saved
+            assert preview(rt, 'matched') == [row]
+    print('PASS: empty results retain schema and invalid filters preserve the previous target', flush=True)
+
+
 def check_sqlite_metadata(rt):
     source = dict(type='sqlite', name='work', table='requests')
     info = rt.ok('/api/channels/database/describe', source)
@@ -382,6 +435,7 @@ def finite(rt):
     check_sqlite_binding(rt)
     check_sqlite_failures(rt)
     check_sqlite_calculations(rt)
+    check_dataframe_filters(rt)
     rt.upload('libflowsql_npm_basic.so')
     rt.upload('libflowsql_baseliner.so')
     request(rt, 'E01')

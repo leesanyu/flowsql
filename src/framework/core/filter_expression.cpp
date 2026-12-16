@@ -562,6 +562,9 @@ class FilterExpressionParser {
 bool ParseFilterExpression(const std::string& expression,
                            std::shared_ptr<FilterExpr>* output,
                            std::string* error) {
+#ifdef FLOWSQL_TEST_FILTER_COUNTS
+    ++testing::filter_counts.parses;
+#endif
     FilterExpressionParser parser(expression);
     return parser.Parse(output, error);
 }

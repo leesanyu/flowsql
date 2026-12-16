@@ -25,10 +25,23 @@
 
 ## 待办 Feature
 
-以下待办按当前评估的用户价值从高到低排列，均未启动。其他规划见[长远规划](#长远规划)。
+[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性和 SQLite 查询结果类型保真已完成。剩余 13 项先从原生查询到发布进度收拢五项框架职责，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
+| [ ] | 数据库原生查询边界 (`database-native-query`) | P1 | 让查询已登记数据库的用户使用源库支持的表达式，正常空白、别名和引号不改变执行结果，仍能将结果交给后续阶段。 | [规格](specs/feat-database-native-query.md) |
+| [ ] | 数据库普通聚合源端执行 (`database-aggregate-routing`) | P1 | 让单库汇总用户只取回源库计算的结果，减少明细搬运，并能区分数据库与跨来源统一计算的口径。 | [规格](specs/feat-database-aggregate-routing.md) |
+| [ ] | 算子执行与恢复策略声明 (`operator-execution-policy`) | P1 | 让多实体或持续算子的作者独立声明输出约束和恢复依据，调度器无需识别算子名称即可一致地校验、启动和恢复任务。 | [规格](specs/feat-operator-execution-policy.md) |
+| [ ] | 托管数据集元数据 (`managed-dataset-metadata`) | P1 | 让查询托管结果的用户在生产任务停止后仍可核对字段结构、实体和来源，新增专业算子无需修改数据库通道的识别逻辑。 | [规格](specs/feat-managed-dataset-metadata.md) |
+| [ ] | 数据集发布进度契约 (`published-dataset-progress`) | P1 | 让数据生产者按自身规则证明已提交的范围，下游可核验可读历史和完整时间桶，接入新生产者无需修改数据库通道。 | [规格](specs/feat-published-dataset-progress.md) |
+| [ ] | 数据流执行前预览 (`flow-execution-preview`) | P2 | 让工作台用户在提交前核对计算位置、数据搬运、阶段结构和恢复限制，识别会读取明细或占用整表内存的任务。 | [规格](specs/feat-flow-execution-preview.md) |
+| [ ] | 数据库间有界批量传输 (`database-batch-transfer`) | P2 | 让搬运大表的用户在包括源端驱动在内的内存预算下持续读写，遇到慢目标、取消或失败时能核对已提交、已回滚、未发送和结果未知的范围。 | [规格](specs/feat-database-batch-transfer.md) |
+| [ ] | 有限聚合直连算子 (`finite-aggregate-pipeline`) | P2 | 让分析者在一次提交中将 DataFrame 聚合或有限时间窗口的汇总结果交给相容算子，无需管理中间通道。 | [规格](specs/feat-finite-aggregate-pipeline.md) |
+| [ ] | 实时窗口通用化 (`stream-window-core`) | P2 | 让能提供分区进度的实时来源复用事件时间窗口，无需在解析器、调度器或窗口计算中增加来源专属判断，封窗结果和来源确认可核对。 | [规格](specs/feat-stream-window-core.md) |
+| [ ] | 窗口后算子组合 (`stream-window-pipeline`) | P2 | 让实时指标用户将封窗结果直接交给相容的无状态逐批算子，保留窗口身份和状态，变换与交付失败时可核对未确认范围。 | [规格](specs/feat-stream-window-pipeline.md) |
+| [ ] | 实时窗口直接写库 (`window-database-sink`) | P2 | 让需要持久化窗口指标的用户直接向数据库表交付结果，无需中间 Topic，写入未确认时可定位受影响范围。 | [规格](specs/feat-window-database-sink.md) |
+| [ ] | 非网络指标持续消费 (`published-metrics-poll`) | P2 | 让已有可靠发布依据的非网络指标生产者接入持续基线分析，消费端可按完整时间桶续算，接入时无需修改调度器、公共数据库逻辑或基线算法。 | [规格](specs/feat-published-metrics-poll.md) |
+| [ ] | 活动窗口检查点恢复 (`window-checkpoint-recovery`) | P2 | 让持续计算用户在中断后核验输入位点、未封窗状态与输出确认，能证明连续时续算，证据不足时保留待核对原因。 | [规格](specs/feat-window-checkpoint-recovery.md) |
 | [ ] | 规则检测与告警闭环 (`rule-detection-alerting`) | P2 | 让持续关注网络性能与安全异常的用户，将已有协议事实、统计或基线结果转化为可复用的检测条件与可追溯告警，并交付给使用者或外部系统，减少反复人工查询；当前聚焦检测、告警与结果交付的能力目标，后续再明确规则体系、告警生命周期、通知方式及集成范围。 | 待明确后创建 |
 | [ ] | 原始报文保存与调查 (`packet-evidence-investigation`) | P2 | 让网络调查用户能够从分析结果定位相关原始报文，复核会话与协议事实并取得调查所需证据；首期围绕已有 PCAP 与分析结果建立来源关联、按条件检索、证据回溯及导出路径，明确原始数据未保留、缺失或过期时的可用边界；实时滚动留包与存储策略后续作为独立能力规划。 | 待创建 |
 
@@ -69,6 +82,7 @@
 | [x] | Pipeline 与异步任务 (`pipeline-async`) | P1 | 支持多算子编排、异步执行、取消、超时和结构化诊断。 | [归档](archive/feat-pipeline-async.md) |
 | [x] | 流式运行时 (`stream-runtime`) | P2 | 提供流式通道、流式算子、共享 source 和 Group DAG 执行能力。 | [归档](archive/feat-stream-runtime.md) |
 | [x] | FlowSQL 阶段化过滤管线 (`stage-filter-pipeline`) | P0 | 支持 source 与每级 operator 输出的类型化 WHERE，以 Arrow 统一执行并允许 channel/operator 做精确谓词下推。 | [归档](archive/feat-stage-filter-pipeline.md) |
+| [x] | DataFrame 过滤一致性 (`dataframe-filter-consistency`) | P0 | 让查询明细和汇总的用户对同一条件得到相同的命中行，无法完整执行的条件明确失败，防止静默多算或漏算。 | [归档](archive/feat-dataframe-filter-consistency.md) |
 | [x] | SQLite 查询结果类型保真 (`sqlite-result-types`) | P1 | 让继续分析 SQLite 查询结果的用户保留表达式的实际数值类型，均值可直接参与后续计算，无法确定的类型有明确说明。 | [归档](archive/feat-sqlite-result-types.md) |
 | [x] | 流式算子时间驱动 (`stream-time-drive`) | P0 | 让实时有状态算子在暂时无包、持续繁忙及输出背压期间仍能获得版本化时间通知并按期维护；正常 EOF 单次终结且错误/取消不伪装成 EOF，使 `npm.basic` 可按最早截止时间驱动同一任务内全部已启用模块而不受当前观察结果影响。 | [归档](archive/feat-stream-time-drive.md) |
 | [x] | 配置资源通道 (`config-channel`) | P1 | 让需要跨任务复用静态规则、映射或字典的用户和算子不再绑定各自的本地配置目录；交付 JSON/YAML/XML 文件上传、具名配置通道、永久保存、重启恢复和不可变递增版本，消费者可用 `config.<name>@<revision>` 精确取得带格式、业务 Schema 与内容摘要的只读快照；不把配置通道作为普通 SQL 数据面或密钥管理系统。 | [归档](archive/feat-config-channel.md) |
@@ -193,6 +207,8 @@ native AF_XDP 零拷贝、DPDK 采集及跨进程接入继续维持 P3；表格�
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
+| [ ] | 批内新建 DataFrame 依赖 (`batch-dataframe-dependencies`) | P3 | 让需要保留中间表的分析者一次提交有依赖的有限语句，下游只读取本次成功发布的结果，失败时可定位未执行的步骤。 | [规格](specs/feat-batch-dataframe-dependencies.md) |
+| [ ] | 持续 Stream 任务组托管 (`durable-stream-groups`) | P3 | 让运维人员把已有持续 Stream 拓扑作为一项长期任务保存和启停，能核对组内失败与中断影响，避免留下失管节点。 | [规格](specs/feat-durable-stream-groups.md) |
 | [ ] | 探索成果保存与复用 (`exploration-workspace-persistence`) | P3 | 让数据探索用户主动将当前工作页保存到探索服务，换浏览器、换设备或服务重启后仍可从独立页或 Web 嵌入页打开同一方案，复用查询、参数和图表配置分析最新数据。来源或字段变化时明确提示，历史结果按需另行留档，保持探索独立访问与升级。 | [规格](specs/feat-exploration-workspace-persistence.md) |
 | [ ] | SQL 直接来源引用与通道简写 (`sql-source-shorthand`) | P3 | 让频繁切换采集环境的 SQL 用户直接引用执行节点可见的网卡，减少逐个登记通道的操作。现阶段沿用显式创建的具名通道。出现大量动态网卡、频繁切换环境或明确的零配置需求时，再评估能否在 NetAdapter 插件内轻量实现。 | 暂不立项 |
 | [ ] | 通用模型训练、评估与推理 (`model-lifecycle`) | P3 | 让需要流量分类、异常检测或模式识别的分析用户，将有价值的模型从训练和评估延续到保存、管理及重复推理，形成结果可追溯、可复用的分析能力；当前场景与契约尚需澄清，后续再确定算法范围和技术路线，不将已有 Baseline 模型能力等同通用模型平台。 | 待明确后创建 |

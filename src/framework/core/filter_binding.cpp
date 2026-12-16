@@ -392,6 +392,9 @@ class FilterBinder {
 FilterBindError BindFilterExpression(const std::shared_ptr<arrow::Schema>& schema,
                                      const std::shared_ptr<FilterExpr>& expression,
                                      std::shared_ptr<const BoundFilterExpr>* output, std::string* error) {
+#ifdef FLOWSQL_TEST_FILTER_COUNTS
+    ++testing::filter_counts.bindings;
+#endif
     if (output) output->reset();
     if (error) error->clear();
     if (!schema || !expression || !output) {

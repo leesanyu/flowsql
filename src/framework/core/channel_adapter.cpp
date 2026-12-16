@@ -141,8 +141,14 @@ int64_t ChannelAdapter::WriteFromDataFrame(IDataFrameChannel* df_in, IDatabaseCh
 
     // 从 DataFrame 通道读取数据
     DataFrame data;
-    if (df_in->Read(&data) != 0 || data.RowCount() == 0) {
-        if (error) *error = "no data to write";
+    if (df_in->Read(&data) != 0) {
+        if (error) *error = "DataFrame read failed";
+        return -1;
+    }
+    // 有结构的零行批次仍要向出口交付 Schema。
+    auto batch = data.ToArrow();
+    if (!batch) {
+        if (error) *error = "DataFrame schema unavailable";
         return -1;
     }
 
@@ -153,15 +159,6 @@ int64_t ChannelAdapter::WriteFromDataFrame(IDataFrameChannel* df_in, IDatabaseCh
             const char* detail = db->GetLastError();
             *error = (detail && detail[0]) ? detail : "CreateWriter failed for table: " + std::string(table);
         }
-        return -1;
-    }
-
-    // DataFrame → Arrow RecordBatch → IPC 序列化 → Writer
-    auto batch = data.ToArrow();
-    if (!batch) {
-        if (error) *error = "ToArrow conversion failed";
-        writer->Close(nullptr);
-        writer->Release();
         return -1;
     }
 

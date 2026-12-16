@@ -1,10 +1,5 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #ifndef _FLOWSQL_FRAMEWORK_INTERFACES_IDATAFRAME_H_
 #define _FLOWSQL_FRAMEWORK_INTERFACES_IDATAFRAME_H_
@@ -125,9 +120,9 @@ interface IDataFrame {
     virtual void Clear() = 0;
 
     /**
-     * @brief 按条件过滤当前数据框。
-     * @param condition 过滤条件表达式，例如 "column=value"、"column>value"。
-     * @return 0 表示成功，非 0 表示失败（如列不存在、表达式错误）。
+     * @brief 在当前结构上完整绑定 WHERE，原地保留谓词为 TRUE 的行。
+     * @param condition 非空条件表达式，例如 "age >= 18 AND name = 'Bob'"。
+     * @return 成功返回 0（含零行），失败返回 -1 并保留原数据。空表同样检查语法和类型。
      */
     virtual int Filter(const char* condition) = 0;
 };

@@ -48,6 +48,7 @@
 #include "framework/core/fan_in_stream_channel.h"
 #include "framework/core/fan_out_stream_channel.h"
 #include "framework/core/filter_binding.h"
+#include "framework/core/filter_executor.h"
 #include "framework/core/filter_expression.h"
 #include "framework/core/filter_planner.h"
 #include "framework/core/json_error_builder.h"
@@ -1953,20 +1954,6 @@ static std::string BuildQuery(const std::string& source_name, const SqlStatement
     return sql;
 }
 
-// --- 辅助：对 DataFrame 通道应用 WHERE 过滤 ---
-static std::shared_ptr<DataFrameChannel> ApplyDataFrameFilter(IDataFrameChannel* src, const std::string& where_clause,
-                                                              uint64_t seq) {
-    DataFrame data;
-    if (src->Read(&data) != 0 || data.RowCount() == 0) return nullptr;
-
-    if (data.Filter(where_clause.c_str()) != 0) return nullptr;
-
-    auto filtered = std::make_shared<DataFrameChannel>("_filter", std::to_string(seq));
-    filtered->Open();
-    filtered->Write(&data);
-    return filtered;
-}
-
 namespace {
 std::string PublicationJson(const ResultSinkReport& r, const std::string& target) {
     rapidjson::StringBuffer b;
@@ -2009,6 +1996,47 @@ std::shared_ptr<arrow::RecordBatch> ProjectResult(const std::shared_ptr<arrow::R
     }
     auto result = b->SelectColumns(indices);
     return result.ok() ? *result : nullptr;
+}
+
+// 来源只读一次。过滤绑定投影前的实际结构，算子需要整行，直接查询只复制输出列。
+int ReadDataFrameSource(IDataFrameChannel* src, const SqlStatement& stmt, DataFrame* frame, std::string* error) {
+    auto fail = [&](const std::string& detail) {
+        if (error) *error = detail;
+        return -1;
+    };
+    if (src->Read(frame)) return fail("source-stage DataFrame read failed");
+    auto batch = frame->ToArrow();
+    if (!stmt.where_clause.empty()) {
+        const auto schema = batch ? batch->schema() : nullptr;
+        auto filter = stmt.HasOperator() ? DataFrameFilter::Bind(schema, stmt.where_clause)
+                                         : DataFrameFilter::Bind(schema, stmt.where_clause, stmt.columns);
+        if (!filter.ok()) return fail(filter.status().message());
+        auto result = filter->Apply(batch);
+        if (!result.ok()) return fail(result.status().message());
+        batch = std::move(*result);
+    } else {
+        batch = ProjectResult(batch, stmt.columns);
+        if (!batch) return fail("DataFrame projection requires existing direct columns");
+    }
+    if (!stmt.HasOperator() && std::any_of(stmt.column_aliases.begin(), stmt.column_aliases.end(),
+                                           [](const auto& alias) { return !alias.empty(); })) {
+        auto fields = batch->schema()->fields();
+        for (size_t i = 0; i < stmt.column_aliases.size(); ++i)
+            if (!stmt.column_aliases[i].empty()) fields[i] = fields[i]->WithName(stmt.column_aliases[i]);
+        batch = arrow::RecordBatch::Make(arrow::schema(fields, batch->schema()->metadata()), batch->num_rows(),
+                                         batch->columns());
+    }
+    frame->FromArrow(std::move(batch));
+    return 0;
+}
+
+std::shared_ptr<DataFrameChannel> ApplyDataFrameFilter(IDataFrameChannel* src, const SqlStatement& stmt, uint64_t seq,
+                                                       std::string* error) {
+    DataFrame data;
+    if (ReadDataFrameSource(src, stmt, &data, error)) return nullptr;
+    auto filtered = std::make_shared<DataFrameChannel>("_filter", std::to_string(seq));
+    if (filtered->Open() || filtered->Write(&data)) return nullptr;
+    return filtered;
 }
 }  // namespace
 int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement& stmt,
@@ -2124,13 +2152,20 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             }
         }
     }
-    int create = ENOTSUP;
-    if (querier_)
-        querier_->Traverse(IID_RESULT_SINK_FACTORY, [&](void* p) {
-            create = static_cast<IResultSinkFactory*>(p)->CreateWriter({1, stmt.dest, NextStreamTaskId()}, &writer);
-            return create == ENOTSUP ? 0 : -1;
-        });
-    if (create || !writer) return finish_response(create ? create : EIO, "failed");
+    auto create_writer = [&] {
+        int create = ENOTSUP;
+        if (querier_)
+            querier_->Traverse(IID_RESULT_SINK_FACTORY, [&](void* p) {
+                create = static_cast<IResultSinkFactory*>(p)->CreateWriter({1, stmt.dest, NextStreamTaskId()}, &writer);
+                return create == ENOTSUP ? 0 : -1;
+            });
+        return create ? create : (writer ? 0 : EIO);
+    };
+    // 有限表的来源条件必须在创建出口前完整执行，包括算子链的前置过滤。
+    const bool defer_writer = dataframe && !stmt.where_clause.empty();
+    if (!defer_writer) {
+        if (int rc = create_writer()) return finish_response(rc, "failed");
+    }
     struct WakeGuard {
         std::shared_ptr<BlockTransformRunControl> c;
         ~WakeGuard() {
@@ -2165,7 +2200,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         if (control->cancel_requested.load()) return finish_response(0, "cancelled");
         return finish_response(rc, rc ? "failed" : "stopped");
     }
-    bind_writer();
+    if (!defer_writer) bind_writer();
     int rc = 0;
     bool stopped = false;
     std::string upstream_error;
@@ -2241,10 +2276,23 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                                               stmt, &rows, &upstream_error, &contract_checks);
                 if (!rc) rc = result.Read(&snapshot);
             } else {
-                rc = dataframe->Read(&snapshot);
-                if (!rc && !stmt.where_clause.empty()) rc = snapshot.Filter(stmt.where_clause.c_str());
+                rc = ReadDataFrameSource(dataframe, stmt, &snapshot, &upstream_error);
             }
-            auto batch = rc ? nullptr : ProjectResult(snapshot.ToArrow(), stmt.columns);
+            if (defer_writer) {
+                if (rc) {
+                    if (upstream_error.rfind("source-stage filter ", 0) == 0) {
+                        rsp = BuildExecutionErrorJson(upstream_error, "SOURCE_FILTER_FAILED", "source_filter");
+                        return error::INTERNAL_ERROR;
+                    }
+                    fallback.code = "SINK_UPSTREAM_FAILED";
+                    fallback.stage = "sink_deliver";
+                    return finish_response(rc, "failed");
+                }
+                if (int create = create_writer()) return finish_response(create, "failed");
+                bind_writer();
+            }
+            auto batch = rc ? nullptr : snapshot.ToArrow();
+            if (!operators.empty()) batch = ProjectResult(batch, stmt.columns);
             if (!rc) rc = batch ? writer->Open(batch->schema()) : EINVAL;
             if (!rc && !(control && control->stop_requested.load())) rc = writer->Write(batch);
             stopped = control && control->stop_requested.load();
@@ -2329,7 +2377,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         rc = writer->Finish();
         return finish_response(rc, rc ? "failed" : (stopped ? "stopped" : "completed"));
     } catch (...) {
-        writer->Cancel();
+        if (writer) writer->Cancel();
         return finish_response(EIO, "failed", "SINK_UPSTREAM_FAILED");
     }
 }
@@ -2444,17 +2492,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         if (!src || !dst) return -1;
 
         DataFrame frame;
-        if (src->Read(&frame)) return -1;
-        if (!stmt.where_clause.empty() && frame.Filter(stmt.where_clause.c_str())) return -1;
-        auto batch = ProjectResult(frame.ToArrow(), stmt.columns);
-        if (!batch) {
-            if (error) *error = "DataFrame projection requires existing direct columns";
-            return -1;
-        }
-        auto fields = batch->schema()->fields();
-        for (size_t i = 0; i < stmt.column_aliases.size(); ++i)
-            if (!stmt.column_aliases[i].empty()) fields[i] = fields[i]->WithName(stmt.column_aliases[i]);
-        frame.FromArrow(arrow::RecordBatch::Make(arrow::schema(fields), batch->num_rows(), batch->columns()));
+        if (ReadDataFrameSource(src, stmt, &frame, error)) return -1;
         return dst->Write(&frame);
     }
 
@@ -2466,7 +2504,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
 
         // DataFrame + WHERE → 先过滤再写入
         if (!stmt.where_clause.empty()) {
-            auto filtered = ApplyDataFrameFilter(src, stmt.where_clause, ++tmp_channel_seq_);
+            auto filtered = ApplyDataFrameFilter(src, stmt, ++tmp_channel_seq_, error);
             if (!filtered) return -1;
             int64_t rows = ChannelAdapter::WriteFromDataFrame(filtered.get(), dst, table.c_str(), error);
             if (rows_affected) *rows_affected = rows;
@@ -2482,16 +2520,8 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         auto* dst = dynamic_cast<IStreamChannel*>(sink);
         if (!src || !dst) return -1;
 
-        IDataFrameChannel* payload_src = src;
-        std::shared_ptr<DataFrameChannel> filtered;
-        if (!stmt.where_clause.empty()) {
-            filtered = ApplyDataFrameFilter(src, stmt.where_clause, ++tmp_channel_seq_);
-            if (!filtered) return -1;
-            payload_src = filtered.get();
-        }
-
         DataFrame data;
-        if (payload_src->Read(&data) != 0) return -1;
+        if (ReadDataFrameSource(src, stmt, &data, error)) return -1;
         if (rows_affected) *rows_affected = data.RowCount();
 
         if (data.RowCount() == 0) {
@@ -2618,7 +2648,7 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             auto* df_src = dynamic_cast<IDataFrameChannel*>(single);
             if (!df_src) return -1;
 
-            tmp_in = ApplyDataFrameFilter(df_src, stmt.where_clause, ++tmp_channel_seq_);
+            tmp_in = ApplyDataFrameFilter(df_src, stmt, ++tmp_channel_seq_, error);
             if (!tmp_in) return -1;
 
             stage_input_holder.clear();

@@ -217,6 +217,76 @@ int main() {
         auto execute = [&](const std::string& sql, int expected = error::OK) {
             return Call(loader, "/scheduler/batch/execute", Sql(sql), expected);
         };
+        Call(loader, "/operators/activate", R"({"name":"builtin.passthrough"})");
+        for (int rows : {0, 3}) {
+            DataFrame input;
+            input.FromArrow(original.ToArrow()->Slice(0, rows));
+            assert(channel->Write(&input) == 0);
+            const int before = factory.created;
+            for (const auto& [condition, reason] :
+                 std::vector<std::pair<std::string, std::string>>{{"value >= 2 garbage", "syntax"},
+                                                                  {"value >= 2 AND", "syntax"},
+                                                                  {"missing = 1", "binding"},
+                                                                  {"value = 'bad'", "binding"}}) {
+                for (const auto& target :
+                     {" INTO kafka.alerts", " USING builtin.passthrough INTO kafka.alerts", " INTO dataframe.input",
+                      " USING builtin.passthrough INTO dataframe.absent"}) {
+                    auto failure =
+                        execute("SELECT * FROM dataframe.input WHERE " + condition + target, error::INTERNAL_ERROR);
+                    assert(failure["error_stage"] == "source_filter");
+                    assert(std::string(failure["error"].GetString()).find("source-stage filter " + reason) == 0);
+                    assert(factory.created == before && factory.session->messages.empty());
+                    assert(registry->Get("input") == channel && !registry->Get("absent"));
+                    DataFrame snapshot;
+                    assert(channel->Read(&snapshot) == 0 && snapshot.ToArrow() == input.ToArrow());
+                }
+            }
+            execute("SELECT * FROM dataframe.input WHERE value > 99 USING builtin.passthrough INTO dataframe.empty");
+            DataFrame empty;
+            auto output = std::dynamic_pointer_cast<IDataFrameChannel>(registry->Get("empty"));
+            assert(output && output->Read(&empty) == 0 && empty.RowCount() == 0);
+            assert(empty.ToArrow() && empty.ToArrow()->schema()->Equals(*input.ToArrow()->schema(), true));
+        }
+        auto wide = original.ToArrow();
+        auto metadata = arrow::key_value_metadata({"description"}, {"名称"});
+        arrow::StringBuilder names;
+        assert(names.AppendValues({"first", "A AND B", "last"}).ok());
+        wide = wide->AddColumn(3, arrow::field("name", arrow::utf8(), true, metadata), names.Finish().ValueOrDie())
+                   .ValueOrDie();
+        while (wide->num_columns() < 16) {
+            const int i = wide->num_columns();
+            wide = wide->AddColumn(i, arrow::field("extra" + std::to_string(i), arrow::int64()), wide->column(0))
+                       .ValueOrDie();
+        }
+        wide = wide->ReplaceSchemaMetadata(metadata);
+        DataFrame wide_frame;
+        wide_frame.FromArrow(wide);
+        assert(channel->Write(&wide_frame) == 0);
+        const std::string from = " FROM dataframe.input WHERE value >= 15 AND value < 25";
+        const auto read = [&](const char* name) {
+            auto table = std::dynamic_pointer_cast<IDataFrameChannel>(registry->Get(name));
+            DataFrame result;
+            assert(table && table->Read(&result) == 0 && result.ToArrow());
+            return result.ToArrow();
+        };
+        execute("SELECT *" + from + " INTO dataframe.all_fields");
+        execute("SELECT name AS label" + from + " INTO dataframe.narrow");
+        execute("SELECT *" + from + " USING builtin.passthrough INTO dataframe.passed");
+        const auto full = read("all_fields"), narrow = read("narrow");
+        assert(full->Equals(*wide->Slice(1, 1), true) && read("passed")->Equals(*full, true));
+        assert(narrow->num_columns() == 1 && narrow->schema()->field(0)->name() == "label");
+        assert(narrow->schema()->field(0)->metadata()->Equals(*metadata) &&
+               narrow->schema()->metadata()->Equals(*metadata));
+        assert(narrow->column(0)->Equals(full->GetColumnByName("name")));
+        execute("SELECT *" + from + " INTO kafka.alerts");
+        assert(factory.session->messages.size() == 1);
+        assert(Parse(factory.session->messages.front().value)["data"].MemberCount() == 16);
+        factory.Reset();
+        execute("SELECT name AS label FROM dataframe.input WHERE value > 99 INTO sqlite.local.no_matches");
+        execute("SELECT * FROM sqlite.local.no_matches INTO dataframe.written");
+        const auto empty = read("written");
+        assert(empty->num_rows() == 0 && empty->num_columns() == 1 && empty->schema()->field(0)->name() == "label");
+        assert(read("input") == wide && channel->Write(&original) == 0);
         auto result = execute("SELECT id, revision FROM dataframe.input WHERE value >= 15 INTO kafka.alerts");
         assert(result["rows_affected"].GetUint64() == 2 && factory.session->drains == 1);
         assert(factory.session->messages.size() == 2);

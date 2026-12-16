@@ -43,7 +43,7 @@ INTO dataframe.large_udp;
 
 | 执行路径 | 可以怎样过滤 |
 | --- | --- |
-| DataFrame 普通直读、投影 | 使用单字段与字面量的简单比较，如 `amount >= 100`。不要拼接多个条件 |
+| DataFrame 明细、字段投影、转发和算子输入 | 按来源表的完整结构执行类型化过滤。筛选字段可以不出现在 `SELECT` 中，算子接收命中行的全部字段 |
 | 统一聚合、结构化 Kafka 窗口 | 分组前执行类型化过滤。过滤掉的事件不推进窗口水位 |
 | 支持过滤的单个块来源 | 按来源结构绑定类型。可精确下推的条件交给来源执行，其余在本地过滤，保留相同的行和顺序 |
 | 提供可绑定输出结构的块转换算子 | 可在每个支持的算子后使用类型化条件。普通表算子和终端流算子没有这项通用能力 |
@@ -63,6 +63,29 @@ INTO dataframe.large_udp;
 | 领域条件 | `timestamp_ns >= TIMESTAMP '2026-09-08T01:30:00Z'`、`port(443)` | 仅限注册了相应类型或布尔函数的来源，见 [PCAP 过滤](npm.md#pcap-离线过滤) |
 
 只有结果为真的行会通过，假和未知值都被排除。未知字段、未知函数、无效字面量和不兼容类型会报错。通用类型化表达式不支持 `LIKE`、正则、算术、位运算、数组下标、子查询或连续比较。区间可写为 `amount >= 10 AND amount < 20`。
+
+### 判断 DataFrame 过滤结果
+
+例如，表 `dataframe.samples` 有 `name` 和 `value` 两列，`value` 依次为 `1`、`2`、`3`、`NULL`。下面的查询只返回第二行的名称。将 `name` 换成 `COUNT(*) AS n`，在同一份输入上会得到 `1`。
+
+```sql
+SELECT name FROM dataframe.samples
+WHERE value >= 2 AND value < 3
+INTO dataframe.matched;
+```
+
+提交后用 `task_id` 向 `POST /api/tasks/result` 查询任务状态。即使来源表为空，系统也会检查完整条件和字段类型。
+
+- **零命中**时，明细任务的 `status` 为 `completed`，`rows` 为 `0`，结果保留所选字段和类型。无分组的 `COUNT(*)` 会返回一行，计数为 `0`。
+- **普通 DataFrame 来源过滤失败**时，`status` 为 `failed`，`error_stage` 为 `source_filter`，`error_code` 为 `SOURCE_FILTER_FAILED`。该语句不会写入出口、创建目标表或替换已有结果。可根据 `error` 中的提示定位原因。
+
+| 错误提示 | 如何处理 |
+| --- | --- |
+| `syntax failed` | 检查多余文本或缺少的条件。例如 `value >= 2 garbage` 和末尾悬空的 `AND` 都会失败 |
+| `binding failed` | 核对来源字段名和类型。数值比较用 `value = 2`，文本比较用 `name = 'A AND B'` |
+| `execution failed` | 条件已通过检查，实际计算失败。查看错误中的字段类型和计算原因，核对来源表结构与数据 |
+
+聚合查询沿用 `aggregate_parse`、`aggregate_bind`、`aggregate_filter` 等阶段提示。
 
 ## 有限数据聚合与时间窗口
 

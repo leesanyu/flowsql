@@ -1079,6 +1079,40 @@ void test_filter_mask_evaluation() {
 // ============================================================
 // Test 7.4: packet RecordBatch filtering and data invariants
 // ============================================================
+void test_dataframe_source_filter() {
+    for (int count : {0, 3}) {
+        DataFrame frame;
+        frame.SetSchema({{"value", DataType::INT32, 0, "计数"}, {"name", DataType::STRING, 0, "名称"}});
+        for (int i = 1; i <= count; ++i) assert(frame.AppendRow({i, std::to_string(i)}) == 0);
+        const auto original = frame.ToArrow();
+        for (const auto& [condition, stage] :
+             std::vector<std::pair<std::string, std::string>>{{"value >= 2 garbage", "syntax"},
+                                                              {"value >= 2 AND", "syntax"},
+                                                              {"unknown = 1", "binding"},
+                                                              {"value = '2'", "binding"},
+                                                              {"name = Bob", "binding"}}) {
+            const auto filter = DataFrameFilter::Bind(original->schema(), condition);
+            assert(!filter.ok());
+            assert(filter.status().message().find("source-stage filter " + stage + " failed:") == 0);
+            assert(frame.Filter(condition.c_str()) == -1);
+            assert(frame.ToArrow() == original);
+        }
+        assert(frame.Filter("value >= 2 AND value < 3") == 0);
+        assert(frame.RowCount() == (count ? 1 : 0));
+        if (count) assert(std::get<std::string>(frame.GetRow(0)[1]) == "2");
+        assert(frame.Filter("value > 9") == 0);
+        assert(frame.RowCount() == 0 && frame.ToArrow()->schema()->Equals(*original->schema(), true));
+        assert(frame.GetSchema()[1].description == "名称" && original->num_rows() == count);
+
+        const auto filter = DataFrameFilter::Bind(original->schema(), "value > 0");
+        assert(filter.ok());
+        const auto mismatch = filter->Apply(*original->SelectColumns({1, 0}));
+        assert(!mismatch.ok() && mismatch.status().message().find("source-stage filter execution failed:") == 0);
+    }
+    DataFrame unavailable;
+    assert(unavailable.Filter("value = 1") == -1);
+}
+
 void test_filter_record_batch() {
     printf("[TEST] packet RecordBatch filtering...\n");
 
@@ -4472,6 +4506,7 @@ int main(int argc, char* argv[]) {
     test_filter_expression_parser();
     test_filter_schema_binding();
     test_filter_mask_evaluation();
+    test_dataframe_source_filter();
     test_filter_record_batch();
     test_block_filter_stage();
     test_block_transform_pipeline_runner();

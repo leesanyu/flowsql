@@ -31,6 +31,143 @@ T1、T2、T3 全部完成。只移动本特性规格文件，更新本工作台�
 
 规格检查通过。51 个非空行，三个任务均待办，4 处链接、需求池和聚合路由的反向引用、预算及性能条款、空白和修改范围均已核对。原分析样本位于 `evidence/sqlite-result-types/reader-analysis/`（本地未入库），仅用于设计对照。实施前需保存未修改的真实读取器作为基线。本轮未构建、未执行产品测试或性能验收，未提交。
 
+## 上次已完成 · DataFrame 过滤一致性
+
+2026-12-16，[本特性](archive/feat-dataframe-filter-consistency.md)已通过验收并归档，WIP = 0。只改普通有限 DataFrame 来源过滤及其调用方、测试、说明。排除语法扩展、数据库方言、报文与流窗口、探索协议、`IN` 优化和页面调整。不提交。
+
+### 已完成 · 整体验收和归档（25 分钟）
+
+T1、T2、T3 已全部验收。`final-build.log` 构建通过，`final-doctor.log` 三库原生查询就绪。`20261216T052601Z-61782e5f` 的选中、执行和通过清单均为 11 个测试与 6 个环境检查，失败、跳过、未执行均为 0。`final-summary-check.log` 核对源码和产物前后摘要一致，`final-static.log` 记录格式、版权和 Python 检查。规格移入归档，需求池条目归入已完成能力并同步待办数量，有限聚合直连算子的前置链接已更新。未执行未选模块或真实 Kafka 测试，未提交。
+
+验证 T1 至 T3 的完整契约，允许工作台、`tasks/specs/feat-dataframe-filter-consistency.md` 及其同名归档文件、`tasks/product_backlog.md` 对应行和 `tasks/specs/feat-finite-aggregate-pipeline.md` 的前置链接。只移动本规格文件。既有隔离测试项目及证据缓存沿用 T1，其他规划和目录不动。失败则查明后留在对应任务修复，全部通过才归档并停止。
+
+原生复用各切片已编译产物，补建 `cmake --build build --target test_operator_contract_execution test_catalog_lazy_loading test_database -j8`。`OUT=evidence/dataframe-filter-consistency/implementation`，`export FLOWSQL_TEST_CONFIG="$PWD/$OUT/environment.json"`。用 `tools/test.sh doctor --location native --filter '^test_database$' --jobs 1` 复核独立项目三库驱动，再运行 `tools/test.sh all --location native --filter '^(test_dataframe_filter|test_framework|test_database|test_scheduler_e2e|test_kafka_sink_scheduler|test_task_result_execution|test_operator_contract_execution|test_sql_workflow_docs|test_sql_workflow_finite|test_visualization_dataframe_native|test_catalog_lazy_loading)$' --jobs 1`。
+
+选中框架解析、绑定、掩码及复制计数，数据库调用方，调度转发、模拟发布和算子原通道身份，任务结果与用户说明，真实 Web、冷加载及同快照探索。除三库外均用清单原生本机插件、端口、内存、临时 SQLite、CSV 和共享目录及声明的资源锁。无需真实 Kafka、镜像或页面验收。核对摘要的选中、执行、通过清单和源码及产物前后摘要。`git diff --check`、`git diff -U0 -- src | clang-format-diff -p1 -style file`、新增 C++ 文件 `clang-format --dry-run --Werror`、Python AST、版权、链接、规格尺寸、任务与范围检查。只审查本次增量。
+
+### 已完成 · T3 任务反馈与用户说明（20 分钟）
+
+普通来源过滤的 Web 同步响应及 `/api/tasks/result` 约定为零命中 `completed` 且有列，失败 `failed`、`source_filter`、`SOURCE_FILTER_FAILED`，明示 syntax、binding 或 execution，旧目标不变。先写 Web 和任务插件断言，再同步过滤说明。以当前 Arrow 可绑定但没有相等计算内核的半精度字段验证实际执行失败。沿用原有任务字段，不调整通用任务协议、聚合错误或页面。
+
+允许工作台、规格、`src/tests/test_sql_workflow/test_sql_workflow.py`、`src/tests/test_task/test_task_result_execution.cpp`、`docs/sql-workflow.md`。原生执行 `cmake --build build --target test_task_result_execution -j8`，`ctest --test-dir build -R '^(test_task_result_execution|test_sql_workflow_docs|test_sql_workflow_finite)$' --output-on-failure`，复用 T2 Web 产物、运行时清单声明的本地插件、SQLite、临时文件和资源锁，无额外外部依赖。沿用格式、范围和错误闸门，核对完成后冻结整体验收。
+
+`t3-build.log` 构建成功。首次运行 Web 与任务通过，必验文档测试仍查找已删除的规划标题“任务生命周期管理”。依据当前 `docs/vision.md` 核对长期任务已可用、两项规划各自标注，并增加过滤说明断言。`t3-ctest-confirmed.log` 6/6 通过，覆盖空结果结构、零计数、空表及非空表八次非法提交、真实计算错误、任务详情和原结果保留。格式检查无差异。
+
+### 已完成 · T2 Web 实表与同快照探索对照（20 分钟）
+
+允许工作台、规格、`src/tests/test_sql_workflow/test_sql_workflow.py` 和 `src/tests/test_visualization/test_dataframe_native.py`。在原生 Web 任务入口执行四种查询，回读实际命名表。对照同一来源的分页明细、计数与探索快照，覆盖冷加载及替换后的新旧快照隔离。不改探索协议或页面。沿用两个现有测试和运行时清单的原生 SQLite、临时目录、HTTP、本地共享目录、插件及资源锁，无外部数据库。`cmake --build build --target sql_workflow_runtime flowsql_visualization -j8`，`tools/test.sh integration --location native --filter '^(test_sql_workflow_finite|test_visualization_dataframe_native)$' --jobs 1`。原有格式与范围检查继续，测试脚本用 Python AST 检查。通过后勾选 T2，转 T3 任务状态及说明。
+
+Web 运行时已编好，探索构建仍在独立的 npm 安装环节。先用 `ctest --test-dir build -R '^test_sql_workflow_finite$' --output-on-failure` 提前核对同一 Web 夹具及完整目标表读回，沿用标准包装和环境检查，构建结束后仍按冻结清单复验。
+
+Web 提前检查 2/2。探索服务源码未改，构建仍在安装静态资源依赖，先用已有探索产物和新调度器执行 `ctest --test-dir build -R '^test_visualization_dataframe_native$' --output-on-failure` 定位分页或冷加载问题。此轮只作快速反馈，最终验收仍用本次构建的产物。
+
+构建成功。首轮联合测试 `20261216T051437Z-73432c9a` 在获取快照时报告数据面未配置。探索客户端初始化时校验共享目录，改为先等源端就绪并核对目录权限和锁，再启动探索。复验探索 2/2，联合 `20261216T051858Z-0bf97c7c` 4/4 无跳过，AST 和空白通过。Web 实表、冷加载及 520 行分页对照通过，替换后分别核对旧快照 520 行和新快照 8 行。
+
+独立问题留给 DataFrame 预览显示。`catalog_plugin.cpp` 普通预览调用 `GetRow`，`dataframe.cpp` 的 `ExtractValue` 将空值转成类型默认值。可预览含 NULL 的整数字段核查。这里按非空行标识、`IS NULL` 和实际 Arrow 数组验收过滤，未改展示。
+
+### 已完成 · T2 调度投影与完整交付（25 分钟）
+
+按输出列执行直接查询与转发，保留别名和元数据，算子仍接收全列。`ChannelAdapter::WriteFromDataFrame` 的零行短路会把已知结构的空结果变成失败，关系写入器本身按 Schema 建表并接受空批。因此同步修改该适配入口并验证真实 SQLite 空表及原有转发，不改数据库驱动。允许工作台、规格、`src/services/scheduler/scheduler_stream_executor.cpp`、`src/framework/core/channel_adapter.cpp`、`src/tests/test_kafka_result_sink/test_kafka_sink_scheduler.cpp`。原生 `cmake --build build --target test_scheduler_e2e -j8` 构建调度器及共用插件，随后 `cmake --build build --target test_kafka_sink_scheduler/fast test_framework/fast -j8` 使用已构建依赖，`tools/test.sh unit --filter '^(test_framework|test_kafka_sink_scheduler|test_scheduler_e2e)$' --jobs 1`。覆盖变更适配层、模拟发布、算子输入和调度转发。临时目录、原生插件、SQLite、本机端口、内置报文夹具，不连接外部服务。格式、范围和失败闸门同前，结果全绿后转到 Web 和探索验收。
+
+T2 调度切片完成。`t2-scheduler-build.log`、`t2-scheduler.log`，摘要 `20261216T050403Z-f13123bc` 3/3 无跳过。全列发布、直通、别名和说明保留、SQLite 空表回读、调度回归通过。格式和空白通过。
+
+### 已完成 · T2 列式执行与直接投影（25 分钟）
+
+先冻结 `DataFrameFilter::Bind(schema, condition, columns)`，空列清单代表整行。执行测试计数真实的解析、绑定、掩码、复制列和 DataFrame 逐行访问，验证两批复用、16 列窄投影和乱序 NULL 数据与聚合逐行对照。只在测试目标编译计数，生产不加回调或计时阈值。允许本工作台、`src/framework/core/{filter_executor.h,filter_executor.cpp,filter_expression.cpp,filter_binding.cpp,dataframe.cpp}`、`src/tests/test_framework/{CMakeLists.txt,filter_counts.h,test_dataframe_filter.cpp}`。根目录 `cmake -B build src`、`cmake --build build --target test_dataframe_filter test_framework -j8`、`tools/test.sh unit --filter '^(test_dataframe_filter|test_framework)$'`。仅原生内存夹具，无外部依赖。沿用范围、格式和错误闸门，检查点通过后再切到 T2 调度和数据库零行交付。
+
+T2 执行器完成。首次构建早于 CMake 生成结束，生成完成后重跑成功。`t2-configure.log`、`t2-built.log`、`t2-core.log` 摘要 `20261216T045713Z-18615387` 2/2 无跳过。两批解析/绑定/掩码为 1/1/2，逐行取值和追加均 0。掩码仅复制 name，整行为 16 列，含 NULL 和 AND 文本的乱序样本逐行匹配聚合掩码。格式、空白通过。
+
+### 已完成 · T1 调度入口与失败隔离（25 分钟）
+
+在真实来源读取后统一调用 `DataFrameFilter::Bind`、`Apply`。错误归入 `source_filter`，在算子工作、注册与出口交付前失败，兼顾已声明算子的原通道身份检查。不扩展原来不支持 WHERE 的路径。允许本工作台、本规格、`src/services/scheduler/{scheduler_stream_executor.cpp,scheduler_routes.cpp}`、`src/tests/test_kafka_result_sink/test_kafka_sink_scheduler.cpp`。先用已有工厂、通道和临时 SQLite 验证写入器零创建、无新表、原对象不变与空表成功，再接通调度。原生执行 `cmake --build build --target test_kafka_sink_scheduler -j8`、`tools/test.sh unit --filter '^test_kafka_sink_scheduler$'`，夹具为本地模拟会话，不访问 Broker，不改测试配置。沿用范围及格式闸门，T1 全绿后勾选并续行。
+
+首次调度测试在过滤前报告 `operator is deactivated`，按既有算子接口在测试目录启用直通算子。刚完成依赖构建，本次仅测试源改动使用 `cmake --build build --target test_kafka_sink_scheduler/fast -j8` 再执行原测试命令。
+
+T1 完成。`t1-activated-build.log` 与 `t1-activated.log`，摘要 `20261216T045054Z-e1223e37` 1/1，32 组非法条件交付路径组合、零行直通与既有发布回归通过，零跳过。增量格式和空白通过。
+
+### 已完成 · T1 框架条件校验（25 分钟）
+
+统一普通 DataFrame 条件解析、按真实结构绑定和空表校验，失败保持原批次并在交付前停止。先冻结公共头文件，再写断言及实现。允许本工作台、需求池、本规格、`src/framework/{interfaces/idataframe.h,core/{filter_executor.h,filter_executor.cpp,dataframe.cpp}}`、`src/tests/{test_framework/main.cpp,test_database/test_plugin_e2e.cpp}`。本轮先验证框架和直接调用方，调度器入口验证后才勾选 T1。
+
+仓库根目录原生执行 `cmake --build build --target test_framework test_database -j8`、`tools/test.sh unit --filter '^test_framework$'`。数据库插件套件含直接调用和过滤写库测试，用 `tools/test.sh doctor` 和 `tools/test.sh integration` 选 `--location native --filter '^test_database$' --jobs 1`。沿用 `config/testing/{dependencies,environment}.json`、受管 MySQL、PostgreSQL、ClickHouse 和资源锁，需要 Docker 与本机端口权限，禁止操作业务数据。证据存 `evidence/dataframe-filter-consistency/implementation/`，标准测试摘要沿用 `evidence/test-environment/`。
+
+各切片允许对应构建产物和忽略的本地证据。每次补丁后 `git diff --name-only` 并核对新增文件，按启动前副本区分已有规划改动。检查本轮 C++ 增量格式及 `git diff --check`。失败或越界先处理，再记录检查点并冻结下一切片。全程只验收实际受影响路径，完整清单在收口前冻结。
+
+T1 检查点 · 框架用例通过。默认项目 doctor 无法连接，受管初始化报告 ClickHouse 同名卷归属未确认（`t1-integration.log`）。保留原卷和原服务，从统一配置仅替换项目名 `flowsql_df_filter_1216` 并解析相对引用，存入本地 `implementation/environment.json`。数据库命令均通过 `FLOWSQL_TEST_CONFIG` 选用该配置，先由 integration 受管初始化并执行统一预检，再复核 doctor，依赖及权限不变。
+
+T1 框架切片已完成。`t1-build.log` 编译成功，框架摘要 `20261216T044036Z-897c12be` 1/1，独立项目摘要 `20261216T044143Z-c7e83156` 2/2（含环境检查），三库 doctor 复查通过。未跳过，增量格式与空白通过。调度入口未验收，T1 暂不勾选。
+
+## 上次已完成 · DataFrame 过滤性能约束
+
+2026-12-16，独立文档切片已完成，关联[过滤一致性 T2](archive/feat-dataframe-filter-consistency.md)。WIP = 0，时间盒 15 分钟。
+只补充同一查询复用已绑定条件、按列过滤和直接投影避免无用复制的契约与验收。保留完整输入绑定、聚合和算子语义。
+不实现 Feature，不改任务状态、需求池或 `IN` 算法，不设机器相关的耗时阈值，不提交。
+
+允许修改 `tasks/active_task.md` 和 `tasks/specs/feat-dataframe-filter-consistency.md`，本地对照存于忽略的 `evidence/dataframe-filter-consistency/spec-20261216/`。
+每次补丁后执行 `git diff --name-only` 和 `git status --short -- tasks`，按修改前副本核对未跟踪的规格及工作台增量。
+在仓库根目录用 `python3 -B` 核对契约、验收、链接、空白、任务状态和原有内容，用 `awk` 统计规格非空行，执行 `git diff --check -- tasks/active_task.md`。
+纯文档核对，无构建和外部依赖。越界或校验失败时留在本切片处理，通过后记录证据并停止。
+
+文档校验通过。规格共 31 个非空行，新增两条执行约束和两项验收，分别核对跨批复用次数、宽表投影的实际复制列。
+原有四项验收保留，三个任务仍待办。五处链接及锚点、空白和增量检查通过，需求池摘要与修改前一致。本次未改产品代码，未运行产品测试，未提交。
+
+## 上次已完成 · 中期评估规划调整
+
+2026-12-15，独立文档任务。按用户确认的检视意见调整[需求池](product_backlog.md)和相关规格，保留[八章原文](midterm-assessment.md)。不实施 Feature、不勾选任务、不改告警、既有其他规划、产品与使用说明，不提交。
+
+规划调整完成，WIP = 0。各切片时间盒 15 分钟，仅修改本工作台、需求池和本次调整涉及的规格。原有 16 项拆分出托管数据集元数据、实时窗口通用化两项，撤销探索口径单独立项，现为 15 项主线与 2 项长远规划。
+
+- 需求池已调整。三阶段分别为 2、5、8 项，另 2 项 P3。告警及其后原有内容逐字保留。
+- 过滤与类型两份规格已检查。明确独立探测预算、内部辅助列、空输入与原生及本地两条计算路径，补入同快照探索对照。
+- 源端与有限本地聚合两份规格已检查。普通数据库汇总接算子仅作回归，补入同源数据库与本地聚合的可比口径。
+- 探索口径已转入过滤、类型、源端和有限聚合四处回归，移除独立规格，未标记完成。预览已区分前置依赖和可选信息。
+- 元数据与进度已拆分。分别覆盖停采只读查询和无托管目录的持续消费，周期行校验归生产者，互不设前置。
+- 非网络指标持续消费已改用真实生产者的发布证据验收，SQLite 仅作示例，未冻结通用存储格式。
+- 窗口通用化与算子组合已拆分。前者要求测试通道走实际调度路径，后者独立验证一个无状态变换，写库联测归后交付项。
+- 三份交付与恢复规格已检查。窗口恢复与写库各自只前置窗口核心，搬运和写库共用四类交付计数，明确远端读取、快照及整窗发布限制。
+
+总验收通过。仓库根目录执行 `python3 -B` 和 `awk` 核对 17 份规格、51 个未勾选任务、9 条无环前置关系、78 处链接与片段。P0 至 P3 分别为 1、6、8、2 项，每份规格 25～32 个非空行。首次检查未识别 P3 的“待办，长远规划”格式，按原有两种状态格式分别复核通过。各次 `git diff --name-only` 与 `git status --short --untracked-files=all -- tasks` 均在范围内，`git diff --check -- tasks` 和新增文件空白检查通过。中期报告、无关规格和其他需求与调整前一致。仅验证规划文档，未构建或执行产品测试，未提交。
+
+## 上次已完成 · 保存中期评估八章原文
+
+2026-12-15，独立文档切片已完成，WIP = 0，时间盒 15 分钟。仅允许 `tasks/active_task.md` 和 `tasks/midterm-assessment.md`。将报告正文换为对话中第一章至第八章原文，保持标题、措辞、图表、示例与估算，仅相对链接按报告目录定位。不追加前言、章外说明或规划摘要，不更改需求池、规格、产品与服务，不提交。
+
+仓库根目录执行 `python3 -B` 核对八章顺序、分节、表格、代码围栏、图示、文内链接及既有引用，核对需求池和规格摘要不变。每次补丁执行 `git diff --name-only` 并检查未跟踪文件，完成时执行 `git diff --check -- tasks/active_task.md` 并单独检查报告空白。无构建及外部依赖。核对通过后记录并停止。
+
+核对通过。报告包含 8 章、20 张表、7 张 Mermaid 图、13 段 SQL 和 14 项人日估算。25 处文内引用的目标文件及行号或标题、需求池与规格的 5 处反向引用均已检查。需求池和全部规格的汇总 SHA-256 与修改前一致，报告空白与工作台 diff 检查通过。未提交。
+
+## 上次已完成 · 中期评估与能力边界规划
+
+2026-12-15，独立文档任务已完成，WIP = 0。交付[中期评估报告](midterm-assessment.md)、[需求池](product_backlog.md)与 16 份待办规格。用户授权保存评估、拆分需求并完成规格。只交付规划，不实施、不改用户指南、不动告警与既有待办的范围，不提交。所有切片在仓库根目录由当前用户执行，无编译、浏览器、外部服务或测试账号依赖。
+
+总验收已完成，时间盒 10 分钟，仅更新本工作台。评估与价值准入时间盒 20 分钟，范围为本工作台、报告和需求池。其后每个时间盒 15 分钟，分别只允许本工作台和对应两份规格。
+
+各切片每次补丁后执行 `git diff --name-only` 和 `git status --short --untracked-files=all -- tasks`，检查本次增量。规格切片用 `python3 -B` 校验编号、任务数、状态、锚点案例与相对链接，用 `awk '/^## 完成证据/{exit} NF{n++} END{print n+0}'` 逐份检查尺寸。收口时执行 `git diff --check -- tasks`，另查未跟踪文件空白，复核本轮范围、前置关系和既有内容保留。遇到越界或验收失败先停在当前切片处理，全部文档通过后停止，WIP 归零。
+
+- 评估与价值准入已完成。对照 9 次接口查询、4 次上下游查询、2 次 SQLite 查询，报告和需求池 16 个新增标识一一对应，既有目标行全部保留。
+- 规格切片 1 已完成。`dataframe-filter-consistency`、`sqlite-result-types` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 2 已完成。`database-native-query`、`database-aggregate-routing` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 3 已完成。`operator-execution-policy`、`published-dataset-progress` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 4 已完成。`database-batch-transfer`、`finite-aggregate-pipeline` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 5 已完成。`stream-window-pipeline`、`published-metrics-poll` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 6 已完成。`flow-execution-preview`、`window-database-sink` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 7 已完成。`window-checkpoint-recovery`、`exploration-query-parity` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+- 规格切片 8 已完成。`batch-dataframe-dependencies`、`durable-stream-groups` 共 6 个待办任务，规格结构、状态、尺寸与引用通过。
+
+规划总验收通过。`python3 -B` 核对新增 P0/P1/P2/P3 各 1/8/5/2 项，48 个 Feature Task 均未勾选，9 条前置依赖无环，108 个本次文档链接与片段可定位。每份规格 25～32 个非空行。初次引用检查误将 `HTTP 接口` 原文当作锚点，改按 Markdown 标题规范化后全数通过。表格、空白、既有需求行和前序工作台记录保留检查通过。`git diff --check -- tasks` 通过，2 个已跟踪文件与 17 个新增 Markdown 文件在范围内。未改产品代码、未执行产品测试、未提交。
+
+## 上次已完成 · 恢复本机默认服务启动
+
+2026-12-15，独立运维切片已完成，关联已归档的[长期任务恢复](archive/feat-durable-task-recovery.md)，WIP = 0，时间盒 15 分钟。目标是让本机 `./start.sh` 稳定启动并保留现有记录。不改产品、部署配置或守护策略，不加兼容层，不操作其他实例或外部数据源。
+
+- 允许本工作台、`build/output/meta/flowsql_meta.db` 及 SQLite 自管日志、本机默认服务启动的正常运行文件、私有备份 `~/.local/state/flowsql/backups/`、临时测试库和忽略的 `evidence/native-startup-repair/` 非敏感证据。只按当前 Task 插件契约整理 `durable_jobs` 和 `durable_job_runs` 两张空表。库占用、备份校验失败、两表非空或无关记录变化时停止写入并查明原因。
+- 在仓库根目录以本机用户执行 `fuser`、`ss`、`python3` 的 SQLite 断言和 `build/output/flowsql --role all --plugins libflowsql_task.so:db_path=...` 副本对照。先复现退出码 1 和 `no such column: anchor_id`，备份并校验后在副本验证，再事务整理实际库。核对所有表记录、其他对象定义、索引、触发器、完整性及外键。沿用现有产物，无代码改动及外部测试依赖。
+- 使用 `./start.sh` 和构建输出的 `config/deploy-single.yaml` 在本机验证 Web、长期任务列表、探索和 Worker 可用，观察至少 30 秒，断言子进程稳定、没有重启。仅停止本次验证启动的实例，复查端口和历史记录。每次补丁执行 `git diff --name-only`，结束执行 `git diff --check -- tasks/active_task.md`，记录结果后停止，不提交。
+
+副本复现 Task 插件启动失败、退出码 1，建索引缺少 `anchor_id`。守护进程会在退出后等待一秒重启。实际默认库是 `build/output/meta/flowsql_meta.db`。已在私有备份目录保存并逐字节校验 `flowsql_meta-before-startup-20261215-151736.db`。先在副本重建两张空表并验证插件正常运行，再对原库独占事务执行当前建表语句。整理前后 20 张表的全部记录和无关对象定义一致，索引、触发器、完整性与外键均通过。
+
+首次整体验证因临时检查脚本变量重名提前结束，修正后重新完整执行。就绪后观察 36.8 秒，三个受管子进程 PID 不变，零重启，Web 首页、健康、长期任务列表、探索页面及能力、Python Worker 健康共五轮 30/30 返回 200，内容断言通过。验证实例退出码 0，五个端口全部释放。停机后含 WAL 核对全部 20 张表，64 条任务及相关历史逐行一致，仅服务正常注册刷新算子时间与 `builtin.passthrough` 的组件摘要，后者与本机插件一致。证据见本地 `evidence/native-startup-repair/{repair,check,after-stop}.log`。仅工作台有跟踪差异，未提交。
+
 ## 上次已完成 · 忽略本地视频目录
 
 2026-12-15，独立配置切片已完成，WIP = 0，时间盒 10 分钟。仅改根目录 `.gitignore` 和本工作台，保留原片及 README。仓库根目录 `git check-ignore -v --no-index` 验证 `/docs/videos/` 匹配原片和子目录，未匹配相邻路径或其他同名目录。`git ls-files` 确认目录中无已跟踪文件，`git status --short --ignored` 显示 `!! docs/videos/`。每次补丁核对 `git diff --name-only`，`git diff --check -- .gitignore tasks/active_task.md` 通过，未提交。

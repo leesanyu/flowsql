@@ -435,9 +435,9 @@ void test_dataframe_filter() {
     {
         DataFrame df2;
         df2.FromArrow(df.ToArrow());
-        assert(df2.Filter("name=Bob") == 0);
+        assert(df2.Filter("name='Bob'") == 0);
         assert(df2.RowCount() == 1);
-        printf("  name=Bob: %d rows\n", df2.RowCount());
+        printf("  name='Bob': %d rows\n", df2.RowCount());
     }
     {
         DataFrame df2;
@@ -632,7 +632,7 @@ void test_e2e_df_filter_to_db() {
     df.AppendRow({std::string("Alice"), int32_t(25)});
     df.AppendRow({std::string("Bob"), int32_t(17)});
     df.AppendRow({std::string("Charlie"), int32_t(30)});
-    df.Filter("age>18");
+    assert(df.Filter("age>18") == 0);
     assert(df.RowCount() == 2);
 
     auto batch = df.ToArrow();

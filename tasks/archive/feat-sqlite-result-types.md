@@ -1,6 +1,6 @@
 # Feature · SQLite 查询结果类型保真
 
-标识 `sqlite-result-types`，P1，`[x]` 已完成。前置无。
+标识 `sqlite-result-types`，P1，`[x]` 已完成。前置无。复现数据见[中期评估](../midterm-assessment.md)。
 
 ## Non-Goals
 

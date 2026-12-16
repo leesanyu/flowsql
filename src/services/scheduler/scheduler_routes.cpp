@@ -1847,6 +1847,11 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             std::string err = exec_error;
             if (err.empty() && !op_chain.empty()) err = op_chain.back()->LastError();
             if (err.empty()) err = "execution failed";
+            if (err.rfind("source-stage filter ", 0) == 0) {
+                rsp = BuildExecutionErrorJson(err, "SOURCE_FILTER_FAILED", "source_filter");
+                attach_results(&rsp);
+                return error::INTERNAL_ERROR;
+            }
             if (err.rfind("RESULT_CAPTURE_FAILED:", 0) == 0) {
                 dataset::Json failure(rapidjson::kObjectType);
                 dataset::Set(failure, "error", err, failure.GetAllocator());

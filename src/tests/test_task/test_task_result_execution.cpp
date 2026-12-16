@@ -129,6 +129,24 @@ class ControlledAggregateInput final : public DataFrameChannel {
     std::promise<void> started, resume;
 };
 
+void CheckFilterExecutionFailure(PluginLoader* loader, IChannelRegistry* channels) {
+    // 当前 Arrow 接受同类型半精度字段绑定，但没有对应的 equal 计算内核。
+    auto input = std::make_shared<DataFrameChannel>("dataframe", "half_values");
+    DataFrame frame;
+    auto values = arrow::MakeArrayOfNull(arrow::float16(), 1).ValueOrDie();
+    frame.FromArrow(arrow::RecordBatch::Make(arrow::schema({arrow::field("v", values->type())}), 1, {values}));
+    assert(input->Open() == 0 && input->Write(&frame) == 0 && channels->Register("half_values", input) == 0);
+    const auto previous = channels->Get("totals");
+    const std::string sql = "SELECT * FROM dataframe.half_values WHERE v = v INTO dataframe.totals";
+    const auto failure = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "sync"}}));
+    assert(Get(failure, "status") == "failed" && channels->Get("totals") == previous);
+    assert(Get(failure, "error_stage") == "source_filter" && Get(failure, "error_code") == "SOURCE_FILTER_FAILED");
+    assert(Get(failure, "error").find("source-stage filter execution failed") != std::string::npos);
+    const auto detail = Call(loader, "/tasks/detail", Object({{"task_id", Get(failure, "task_id")}}));
+    assert(Get(detail, "status") == "failed" && Get(detail, "error_message") == Get(failure, "error"));
+    assert(Get(detail, "error_stage") == "source_filter" && Get(detail, "error_code") == "SOURCE_FILTER_FAILED");
+}
+
 void CheckInterruptedAggregation(PluginLoader* loader, IChannelRegistry* channels, DataFrame* frame) {
     auto input = std::make_shared<ControlledAggregateInput>();
     assert(input->Open() == 0 && input->Write(frame) == 0 && channels->Register("controlled", input) == 0);
@@ -225,6 +243,7 @@ int main() {
                             Object({{"sql_text", "SELECT SUM(missing) FROM dataframe.metrics INTO dataframe.totals"},
                                     {"mode", "sync"}}));
         assert(Get(invalid, "status") == "failed" && channels->Get("totals") == saved);
+        CheckFilterExecutionFailure(loader, channels);
         CheckInterruptedAggregation(loader, channels, &frame);
         // Batch classification resolves all sources before execution. Overwrite the registered total (5) with 6.
         const auto script = Call(loader, "/tasks/batch/execute",
