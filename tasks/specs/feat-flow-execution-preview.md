@@ -1,6 +1,6 @@
 # Feature · 数据流执行前预览
 
-标识 `flow-execution-preview`，P2，`[ ]` 待办。前置为[数据库聚合路由](feat-database-aggregate-routing.md)。
+标识 `flow-execution-preview`，P2，`[ ]` 待办。前置为[数据库聚合路由](../archive/feat-database-aggregate-routing.md)。
 
 ## Non-Goals
 

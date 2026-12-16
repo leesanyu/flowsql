@@ -59,6 +59,10 @@ int main() {
     assert(Get(counts["fields"][0], "result_unit") == "个" && Get(counts["fields"][1], "result_unit") == "个");
     assert(counts["fields"][1]["source_field_id"].IsNull());
     assert(Get(counts["fields"][2], "result_unit") == "ms" && Get(counts["fields"][3], "result_unit") == "ms");
+    assert(!counts["fields"][2]["operation"]["configuration"].HasMember("null_policy"));
+    auto grouped =
+        result("SELECT min(latency), max(latency) FROM sqlite.db.sample HAVING count(*) > 0", {"fastest", "slowest"});
+    for (const auto& field : grouped["fields"].GetArray()) assert(Get(field, "result_unit") == "ms");
     auto buckets = result(
         "SELECT window_start,window_end,window_status,COUNT(*),AVG(latency) FROM dataframe.sample "
         "WINDOW TUMBLING(unspecified UNIT unix_s, INTERVAL 1 HOUR)",

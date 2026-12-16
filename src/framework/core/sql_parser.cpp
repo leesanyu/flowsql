@@ -369,13 +369,8 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
     const bool kafka = source.rfind("kafka.", 0) == 0;
     const bool df_output = stmt->dest.empty() || stmt->dest.rfind("dataframe.", 0) == 0;
     auto fail = [&](const std::string& msg) { stmt->error = "aggregate_parse: " + msg; };
-    // A database named WINDOW clause and table aliases belong to native SQL. Only WINDOW TUMBLING
-    // explicitly opts into the shared contract, even in combination with otherwise native clauses.
-    if (db && !dataframe) {
-        if (window && !clauses.tumbling) return;
-        if (!window && source.find_first_of("\"`") != std::string::npos) return;
-        if (!window && begin < end && begin != group && begin != clauses.where) return;
-    }
+    // Only an explicit FlowSQL window opts a database SELECT into the shared aggregate grammar.
+    if (db && !dataframe && !kafka && !clauses.tumbling) return;
     if (watermark && !kafka && window) return fail("WATERMARK is unavailable on finite inputs");
     if (kafka && !window && (watermark || group)) return fail("Kafka aggregation requires WINDOW TUMBLING");
     if (!kafka && !window && (stmt->HasOperator() || !df_output || stmt->sources.size() != 1) && !dataframe) return;
@@ -413,10 +408,7 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
             continue;
         }
         aggregate = true;
-        if (raw.back() != ')') {
-            if (db && !window) return;
-            return fail("incomplete aggregate");
-        }
+        if (raw.back() != ')') return fail("incomplete aggregate");
         auto arg = TrimRange(raw.data() + open + 1, raw.data() + raw.size() - 1);
         const bool star = arg == "*" && fn == "COUNT";
         if (!star && !SimpleName(arg)) expression = true;
@@ -440,10 +432,7 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
     if (MatchKeyword("WHERE")) {
         stmt->where_clause = TrimRange(pos_, first);
         std::string reason;
-        if (!ParseFilterExpression(stmt->where_clause, &query->filter, &reason)) {
-            if (db && !window) return;  // Native predicate outside the shared filter grammar.
-            return fail("WHERE: " + reason);
-        }
+        if (!ParseFilterExpression(stmt->where_clause, &query->filter, &reason)) return fail("WHERE: " + reason);
         if (window) {
             const auto reserved = [&](const auto& visit, const FilterExpr& expr) -> bool {
                 if (expr.kind == FilterExprKind::kField && generated.count(expr.field_name)) return true;

@@ -246,10 +246,28 @@ void TestSqlAggregation() {
     assert(!plan.output->field(0)->nullable() && plan.output->field(1)->type()->id() == arrow::Type::INT64);
     assert(plan.output->field(2)->type()->id() == arrow::Type::DOUBLE &&
            plan.output->field(3)->type()->id() == arrow::Type::INT32);
-    parse("SELECT COUNT(ms) AS n, app AS service, ok FROM sqlite.work.requests GROUP BY ok, app");
+    parse("SELECT COUNT(ms) AS n, app AS service, ok FROM dataframe.requests GROUP BY ok, app");
     assert(plan.keys == std::vector<int>({3, 1}) && plan.output->field(1)->name() == "service");
     const std::string window = " WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE)";
     const std::string projected = "SELECT window_start, window_end, window_status, count(*) AS n";
+    for (const std::string type : {"sqlite", "mysql", "postgres", "clickhouse"}) {
+        const auto channel = type + ".work.";
+        for (const std::string tail : {"", " HAVING COUNT(*) > 0"}) {
+            const std::string select = "SELECT app, AVG(ms) AS latency FROM ";
+            const auto body = "requests WHERE ms >= 10 GROUP BY app" + tail;
+            auto source = parser.Parse(select + channel + body + " INTO dataframe.means");
+            assert(source.error.empty() && !source.aggregation && source.stage_filters.empty());
+            assert(source.DatabaseQuery() == select + body);
+        }
+        for (const std::string projection : {"COUNT(*)", "SUM(ms)", "COUNT(*), AVG(ms)", "SUM(missing)"}) {
+            const auto select = "SELECT " + projection + " FROM ";
+            auto source = parser.Parse(select + channel + "requests");
+            assert(source.error.empty() && !source.aggregation && source.DatabaseQuery() == select + "requests");
+        }
+        parse(projected + " FROM " + channel + "requests" + window);
+        assert(!plan.query->streaming && plan.query->width_ms == 300000);
+        assert(!parser.Parse(projected + " FROM " + channel + "requests" + window + " HAVING 1=1").error.empty());
+    }
     const auto stream = projected + " FROM kafka.requests" + window;
     const std::string sink = " INTO kafka.results";
     parse(stream + sink);
@@ -279,7 +297,7 @@ void TestSqlAggregation() {
              "SELECT app, count(*) FROM dataframe.r GROUP BY app,app",
              "SELECT count(*) AS n, sum(ms) AS n FROM dataframe.r",
              "SELECT sum(app) FROM dataframe.r",
-             "SELECT sum(missing) FROM sqlite.work.requests",
+             "SELECT sum(missing) FROM dataframe.requests",
              "SELECT count(*) FROM dataframe.r WHERE missing=1",
              "SELECT count(*) FROM dataframe.r HAVING count(*)>1",
              "SELECT count(distinct app) FROM dataframe.r",

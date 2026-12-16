@@ -6,6 +6,8 @@
 #include <framework/interfaces/idatabase_channel.h>
 
 #include <memory>
+#include <string>
+#include <variant>
 #include <vector>
 
 namespace arrow {
@@ -14,10 +16,19 @@ class DataType;
 
 namespace flowsql {
 
-// A sparse list of computed columns, in zero-based result coordinates. Names come from the cursor.
+// SUM, MIN and MAX may have a dynamic result type. Consult the input declaration only
+// when the cursor has no non-null value from which to determine the actual type.
+struct DatabaseAggregateInput {
+    std::string table;
+    std::string field;
+    bool sum;
+};
+
+// A sparse list of computed columns. Use a zero-based index from the start, or a negative
+// offset from the end after wildcard expansion (-1 is the last field). Names come from the cursor.
 struct DatabaseResultColumn {
     int index;
-    std::shared_ptr<arrow::DataType> type;
+    std::variant<std::shared_ptr<arrow::DataType>, DatabaseAggregateInput> type;
     bool nullable;
 };
 

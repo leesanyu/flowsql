@@ -343,6 +343,10 @@ def typed_result(rt, sql, mode, location):
     manifest = rt.ok('/api/tasks/results/describe', identity)
     basis = manifest['basis']
     assert (basis['query_mode'], basis['execution_location']) == (mode, location), basis
+    if mode == 'native_sql':
+        assert basis['source_sql'] == sql.split(' INTO ')[0].replace('sqlite.work.', '', 1), basis
+    else:
+        assert 'source_sql' not in basis and basis['completion'] == 'input_end', basis
     fields = manifest['datasets'][0]['fields']
     page = rt.ok('/api/tasks/results/read', dict(identity, dataset_id='primary'))
     rows = [[cell['value'] if cell is not None else None for cell in row] for row in page['rows']]
@@ -355,8 +359,19 @@ def check_sqlite_binding(rt):
     assert rows == [] and [(f['arrow_type'], f['nullable']) for f in fields] == [
         ('int64', False), ('double', True)], fields
     fields, rows = typed_result(rt, 'SELECT SUM(value) FROM sqlite.work.samples WHERE value >= 7',
-                                'finite_aggregation', 'source')
+                                'native_sql', 'source')
     assert rows == [[None]] and fields[0]['arrow_type'] == 'int64', (fields, rows)
+    for expression, source in [('SUM(ms)', '"requests"'), ('SUM("ms")', 'requests'), ('SUM(r.ms)', 'requests r')]:
+        fields, rows = typed_result(rt, f'SELECT {expression} AS total FROM sqlite.work.{source} WHERE ms > 100',
+                                    'native_sql', 'source')
+        assert rows == [[None]] and fields[0]['arrow_type'] == 'int64', (fields, rows)
+    for predicate in ('', ' WHERE ms > 100'):
+        fields, rows = typed_result(rt, 'SELECT *, SUM(ms) AS total, AVG(ms) AS mean, COUNT(*) AS n '
+                                    f'FROM sqlite.work.requests{predicate} GROUP BY app ORDER BY app',
+                                    'native_sql', 'source')
+        assert [f['arrow_type'] for f in fields] == ['int64', 'string', 'int64', 'int64', 'double', 'int64'], fields
+        assert not fields[-1]['nullable']
+        assert [row[-3:] for row in rows] == ([] if predicate else [['42', '10.5', '4'], ['8', '8', '1']]), rows
     print('PASS: bound native COUNT/AVG and nullable source SUM with an empty input', flush=True)
 
 
@@ -366,6 +381,13 @@ def check_sqlite_failures(rt):
         db.executemany('INSERT INTO mixed VALUES(?)', [(i,) for i in range(1024)] + [('001',)])
         db.execute('CREATE TABLE invalid_integer(v INTEGER)')
         db.execute("INSERT INTO invalid_integer VALUES(1),('bad')")
+        db.execute('CREATE TABLE overflowing(v INTEGER)')
+        db.execute('INSERT INTO overflowing VALUES(9223372036854775807),(1)')
+    typed_result(rt, 'SELECT v FROM sqlite.work.overflowing INTO dataframe.large_values', 'native_sql', 'source')
+    for condition in ('', ' WHERE v >= 0'):
+        fields, rows = typed_result(rt, 'SELECT SUM(v) FROM sqlite.work.invalid_integer' + condition,
+                                    'native_sql', 'source')
+        assert rows == [['1']] and fields[0]['arrow_type'] == 'double', (fields, rows)
     target = ' INTO dataframe.keep_value'
     initial = rt.ok('/api/tasks/batch/execute', dict(mode='sync',
                     sql_text='SELECT ms FROM sqlite.work.requests WHERE ms = 10' + target))
@@ -374,22 +396,30 @@ def check_sqlite_failures(rt):
         ('SELECT ms+1 AS next_ms FROM sqlite.work.requests WHERE 0', 'column 1 (next_ms): unknown type: empty result'),
         ('SELECT NULL AS missing FROM sqlite.work.requests', 'column 1 (missing): unknown type: all NULL'),
         ('SELECT v FROM sqlite.work.mixed ORDER BY rowid', 'column 1 (v): storage type conflict'),
-        ('SELECT SUM(v) FROM sqlite.work.invalid_integer WHERE v >= 0', 'aggregate_bind'),
-        ('SELECT SUM(v) FROM sqlite.work.invalid_integer', 'aggregate_bind'),
+        ('SELECT v FROM sqlite.work.invalid_integer', 'storage type conflict'),
+        ('SELECT SUM(v) FROM sqlite.work.overflowing', 'integer overflow'),
+        ('SELECT SUM(v) FROM dataframe.large_values', 'aggregate_overflow'),
     ]:
         failed = rt.ok('/api/tasks/batch/execute', dict(mode='sync', sql_text=query + target))
         saved = rt.ok('/api/tasks/result', dict(task_id=failed['task_id']))
         for response in (failed, saved):
             assert response['status'] == 'failed' and reason in response['error'], (query, response)
+            expected_stage = 'aggregate_overflow' if 'dataframe.large_values' in query else 'execute'
+            assert response['error_stage'] == expected_stage, response
             assert not response.get('results'), response
         assert preview(rt, 'keep_value') == [{'ms': 10}]
     print('PASS: SQLite read failures preserve the previous target and report the conflicting column', flush=True)
 
 
 def check_sqlite_calculations(rt):
-    typed_result(rt, 'SELECT * FROM sqlite.work.requests INTO dataframe.details', 'native_sql', 'source')
+    fields, rows = typed_result(rt, 'SELECT COUNT(*) FROM sqlite.work.requests', 'native_sql', 'source')
+    assert rows == [['5']] and fields[0]['arrow_type'] == 'int64' and not fields[0]['nullable'], fields
+    typed_result(rt, 'SELECT app, ms FROM sqlite.work.requests INTO dataframe.details', 'native_sql', 'source')
+    fields, rows = typed_result(rt, 'SELECT COUNT(*), AVG(ms) FROM dataframe.details WHERE ms > 100',
+                                'finite_aggregation', 'local')
+    assert rows == [['0', None]] and [f['arrow_type'] for f in fields] == ['int64', 'double'], (fields, rows)
     for source, having, mode, location, name in [
-        ('sqlite.work.requests', '', 'finite_aggregation', 'local', 'local_mean'),
+        ('sqlite.work.requests', '', 'native_sql', 'source', 'plain_mean'),
         ('sqlite.work.requests', ' HAVING COUNT(*) > 0', 'native_sql', 'source', 'source_mean'),
         ('dataframe.details', '', 'finite_aggregation', 'local', 'frame_mean'),
     ]:
@@ -405,7 +435,7 @@ def check_sqlite_calculations(rt):
                                 "FROM sqlite.work.requests WHERE ms = 10", 'native_sql', 'source')
     assert [f['arrow_type'] for f in fields] == ['int64', 'string', 'int64'], fields
     assert rows == [['11', '001', '9007199254740993']], rows
-    print('PASS: source, local and explicit DataFrame averages feed SUM and preserve typed details', flush=True)
+    print('PASS: both native AVG queries and explicit DataFrame AVG feed SUM and preserve types', flush=True)
 
 
 def check_sqlite_baseliner(rt):

@@ -97,6 +97,39 @@ def count_rows(visual, source_id, snapshot):
     return result['rows'][0]['rows']
 
 
+def check_native_statistics(source, database):
+    select = ('SELECT app, COUNT(*) AS n, COUNT(ms) AS present, SUM(ms) AS total, '
+              'AVG(ms) AS average, MIN(ms) AS low, MAX(ms) AS high FROM ')
+    tail = "latencies WHERE app = 'a' GROUP BY app"
+    with sqlite3.connect(database) as db:
+        expected = [list(row) for row in db.execute(select + tail)]
+    assert expected == [['a', 3, 2, 30, 15.0, 10, 20]], expected
+    sql = select + 'sqlite.local.' + tail + ' INTO dataframe.native_stats'
+    status, executed = call(source, '/scheduler/batch/execute', dict(sql=sql))
+    assert status == 200, executed
+    status, frame = call(source, '/channels/dataframe/preview', dict(name='native_stats'))
+    assert status == 200 and frame['data'] == expected, frame
+    return expected
+
+
+def check_database_statistics(visual, listing, expected):
+    item = next(entry for entry in listing['sources'] if entry['label'] == 'local.latencies')
+    status, schema = call(visual, '/api/visualization/sources/' + item['source_id'])
+    assert status == 200, schema
+    measures = [dict(field=field, agg=agg, asFieldKey=name) for field, agg, name in [
+        ('*', 'count', 'n'), ('f1', 'count', 'present'), ('f1', 'sum', 'total'),
+        ('f1', 'mean', 'average'), ('f1', 'min', 'low'), ('f1', 'max', 'high')]]
+    workflow = [dict(type='filter', filters=[dict(fid='f0', rule=dict(type='one of', value=['a']))]),
+                dict(type='view', query=[dict(op='aggregate', groupBy=['f0'], measures=measures)])]
+    status, report = call(visual, '/api/visualization/compute', dict(
+        request_id=str(uuid.uuid4()), source_id=item['source_id'], schema_revision=schema['schema_revision'],
+        workflow_version='graphic-walker-0.5.3', workflow=dict(workflow=workflow), detail_mode='complete'))
+    assert status == 200 and report['execution'] == 'database', report
+    names = ['f0'] + [measure['asFieldKey'] for measure in measures]
+    assert [[row[key] for key in names] for row in report['rows']] == expected, report
+    passed('SQLite direct, FlowSQL native and database exploration agree on six filtered measures')
+
+
 def check_sqlite_types(source, visual):
     sql = ("SELECT AVG(value) AS latency,'001' AS code,9007199254740993 AS exact "
            "FROM sqlite.local.samples HAVING COUNT(*) > 0 INTO dataframe.typed")
@@ -219,6 +252,8 @@ def main():
     with sqlite3.connect(database) as connection:
         connection.execute('CREATE TABLE filter_rows(row_id INTEGER, value INTEGER)')
         connection.executemany('INSERT INTO filter_rows VALUES(?,?)', sample)
+        connection.execute('CREATE TABLE latencies(app TEXT, ms INTEGER)')
+        connection.executemany('INSERT INTO latencies VALUES(?,?)', [('a', 10), ('a', None), ('a', 20), ('b', 99)])
         connection.execute('CREATE TABLE samples(host TEXT, value INTEGER)')
         connection.executemany('INSERT INTO samples VALUES(?,?)', [('alpha', 1), ('beta', 2)])
     source_url = f'http://127.0.0.1:{port()}'
@@ -321,6 +356,7 @@ def main():
             assert rows[0] == 200 and [row['f0'] for row in rows[1]['rows']] == ['alpha', 'beta'], rows
             passed('SQL named output to exploration with raw detail')
             check_sqlite_types(source_url, visual_url)
+            statistics = check_native_statistics(source_url, database)
 
             # The source process leaving does not invalidate a snapshot already bound to the page.
             status, bound = call(visual_url, '/api/visualization/snapshots/renew',
@@ -361,6 +397,7 @@ def main():
             status, listing = call(degraded_url, '/api/visualization/sources')
             assert status == 200, listing
             assert [item for item in listing['sources'] if item['label'].endswith('.samples')], listing
+            check_database_statistics(degraded_url, listing, statistics)
             status, failure = call(degraded_url, '/api/visualization/snapshots/acquire',
                                    dict(request_id=str(uuid.uuid4()), source_id='0' * 64))
             assert status == 503 and failure['code'] == 'DATA_PLANE_UNAVAILABLE', failure

@@ -1,6 +1,6 @@
 # Feature · 有限聚合直连算子
 
-标识 `finite-aggregate-pipeline`，P2，`[ ]` 待办。前置为[过滤一致性](../archive/feat-dataframe-filter-consistency.md)和[数据库聚合路由](feat-database-aggregate-routing.md)。
+标识 `finite-aggregate-pipeline`，P2，`[ ]` 待办。前置为[过滤一致性](../archive/feat-dataframe-filter-consistency.md)和[数据库聚合路由](../archive/feat-database-aggregate-routing.md)。
 
 ## Non-Goals
 

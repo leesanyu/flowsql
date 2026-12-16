@@ -189,6 +189,32 @@ void Bound(IBatchReadable* source) {
 }
 
 void Known(IDbSession* session, IBatchReadable* source) {
+    assert(session->ExecuteSql("CREATE TABLE metrics(i INTEGER, r REAL, label TEXT)") >= 0);
+    assert(session->ExecuteSql("INSERT INTO metrics VALUES(2.5, NULL, NULL)") >= 0);
+    const std::vector<DatabaseResultColumn> aggregates{{0, DatabaseAggregateInput{"metrics", "i", true}, true},
+                                                       {1, DatabaseAggregateInput{"metrics", "r", false}, true},
+                                                       {2, DatabaseAggregateInput{"metrics", "label", false}, true}};
+    for (const char* tail : {" WHERE 0", " WHERE 0 GROUP BY i", ""}) {
+        const std::string sql = std::string("SELECT SUM(i), MIN(r), MAX(label) FROM metrics") + tail;
+        Calls calls;
+        counter = &calls;
+        Query q(source, sql.c_str(), aggregates);
+        auto schema = q.Schema();
+        assert(schema->field(0)->type()->id() == (*tail ? arrow::Type::INT64 : arrow::Type::DOUBLE));
+        assert(schema->field(1)->type()->id() == arrow::Type::DOUBLE);
+        assert(schema->field(2)->type()->id() == arrow::Type::STRING);
+        auto row = q.Next();
+        assert(bool(row) == (sql.find("GROUP BY") == sql.npos));
+        if (row) {
+            assert(row->column(1)->IsNull(0) && row->column(2)->IsNull(0));
+            if (*tail)
+                assert(row->column(0)->IsNull(0));
+            else
+                assert(static_cast<const arrow::DoubleArray&>(*row->column(0)).Value(0) == 2.5);
+        }
+        assert(!q.Next() && calls.runs == 1);
+        counter = nullptr;
+    }
     Query direct(source, "SELECT i FROM t WHERE 0");
     assert(direct.Schema()->field(0)->type()->id() == arrow::Type::INT64);
     SqliteReaderProbe::Check(direct.reader.get(), 0, 0);

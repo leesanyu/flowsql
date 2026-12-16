@@ -77,7 +77,7 @@ static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution
         dataset::Set(basis, "description", "有限输入已读完，按过滤后的全部记录聚合", a);
         dataset::Set(basis, "query_mode", "finite_aggregation", a);
         dataset::Set(basis, "source", stmt.sources.front(), a);
-        dataset::Set(basis, "execution_location", execution.source_computed ? "source" : "local", a);
+        dataset::Set(basis, "execution_location", "local", a);
         if (!execution.source_sql.empty()) dataset::Set(basis, "source_sql", execution.source_sql, a);
         dataset::Set(basis, "filter", stmt.where_clause, a);
         basis.AddMember("group_by", semantics::GroupKeys(query, a), a);
@@ -96,6 +96,7 @@ static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution
         dataset::Set(basis, "query_mode", "native_sql", a);
         dataset::Set(basis, "source", stmt.sources.front(), a);
         dataset::Set(basis, "execution_location", "source", a);
+        dataset::Set(basis, "source_sql", stmt.DatabaseQuery(), a);
     }
     return dataset::Encode(basis);
 }
@@ -1795,8 +1796,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 };
                 const auto compute = [&]() -> AggregateBatch {
                     if (auto* db = dynamic_cast<IDatabaseChannel*>(source))
-                        return ComputeDatabaseAggregation(db, stmt, &aggregate, result_options_.task_bytes,
-                                                          interrupted);
+                        return ComputeDatabaseWindow(db, stmt, &aggregate, result_options_.task_bytes, interrupted);
                     if (source_type != ChannelType::kDataFrame)
                         return arrow::Status::Invalid("aggregate_bind: unsupported source");
                     DataFrame snapshot;

@@ -53,7 +53,7 @@ MySQL 收到的查询从 `SELECT` 到 `ORDER BY ms`，其中表名为 `requests`
 只给库内标识符加引号，通道前缀保持原样。字符串用单引号，内容中的单引号写两次。分句与阶段识别会跳过引号内的文字、`--` 行注释和 `/* … */` 块注释。行注释后的算子或目标要另起一行。
 
 - 同库的 `JOIN items USING (ms)` 由数据库执行，后面仍可接 `USING builtin.passthrough`。库内关联、子查询及集合查询中需要写通道前缀时，使用与主表相同的前缀。
-- `HAVING`、`ORDER BY`、`LIMIT` 和 `WINDOW w AS (ORDER BY ms)` 按源库能力执行。`WINDOW TUMBLING` 使用[统一时间窗口](#有限数据聚合与时间窗口)。已有的普通聚合执行规则保持不变。
+- `HAVING`、`ORDER BY`、`LIMIT` 和 `WINDOW w AS (ORDER BY ms)` 按源库能力执行。`WINDOW TUMBLING` 使用[统一时间窗口](#有限数据聚合与时间窗口)。普通分组和全局统计遵循[源库的计算规则](#选择聚合的计算位置)。
 - 每条原生查询只下发一次。跨通道、未登记的来源、含糊的来源或残缺的阶段会在下发前报错。源库拒绝列名或表达式时，执行阶段返回错误，不会改成本地计算。算子过滤所用的列要以算子实际输出为准。
 - 入口只接受能绑定到一个已登记数据库的原生 `SELECT`。不支持跨库关联、以 `WITH` 开头的查询、建表或写入脚本。多条查询仍按分号分句，分别执行。
 
@@ -115,9 +115,32 @@ INTO dataframe.matched;
 | `binding failed` | 核对来源字段名和类型。数值比较用 `value = 2`，文本比较用 `name = 'A AND B'` |
 | `execution failed` | 条件已通过检查，实际计算失败。查看错误中的字段类型和计算原因，核对来源表结构与数据 |
 
-聚合查询沿用 `aggregate_parse`、`aggregate_bind`、`aggregate_filter` 等阶段提示。
+DataFrame 聚合和统一窗口使用 `aggregate_parse`、`aggregate_bind`、`aggregate_filter` 等阶段提示。数据库原生查询的列名错误、源库溢出或读取失败可在 `execute` 阶段查看原因。
 
 ## 有限数据聚合与时间窗口
+
+### 选择聚合的计算位置
+
+在「查看结果」中打开「计算与执行依据」，或通过 [`describe` 读取结果](#通过接口读取结果)，核对 `basis` 中的计算方式和位置。
+
+| 查询 | `query_mode` | `execution_location` | FlowSQL 收到的数据 |
+| --- | --- | --- | --- |
+| 已登记数据库的普通查询，包括 `COUNT(*)`、分组和 `HAVING` | `native_sql` | `source` | 源库执行完整查询后返回的结果行 |
+| DataFrame 上的分组或全局汇总 | `finite_aggregation` | `local` | 读取本地 DataFrame |
+| 数据库单表或 DataFrame 的 `WINDOW TUMBLING` | `finite_aggregation` | `local` | 读取数据库必要的明细列或本地 DataFrame |
+
+表中是直接查询的结果依据。数据库读取的 `source_sql` 显示去掉通道前缀后的实际查询。接入算子时，可在各阶段查看对应的计算依据。
+
+数据库普通查询的过滤、分组相等性、NULL、排序、数值精度、溢出和返回类型由源库决定。不同库可能对大小写或尾部空格分组不同。需要用相同规则比较时，先选择所需的明细列并发布到 DataFrame，再单独提交聚合查询。这样会传输所选明细。
+
+```sql
+SELECT app, ms FROM sqlite.work.requests INTO dataframe.details;
+SELECT app, AVG(ms) AS latency FROM dataframe.details WHERE ms >= 10 GROUP BY app;
+```
+
+原生结果沿用驱动的类型映射。MySQL 和 PostgreSQL 的某些 `SUM` 或 `AVG` 会返回 Decimal。驱动将其映射为双精度浮点数时，如果无法精确表示，例如 `9007199254740995`，查询会失败并指出列名。需要保留十进制原文时，可以在数据库查询中按该库的语法显式转为文本。源库或读取器报错后不会改用其他路径重算。
+
+### 统一聚合与固定窗口
 
 以下查询可以直接使用[快速开始的 CSV](../README.md#查询第一份-csv)，按门店统计每五分钟的订单数和平均订单金额。`ts` 为 Unix 毫秒，`amount` 为以元计的数值。相同的统计也适用于 SQLite、MySQL、PostgreSQL 或 ClickHouse 单表。
 
@@ -135,7 +158,7 @@ INTO dataframe.store_5min;
 
 | 关注点 | 计算口径 |
 | --- | --- |
-| 范围 | 省略 `WINDOW` 和三个窗口字段可按门店汇总。再省略 `GROUP BY` 和分组列即为全局汇总。至少选择一个聚合函数。 |
+| 范围 | 在 DataFrame 上省略 `WINDOW` 和三个窗口字段可按门店汇总。再省略 `GROUP BY` 和分组列即为全局汇总。至少选择一个聚合函数。 |
 | 计数与缺失 | `COUNT(*)` 计行，`COUNT(amount)` 只计非空值。`SUM`、`AVG`、`MIN`、`MAX` 处理整数和有限浮点数，忽略 NULL，全空返回 NULL。空输入的全局统计仍有一行，计数为 0。 |
 | 分组 | 键可以是布尔、整数或 UTF-8 文本。NULL 单独成组，文本区分大小写和尾部空格。每个键在 `SELECT` 中出现一次，输出名称唯一，行序不固定。 |
 | 时间 | 支持带时区的 Arrow 时间戳，或带 `unix_s`、`unix_ms`、`unix_us`、`unix_ns` 单位的 int64。过滤后时间不能为空，单位须与元数据一致。 |
@@ -144,19 +167,21 @@ INTO dataframe.store_5min;
 
 `WHERE` 只保留条件为真的记录。示例会排除金额为空或为负数的订单。要保留金额为空的订单，可用 `WHERE amount IS NULL OR amount >= 0`。统计按输入行计算，不会自动去重或将累计量转成增量。CSV 推断为文本的数字不能直接参与数值聚合。
 
-统一聚合可在数据库执行，也可读取必要列后在本地计算。「计算与执行依据」显示计算位置、来源、过滤、分组、字段单位和窗口规则。原生函数和 `HAVING` 等数据库扩展遵循源库语义。固定窗口不能和 `USING`、`THEN` 或原生扩展混用，有限输入不接受 `WATERMARK DELAY`。
+统一聚合的结果依据包含过滤、分组和窗口规则。固定窗口不能和 `USING`、`THEN` 或原生扩展混用，有限输入不接受 `WATERMARK DELAY`。
 
 ### SQLite 查询结果的类型
 
-使用 [E02 的示例数据](#e02sqlite-整数求和与跨来源窗口对照)，以下两条语句可以依次执行。第一条在 SQLite 计算均值，第二条在 DataFrame 上求和，两次结果都是浮点数 `15.0`。
+使用 [E02 的示例数据](#e02sqlite-整数求和与跨来源窗口对照)，以下两条语句可依次单独提交。第一条由 SQLite 过滤并按应用求均值，只返回一行。第二条在 DataFrame 上求和，两次结果都是浮点数 `15.0`。
 
 ```sql
 SELECT app, AVG(ms) AS latency FROM sqlite.work.requests
-WHERE ms >= 10 GROUP BY app HAVING COUNT(*) > 0 INTO dataframe.source_mean;
+WHERE ms >= 10 GROUP BY app INTO dataframe.source_mean;
 SELECT SUM(latency) AS total FROM dataframe.source_mean;
 ```
 
-已有声明、托管结构或已绑定的计算列在零行时仍保留类型。例如，已绑定的 `COUNT` 是非空整数，`AVG` 是可空浮点数。其他表达式按首个非 NULL 值确定类型。整数保留 64 位精度，实数使用双精度，文本 `'001'` 保留前导零，二进制保留原始字节。超出浏览器安全整数范围的值可在任务明细核对，不能用于定量绘图。
+在第一条的 `GROUP BY app` 后加上 `HAVING COUNT(*) > 0`，计算位置和结果都不变。单独执行 `SELECT COUNT(*) FROM sqlite.work.requests` 也由 SQLite 计算，返回一行，值为 5。
+
+已有声明、托管结构或已绑定的计算列在零行时仍保留类型。例如，已绑定的 `COUNT` 是非空整数，`AVG` 是可空浮点数。简单单表的 `SUM`、`MIN`、`MAX` 优先按非空返回值确定类型。零行或全 NULL 时，使用可确认的输入列声明。其他未绑定表达式按首个非 NULL 值确定类型。整数保留 64 位精度，实数使用双精度，文本 `'001'` 保留前导零，二进制保留原始字节。超出浏览器安全整数范围的值可在任务明细核对，不能用于定量绘图。
 
 如果报错，按提示中的列序号（从 1 开始）和列名检查查询。
 

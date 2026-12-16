@@ -92,20 +92,27 @@ inline std::vector<Token> Tokens(const std::string& sql) {
 inline bool Keyword(const Token& token, const char* keyword) {
     return token.identifier && !token.quoted && Lower(token.text) == keyword;
 }
-inline SemanticProjection Projection(const std::string& text) {
-    const auto tokens = Tokens(text);
+}  // namespace detail
+
+inline SemanticProjection ParseProjection(const std::string& text) {
+    const auto tokens = detail::Tokens(text);
     SemanticProjection out;
-    if (tokens.empty() || !tokens[0].identifier) return out;
+    if (tokens.empty()) return out;
+    if (!tokens.back().quoted && tokens.back().text == "*") {
+        out.all_fields = true;
+        return out;
+    }
+    if (!tokens[0].identifier) return out;
     size_t i = 0;
     bool aggregate = tokens.size() > 1 && tokens[1].text == "(" && !tokens[1].quoted;
     bool distinct = false;
     if (aggregate) {
-        out.function = Lower(tokens[0].text);
+        out.function = detail::Lower(tokens[0].text);
         if (out.function != "count" && out.function != "distinctcount" && out.function != "sum" &&
             out.function != "avg" && out.function != "mean" && out.function != "min" && out.function != "max")
             return {};
         i = 2;
-        if (i < tokens.size() && Keyword(tokens[i], "distinct")) {
+        if (i < tokens.size() && detail::Keyword(tokens[i], "distinct")) {
             distinct = true;
             ++i;
         }
@@ -124,7 +131,7 @@ inline SemanticProjection Projection(const std::string& text) {
     }
     if (aggregate && (i >= tokens.size() || tokens[i].text != ")" || tokens[i++].quoted)) return {};
     if (i < tokens.size()) {
-        if (Keyword(tokens[i], "as")) ++i;
+        if (detail::Keyword(tokens[i], "as")) ++i;
         if (i >= tokens.size() || !tokens[i].identifier) return {};
         out.alias = tokens[i++].text;
     }
@@ -136,10 +143,11 @@ inline SemanticProjection Projection(const std::string& text) {
         dataset::Set(configuration, "count", out.source_field == "*" ? "rows" : "non_null", a);
         configuration.AddMember("distinct", distinct || out.function == "distinctcount", a);
         out.configuration_json = dataset::Encode(configuration);
+    } else if (aggregate) {
+        out.inherit_unit = true;
     }
     return out;
 }
-}  // namespace detail
 
 inline dataset::Value GroupKeys(const AggregateQuery& query, dataset::Alloc& alloc) {
     dataset::Value keys(rapidjson::kArrayType);
@@ -153,7 +161,7 @@ inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& stat
     if (statement.columns.empty()) return {{"*", "identity", "", "{}", "", true}};
     std::vector<SemanticProjection> projections;
     for (size_t i = 0; i < statement.columns.size(); ++i) {
-        auto projection = detail::Projection(statement.columns[i]);
+        auto projection = ParseProjection(statement.columns[i]);
         if (projection.operation != "unknown" && i < statement.column_aliases.size() &&
             !statement.column_aliases[i].empty()) {
             projection.alias = statement.column_aliases[i];
@@ -178,7 +186,6 @@ inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& stat
                     projection.result_unit = "unix_ms";
             } else {
                 dataset::Set(config, "null_policy", column.field.empty() ? "count_rows" : "ignore_nulls", a);
-                projection.inherit_unit = column.kind != AggregateKind::Count;
             }
             if (query.width_ms) {
                 dataset::Set(config, "time_field", query.time_field, a);

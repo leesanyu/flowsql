@@ -4158,6 +4158,17 @@ int main() {
             ASSERT_EQ(batch->column(1)->GetScalar(0).ValueOrDie()->ToString(), "3");
         };
         verify("native_sync");
+        const std::string summary = "SELECT AVG(id) AS mean FROM sqlite.local.src WHERE id >= 2";
+        ASSERT_EQ(sql_classify("", MakeReq(summary), response), error::OK);
+        ASSERT_EQ(exec("", MakeReq(summary + " INTO dataframe.summary_sync"), response), error::OK);
+        auto verify_summary = [&](const char* name) {
+            auto result = std::dynamic_pointer_cast<IDataFrameChannel>(registry->Get(name));
+            DataFrame frame;
+            ASSERT_TRUE(result && result->Read(&frame) == 0 && frame.RowCount() == 1);
+            auto mean = std::dynamic_pointer_cast<arrow::DoubleArray>(frame.ToArrow()->GetColumnByName("mean"));
+            ASSERT_TRUE(mean && mean->Value(0) == 2.5);
+        };
+        verify_summary("summary_sync");
         auto submit = FindRouteHandler(loader, "POST", "/scheduler/batch/submit");
         auto status = FindRouteHandler(loader, "POST", "/scheduler/batch/status");
         dataset::Json request(rapidjson::kObjectType);
@@ -4168,7 +4179,8 @@ int main() {
         dataset::Set(request, "sql_text",
                      query +
                          "native_async; SELECT * FROM sqlite.local.src WHERE id=2 "
-                         "INTO dataframe.native_second;",
+                         "INTO dataframe.native_second; " +
+                         summary + " HAVING COUNT(*) > 0 INTO dataframe.summary_async;",
                      request.GetAllocator());
         ASSERT_EQ(submit("", dataset::Encode(request), response), error::OK);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -4176,7 +4188,7 @@ int main() {
             ASSERT_EQ(status("", identity, response), error::OK);
             dataset::Json progress;
             progress.Parse(response.c_str());
-            ASSERT_EQ(progress["sql_count"].GetInt(), 2);
+            ASSERT_EQ(progress["sql_count"].GetInt(), 3);
             const auto state = dataset::Get(progress, "status");
             if (state == "completed") break;
             ASSERT_TRUE(state == "pending" || state == "running");
@@ -4184,11 +4196,12 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         verify("native_async");
+        verify_summary("summary_async");
         ASSERT_TRUE(registry->Get("native_second") != nullptr);
-        for (const char* sql :
-             {"SELECT * FROM sqlite.unknown.src", "SELECT * FROM sqlite.local.src USING builtin.x THEN",
-              "SELECT * FROM sqlite.local.src JOIN sqlite.other.src USING (id)",
-              "SELECT * FROM sqlite.local.src USING (id)"}) {
+        for (const char* sql : {"SELECT * FROM sqlite.unknown.src", "SELECT AVG(id) FROM sqlite.unknown.src",
+                                "SELECT * FROM sqlite.local.src USING builtin.x THEN",
+                                "SELECT * FROM sqlite.local.src JOIN sqlite.other.src USING (id)",
+                                "SELECT * FROM sqlite.local.src USING (id)"}) {
             ASSERT_TRUE(sql_classify("", MakeReq(sql), response) != error::OK);
             ASSERT_TRUE(exec("", MakeReq(sql), response) != error::OK);
         }

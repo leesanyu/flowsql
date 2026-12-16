@@ -8,12 +8,27 @@
 #include <sqlite3.h>
 
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <limits>
 
 #include "../db_session.h"
 
 namespace flowsql::database {
+
+inline std::shared_ptr<arrow::Field> SqliteDeclaredField(const std::string& name, const char* declaration) {
+    if (!declaration) return arrow::field(name, arrow::null());
+    std::string type = declaration;
+    for (auto& c : type) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (type.find("INT") != type.npos) return arrow::field(name, arrow::int64());
+    if (type.find("REAL") != type.npos || type.find("FLOAT") != type.npos || type.find("DOUBLE") != type.npos)
+        return arrow::field(name, arrow::float64());
+    if (type.find("NUMERIC") != type.npos || type.find("DECIMAL") != type.npos)
+        return arrow::field(name, arrow::float64(), true, arrow::key_value_metadata({"native_type"}, {"decimal"}));
+    if (type.find("BOOL") != type.npos) return arrow::field(name, arrow::boolean());
+    if (type.find("BLOB") != type.npos) return arrow::field(name, arrow::binary());
+    return arrow::field(name, arrow::utf8());
+}
 
 // The cursor owns stmt. The session must outlive both the cursor and a concurrent Cancel.
 class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBinding {
@@ -30,13 +45,18 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
     int BindResultColumns(const std::vector<DatabaseResultColumn>& columns) override {
         if (schema_) return Fail("SQLite result schema already frozen");
         for (const auto& column : columns) {
-            if (column.index < 0 || column.index >= static_cast<int>(fields_.size()) || !column.type ||
-                column.type->id() == arrow::Type::NA)
-                return Fail("invalid SQLite result binding");
-            auto& field = fields_[column.index];
-            if (field->type()->id() != arrow::Type::NA)
-                return Fail(ColumnError(column.index, "result column already typed"));
-            field = arrow::field(field->name(), column.type, column.nullable);
+            const auto count = static_cast<int>(fields_.size());
+            const int index = column.index < 0 ? count + column.index : column.index;
+            if (index < 0 || index >= count) return Fail("invalid SQLite result binding");
+            auto& field = fields_[index];
+            if (field->type()->id() != arrow::Type::NA) return Fail(ColumnError(index, "result column already typed"));
+            if (const auto* input = std::get_if<DatabaseAggregateInput>(&column.type)) {
+                aggregate_inputs_.emplace_back(index, *input);
+                continue;
+            }
+            const auto& type = std::get<std::shared_ptr<arrow::DataType>>(column.type);
+            if (!type || type->id() == arrow::Type::NA) return Fail("invalid SQLite result binding");
+            field = arrow::field(field->name(), type, column.nullable);
         }
         return 0;
     }
@@ -142,6 +162,27 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
         return 0;
     }
 
+    int ResolveEmptyAggregates() {
+        for (const auto& [index, input] : aggregate_inputs_) {
+            if (columns_[index].builder) continue;
+            const char* decl = nullptr;
+            if (sqlite3_table_column_metadata(db_, nullptr, input.table.c_str(), input.field.c_str(), &decl, nullptr,
+                                              nullptr, nullptr, nullptr) != SQLITE_OK ||
+                !decl)
+                return Fail(ColumnError(index, "unknown type: aggregate input declaration unavailable"));
+            auto field = SqliteDeclaredField(fields_[index]->name(), decl);
+            if (input.sum && field->type()->id() != arrow::Type::INT64 && field->type()->id() != arrow::Type::DOUBLE)
+                return Fail(ColumnError(index, "unknown type: SUM needs a numeric declaration"));
+            fields_[index] = std::move(field);
+            if (StartColumn(index) != 0) return -1;
+            --unknown_;
+        }
+        for (int i = 0; i < static_cast<int>(columns_.size()); ++i)
+            if (!columns_[i].builder)
+                return Fail(ColumnError(i, rows_ ? "unknown type: all NULL" : "unknown type: empty result"));
+        return 0;
+    }
+
     int Prepare() {
         if (!error_.empty()) return -1;
         if (cancelled_) return Fail("SQLite read cancelled");
@@ -160,7 +201,7 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
             while (columns_[i].builder) ++i;
             if (rows_ == kProbeRows || probe_bytes_ == kProbeBytes) return Fail(ColumnError(i, "probe limit exceeded"));
             if (Advance() < 0) return -1;
-            if (!cursor_) return Fail(ColumnError(i, rows_ ? "unknown type: all NULL" : "unknown type: empty result"));
+            if (!cursor_ && ResolveEmptyAggregates() != 0) return -1;
         }
         schema_ = arrow::schema(fields_, metadata_);
         return 0;
@@ -292,6 +333,7 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
     arrow::FieldVector fields_;
     std::shared_ptr<const arrow::KeyValueMetadata> metadata_;
     std::vector<Column> columns_;
+    std::vector<std::pair<int, DatabaseAggregateInput>> aggregate_inputs_;
     int unknown_ = 0;
     int rows_ = 0;
     int64_t probe_bytes_ = 0;

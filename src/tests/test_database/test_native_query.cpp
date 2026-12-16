@@ -1,5 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#include <arrow/io/memory.h>
+#include <arrow/ipc/reader.h>
 #include <framework/core/channel_adapter.h>
 #include <framework/core/dataframe_channel.h>
 #include <framework/interfaces/ichannel_registry.h>
@@ -11,14 +13,45 @@
 #include <common/channel_dataset.hpp>
 #include <common/loader.hpp>
 #include <iostream>
+#include <numeric>
 
 using namespace flowsql;
 namespace {
+// Record the actual rows crossing the driver boundary before materialization or operator execution.
+class ObservedReader final : public IBatchReader, public IDatabaseResultBinding {
+ public:
+    ObservedReader(IBatchReader* inner, std::vector<int64_t>& rows) : inner_(inner), rows_(rows) {}
+    int BindResultColumns(const std::vector<DatabaseResultColumn>& columns) override {
+        return dynamic_cast<IDatabaseResultBinding&>(*inner_).BindResultColumns(columns);
+    }
+    int GetSchema(const uint8_t** data, size_t* size) override { return inner_->GetSchema(data, size); }
+    int Next(const uint8_t** data, size_t* size) override {
+        int rc = inner_->Next(data, size);
+        if (rc) return rc;
+        auto buffer = std::make_shared<arrow::Buffer>(*data, *size);
+        auto stream =
+            arrow::ipc::RecordBatchStreamReader::Open(std::make_shared<arrow::io::BufferReader>(buffer)).ValueOrDie();
+        while (auto batch = stream->Next().ValueOrDie()) rows_.push_back(batch->num_rows());
+        return 0;
+    }
+    void Cancel() override { inner_->Cancel(); }
+    void Close() override { inner_->Close(); }
+    const char* GetLastError() override { return inner_->GetLastError(); }
+    void Release() override {
+        inner_->Release();
+        delete this;
+    }
+
+ private:
+    IBatchReader* inner_;
+    std::vector<int64_t>& rows_;
+};
+
 // Count both real read paths immediately before dispatch, including failed requests.
 class ObservedChannel final : public IDatabaseChannel {
  public:
-    ObservedChannel(std::shared_ptr<IDatabaseChannel> db, std::vector<std::string>& queries)
-        : db_(std::move(db)), queries_(queries) {}
+    ObservedChannel(std::shared_ptr<IDatabaseChannel> db, std::vector<std::string>& queries, std::vector<int64_t>& rows)
+        : db_(std::move(db)), queries_(queries), rows_(rows) {}
     const char* Category() override { return db_->Category(); }
     const char* Name() override { return db_->Name(); }
     const char* Type() override { return db_->Type(); }
@@ -31,11 +64,16 @@ class ObservedChannel final : public IDatabaseChannel {
     const char* GetLastError() override { return db_->GetLastError(); }
     int CreateReader(const char* query, IBatchReader** reader) override {
         queries_.emplace_back(query);
-        return db_->CreateReader(query, reader);
+        int rc = db_->CreateReader(query, reader);
+        if (!rc) *reader = new ObservedReader(*reader, rows_);
+        return rc;
     }
     int ExecuteQueryArrow(const char* query, std::vector<std::shared_ptr<arrow::RecordBatch>>* batches) override {
         queries_.emplace_back(query);
-        return db_->ExecuteQueryArrow(query, batches);
+        int rc = db_->ExecuteQueryArrow(query, batches);
+        if (!rc)
+            for (const auto& batch : *batches) rows_.push_back(batch->num_rows());
+        return rc;
     }
     int CreateArrowReader(const char* query, IArrowReader** reader) override {
         queries_.emplace_back(query);
@@ -56,15 +94,17 @@ class ObservedChannel final : public IDatabaseChannel {
  private:
     std::shared_ptr<IDatabaseChannel> db_;
     std::vector<std::string>& queries_;
+    std::vector<int64_t>& rows_;
 };
 
 struct LeaseRecorder final : IDatabaseChannelLeaseProvider {
     IDatabaseChannelLeaseProvider* provider = nullptr;
     std::vector<std::string> queries;
+    std::vector<int64_t> rows;
     std::shared_ptr<IDatabaseChannel> AcquireChannel(const char* type, const char* name) override {
         auto channel = provider->AcquireChannel(type, name);
         if (!channel) return {};
-        return std::make_shared<ObservedChannel>(std::move(channel), queries);
+        return std::make_shared<ObservedChannel>(std::move(channel), queries, rows);
     }
 };
 
@@ -96,6 +136,7 @@ void CheckBackend(const std::string& type, LeaseRecorder& recorder, ISchedulerCo
         dataset::Json request(rapidjson::kObjectType);
         dataset::Set(request, "sql", sql, request.GetAllocator());
         recorder.queries.clear();
+        recorder.rows.clear();
         std::string response;
         auto rc = scheduler->ExecuteBatch(dataset::Encode(request), &response);
         if ((rc == 0) != success || recorder.queries != expected) {
@@ -114,23 +155,32 @@ void CheckBackend(const std::string& type, LeaseRecorder& recorder, ISchedulerCo
         }
     };
     const std::string pass = " USING builtin.passthrough";
-    auto compare = [&](const std::string& projection, const std::string& relation, const std::string& tail) {
+    auto compare = [&](const std::string& projection, const std::string& relation, const std::string& tail,
+                       std::vector<DatabaseResultColumn> sqlite_columns = {}) {
         const std::string head = "SELECT " + projection + " FROM ";
         const auto native = head + relation + tail;
         DataFrameChannel direct("_native", "direct");
         std::string issue;
         assert(direct.Open() == 0);
-        int rc = ChannelAdapter::ReadToDataFrame(db.get(), native.c_str(), &direct, &issue);
+        if (type != "sqlite") sqlite_columns.clear();
+        int rc = ChannelAdapter::ReadToDataFrame(db.get(), native.c_str(), &direct, &issue, sqlite_columns);
         if (rc) std::cerr << native << " " << issue << "\n";
         assert(rc == 0);
         DataFrame expected;
-        assert(direct.Read(&expected) == 0 && expected.RowCount() > 0);
+        assert(direct.Read(&expected) == 0);
+        if (relation == table) assert(expected.RowCount() > 0);
         for (const std::string& stage : {std::string(), pass}) {
             execute(head + prefix + relation + tail + "\n" + stage + " INTO dataframe.native_result", true, {native});
             auto output = std::dynamic_pointer_cast<IDataFrameChannel>(registry->Get("native_result"));
             DataFrame result;
             assert(output && output->Read(&result) == 0);
             assert(result.ToArrow()->Equals(*expected.ToArrow()));
+            assert(std::accumulate(recorder.rows.begin(), recorder.rows.end(), int64_t{0}) == expected.RowCount());
+            if (relation != table) {
+                std::cout << type << " " << native << stage << " batches:";
+                for (auto rows : recorder.rows) std::cout << " " << rows;
+                std::cout << std::endl;
+            }
             if (projection.find("AS adjusted") != std::string::npos) {
                 assert(result.RowCount() == 3);
                 for (int i = 0; i < 3; ++i)
@@ -138,6 +188,7 @@ void CheckBackend(const std::string& type, LeaseRecorder& recorder, ISchedulerCo
                            std::to_string(i + 2));
             }
         }
+        return expected.ToArrow();
     };
     for (const std::string expr : {"ms+1", "ms + 1", "ms\n +\n 1"})
         compare(expr + " AS adjusted", table, " ORDER BY ms");
@@ -155,6 +206,39 @@ void CheckBackend(const std::string& type, LeaseRecorder& recorder, ISchedulerCo
         const auto head = "SELECT missing_column FROM ";
         execute(head + prefix + table + stage + " INTO dataframe.native_failed", false, {head + table});
     }
+    const auto facts = table + "_facts";
+    const std::string definition = type == "clickhouse" ? "(app String,ms Nullable(Int64),wide Int64) ENGINE=Memory"
+                                                        : "(app VARCHAR(12),ms BIGINT,wide BIGINT)";
+    assert(db->ExecuteSql(("CREATE TABLE " + facts + definition).c_str()) >= 0);
+    assert(db->ExecuteSql(("INSERT INTO " + facts +
+                           " VALUES ('a',10,9007199254740993),('a',NULL,2),('a',20,0),('A',7,0),('a ',5,0)")
+                              .c_str()) >= 0);
+    for (const std::string having : {"", " HAVING COUNT(*) > 0"}) {
+        auto means = compare("app, AVG(ms) AS latency", facts, " WHERE ms >= 10 GROUP BY app" + having);
+        assert(means->num_rows() == 1 && means->column(1)->GetScalar(0).ValueOrDie()->ToString() == "15");
+        if (type == "sqlite") assert(means->column(1)->type_id() == arrow::Type::DOUBLE);
+    }
+    auto count = compare("COUNT(*) AS n", facts, "", {{0, arrow::int64(), false}});
+    assert(count->num_rows() == 1 && count->column(0)->GetScalar(0).ValueOrDie()->ToString() == "5");
+    compare("app, COUNT(*) AS n, COUNT(ms) AS valid, SUM(ms) AS total, MIN(ms) AS low, MAX(ms) AS high", facts,
+            " GROUP BY app ORDER BY app", {{1, arrow::int64(), false}, {2, arrow::int64(), false}});
+    auto empty = compare("app, AVG(ms) AS latency", facts, " WHERE ms < 0 GROUP BY app", {{1, arrow::float64(), true}});
+    assert(empty->num_rows() == 0);
+    auto nulls = compare(
+        "COUNT(*) AS n, SUM(ms) AS total, MIN(ms) AS low, MAX(ms) AS high", facts, " WHERE ms < 0",
+        {{0, arrow::int64(), false}, {1, arrow::int64(), true}, {2, arrow::int64(), true}, {3, arrow::int64(), true}});
+    assert(nulls->num_rows() == 1 && nulls->column(0)->GetScalar(0).ValueOrDie()->ToString() == "0");
+    auto wide = compare("MAX(wide) AS exact_value", facts, "");
+    assert(wide->column(0)->GetScalar(0).ValueOrDie()->ToString() == "9007199254740993");
+    const std::string invalid = "SELECT SUM(no_such_field) FROM ";
+    DataFrameChannel failed("_native", "error");
+    std::string error;
+    assert(failed.Open() == 0);
+    assert(ChannelAdapter::ReadToDataFrame(db.get(), (invalid + facts).c_str(), &failed, &error) != 0);
+    assert(!error.empty());
+    execute(invalid + prefix + facts + " INTO dataframe.native_failed", false, {invalid + facts});
+    assert(recorder.rows.empty());
+    assert(db->ExecuteSql(("DROP TABLE " + facts).c_str()) >= 0);
     const auto source = "SELECT * FROM " + prefix + table;
     for (const auto& invalid :
          {"SELECT * FROM " + type + ".missing." + table,

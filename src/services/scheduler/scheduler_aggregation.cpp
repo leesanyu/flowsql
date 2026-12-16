@@ -5,12 +5,10 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <arrow/ipc/api.h>
-#include <arrow/util/byte_size.h>
 #include <framework/core/filter_expression.h>
 #include <framework/core/sql_parser.h>
 #include <framework/interfaces/idatabase_channel.h>
 #include <framework/interfaces/idatabase_result_binding.h>
-#include <charconv>
 #include <set>
 
 #include "scheduler_internal_utils.h"
@@ -105,44 +103,6 @@ arrow::Status Bind(const SqlStatement& stmt, const std::shared_ptr<arrow::Schema
     return arrow::Status::OK();
 }
 
-// SQLite integer SUM has an intermediate overflow check. A nonnegative lower bound makes it equivalent
-// to checking the exact final sum. Rebuild the predicate from the bound grammar, never splice WHERE text.
-bool NonnegativeSum(const AggregateQuery& query) {
-    const auto& f = query.filter;
-    return query.columns.size() == 1 && query.columns[0].kind == AggregateKind::Sum && f &&
-           f->kind == FilterExprKind::kCompare && f->compare_op == FilterCompareOp::kGreaterEqual &&
-           f->operands[0]->kind == FilterExprKind::kField && f->operands[0]->field_name == query.columns[0].field &&
-           f->operands[1]->literal.kind == FilterLiteralKind::kInteger && f->operands[1]->literal.text.front() != '-';
-}
-
-AggregateBatch ReadScalar(DatabaseInput* input, const AggregatePlan& plan, uint64_t budget) {
-    ARROW_ASSIGN_OR_RAISE(auto batch, input->Next());
-    if (!batch || batch->num_rows() != 1) return arrow::Status::IOError("aggregate_read: missing aggregate row");
-    arrow::Int64Builder builder;
-    if (batch->num_columns() == 2 && !batch->column(1)->IsNull(0))
-        return arrow::Status::Invalid("aggregate_bind: SQLite value does not match integer declaration");
-    if (batch->column(0)->IsNull(0)) {
-        if (!plan.output->field(0)->nullable()) return arrow::Status::Invalid("aggregate_read: unexpected null count");
-        ARROW_RETURN_NOT_OK(builder.AppendNull());
-    } else if (batch->column(0)->type_id() == arrow::Type::INT64) {
-        ARROW_RETURN_NOT_OK(builder.Append(static_cast<const arrow::Int64Array&>(*batch->column(0)).Value(0)));
-    } else {
-        ARROW_ASSIGN_OR_RAISE(auto scalar, batch->column(0)->GetScalar(0));
-        auto text = scalar->ToString();
-        int64_t value;
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-            return arrow::Status::Invalid("aggregate_overflow: invalid integer aggregate");
-        ARROW_RETURN_NOT_OK(builder.Append(value));
-    }
-    ARROW_ASSIGN_OR_RAISE(auto extra, input->Next());
-    if (extra) return arrow::Status::IOError("aggregate_read: unexpected extra aggregate row");
-    ARROW_ASSIGN_OR_RAISE(auto values, builder.Finish());
-    auto result = arrow::RecordBatch::Make(plan.output, 1, {values});
-    if (static_cast<uint64_t>(arrow::util::TotalBufferSize(*result)) > budget)
-        return arrow::Status::CapacityError("aggregate_budget: result");
-    return result;
-}
 // SQLite permits values of a different storage class even in declared integer columns. Check the
 // original storage class alongside the projection before accepting the driver's converted values.
 arrow::Status ValidateStorage(const arrow::RecordBatch& batch, int count) {
@@ -163,9 +123,8 @@ arrow::Status ValidateStorage(const arrow::RecordBatch& batch, int count) {
 }
 }  // namespace
 
-AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlStatement& stmt,
-                                          AggregateExecution* execution, uint64_t budget_bytes,
-                                          const std::function<bool()>& interrupted) {
+AggregateBatch ComputeDatabaseWindow(IDatabaseChannel* source, const SqlStatement& stmt, AggregateExecution* execution,
+                                     uint64_t budget_bytes, const std::function<bool()>& interrupted) {
     if (interrupted()) return arrow::Status::Cancelled("aggregate_cancel: interrupted");
     const auto& query = *stmt.aggregation;
     std::string dialect, name, table;
@@ -186,7 +145,7 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
     std::set<std::string> fields;
     for (const auto& column : query.columns)
         if (!column.field.empty()) fields.insert(column.field);
-    if (query.width_ms) fields.insert(query.time_field);
+    fields.insert(query.time_field);
     if (query.filter) CollectFields(*query.filter, &fields);
     auto& plan = execution->plan;
     auto& sql = execution->source_sql;
@@ -196,22 +155,7 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
         if (!projection.empty()) projection += ", ";
         projection += quote(field);
     }
-    if (query.columns.size() == 1 && fields.empty() && !query.filter) {
-        ARROW_RETURN_NOT_OK(Bind(stmt, arrow::schema({}), &plan));
-        sql = "SELECT COUNT(*)" + from;
-        if (dialect == "sqlite") columns.push_back({0, arrow::int64(), false});
-    } else if (dialect == "sqlite" && NonnegativeSum(query)) {
-        DatabaseInput metadata;
-        ARROW_RETURN_NOT_OK(metadata.Open(source, "SELECT " + projection + from + " LIMIT 0"));
-        ARROW_RETURN_NOT_OK(Bind(stmt, metadata.schema, &plan));
-        if (plan.input->field(0)->type()->id() == arrow::Type::INT64) {
-            columns = {{0, arrow::int64(), true}, {1, arrow::int64(), true}};
-            sql = "SELECT SUM(" + projection + "), MAX(CASE WHEN typeof(" + projection + ") <> 'integer' THEN 1 END)" +
-                  from + " WHERE " + projection + " >= " + query.filter->operands[1]->literal.text;
-        }
-    }
-    execution->source_computed = !sql.empty();
-    const bool check_storage = dialect == "sqlite" && !execution->source_computed && !fields.empty();
+    const bool check_storage = dialect == "sqlite";
     if (check_storage) {
         int index = static_cast<int>(fields.size());
         for (const auto& field : fields) {
@@ -219,10 +163,9 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
             columns.push_back({index++, arrow::utf8(), false});
         }
     }
-    if (!execution->source_computed) sql = "SELECT " + (projection.empty() ? "1" : projection) + from;
+    sql = "SELECT " + projection + from;
     DatabaseInput input;
     ARROW_RETURN_NOT_OK(input.Open(source, sql, columns));
-    if (execution->source_computed) return ReadScalar(&input, plan, budget_bytes);
     ARROW_RETURN_NOT_OK(Bind(stmt, input.schema, &plan));
     auto next = [&]() -> AggregateBatch {
         ARROW_ASSIGN_OR_RAISE(auto batch, input.Next());

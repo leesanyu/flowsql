@@ -95,7 +95,8 @@ GROUP BY store;
 
 | 分析或传输方式 | 输入 | 结果与出口 | 组合限制 |
 | --- | --- | --- | --- |
-| [有限聚合与固定窗口](docs/sql-workflow.md#有限数据聚合与时间窗口) | DataFrame 或四类数据库单表 | 任务结果，可 `INTO dataframe.<名称>` | 统一聚合使用一个来源。要继续调用算子，先发布汇总表 |
+| [数据库普通聚合](docs/sql-workflow.md#选择聚合的计算位置) | 已登记的 SQLite、MySQL、PostgreSQL 或 ClickHouse | 源库计算汇总，结果可直接交给相容算子 | 单库执行，按该库的分组和数值规则计算 |
+| [DataFrame 聚合与固定窗口](docs/sql-workflow.md#有限数据聚合与时间窗口) | DataFrame，或显式指定固定窗口的数据库单表 | 本地计算，可 `INTO dataframe.<名称>` | 统一聚合使用一个来源。要继续调用算子，先发布汇总表 |
 | [Kafka 流窗口](docs/kafka.md#结构化流时间窗口) | 单个结构化 Kafka 来源 | Kafka `event` 目标 | 独占消费组并持有全部分区，按事件时间封窗 |
 | [标准统计与探索](docs/exploration.md#标准统计与探索算子) | 符合输入要求的有限表 | 主表、附属表、计算依据和图表 | `THEN` 和 `INTO` 只传递主表 |
 | [离线网络分析](docs/npm.md#选择模块和结果) | PCAP 或 PCAPNG | DataFrame 或托管数据库 | 普通输出用 `observing` 选一个实体，托管目标保存所有启用实体 |

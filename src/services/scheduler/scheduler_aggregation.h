@@ -8,14 +8,12 @@ namespace flowsql {
 struct IDatabaseChannel;
 struct SqlStatement;
 namespace scheduler {
-// Contains the executed data query, excluding schema discovery. No retry on a failed source query.
+// Finite local execution. Only database windows need a source projection.
 struct AggregateExecution {
     AggregatePlan plan;
-    bool source_computed = false;
     std::string source_sql;
 };
-AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlStatement& stmt,
-                                          AggregateExecution* execution, uint64_t budget_bytes,
-                                          const std::function<bool()>& interrupted);
+AggregateBatch ComputeDatabaseWindow(IDatabaseChannel* source, const SqlStatement& stmt, AggregateExecution* execution,
+                                     uint64_t budget_bytes, const std::function<bool()>& interrupted);
 }  // namespace scheduler
 }  // namespace flowsql

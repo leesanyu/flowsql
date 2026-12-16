@@ -21,13 +21,13 @@
 #include <common/operator_block_contract.hpp>
 #include <common/operator_contract_execution.hpp>
 #include <common/operator_contract_observation.hpp>
+#include <common/semantic_context.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <regex>
 #include <sstream>
 #include <thread>
 #include <type_traits>
@@ -1925,12 +1925,27 @@ static std::string ExtractTableName(const std::string& dest_name) {
 static std::vector<DatabaseResultColumn> ResultColumns(IDatabaseChannel* source, const SqlStatement& stmt) {
     std::vector<DatabaseResultColumn> columns;
     if (std::string_view(source->Category()) != "sqlite") return columns;
-    static const std::regex aggregate(R"((count|avg)\(\s*(\*|[a-z_]\w*)\s*\))", std::regex::icase);
-    for (size_t i = 0; i < stmt.columns.size(); ++i) {
-        std::smatch match;
-        if (!std::regex_match(stmt.columns[i], match, aggregate)) continue;
-        const bool average = ToLowerAscii(match[1].str()) == "avg";
-        columns.push_back({static_cast<int>(i), average ? arrow::float64() : arrow::int64(), average});
+    const int width = static_cast<int>(stmt.columns.size());
+    bool expanded = false;
+    for (int i = 0; i < width; ++i) {
+        const auto projection = semantics::ParseProjection(stmt.columns[i]);
+        if (projection.all_fields) {
+            // Between two wildcards neither end gives a reliable output position.
+            while (!columns.empty() && columns.back().index < 0) columns.pop_back();
+            expanded = true;
+            continue;
+        }
+        const int index = expanded ? i - width : i;
+        const auto& function = projection.function;
+        if (function == "count")
+            columns.push_back({index, arrow::int64(), false});
+        else if (function == "avg")
+            columns.push_back({index, arrow::float64(), true});
+        else if (!stmt.compound_source && (function == "sum" || function == "min" || function == "max")) {
+            auto table = semantics::ParseProjection(ExtractTableName(stmt.sources.front())).source_field;
+            columns.push_back(
+                {index, DatabaseAggregateInput{std::move(table), projection.source_field, function == "sum"}, true});
+        }
     }
     return columns;
 }

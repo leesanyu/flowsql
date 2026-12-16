@@ -13,7 +13,7 @@ FlowSQL 将数据接入和发布抽象为通道，将分析方法封装为算子
 | Web 请求 | 工作台把 SQL 提交给 `POST /api/tasks/batch/execute`。Web 通过 Gateway 将 `/tasks/batch/execute` 转到 Task | [Web API](../src/services/web/web_server.cpp) · [任务入口](../src/services/task/task_plugin.cpp) |
 | 任务与调度 | Task 向 Scheduler 确认任务类型，在 SQLite 中记录任务，通过进程内的 `ISchedulerControlService` 提交执行 | [调度客户端](../src/framework/core/scheduler_control_client.cpp) · [任务记录](../src/services/task/task_store_sqlite.cpp) |
 | 解析与绑定 | Scheduler 解析 SQL，找到 Catalog 管理的 `dataframe.orders`，根据实际列名和类型绑定分组键 `store` 和数值列 `amount` | [SQL 解析器](../src/framework/core/sql_parser.cpp) · [调度入口](../src/services/scheduler/scheduler_routes.cpp) · [DataFrame 目录](../src/services/catalog/) |
-| 分组与聚合 | 调度器读取 Arrow 数据，按门店计算订单数和平均订单金额。换成数据库单表时，可由数据库计算，也可读取必要列后在本地计算 | [聚合实现](../src/framework/core/sql_aggregation.cpp) · [数据库聚合](../src/services/scheduler/scheduler_aggregation.cpp) |
+| 分组与聚合 | 调度器读取 Arrow 数据，按门店计算订单数和平均订单金额。换成数据库单表后，源库执行这条分组查询，调度器只接收汇总行。显式指定 `WINDOW TUMBLING` 时，调度器读取必要列并在本地计算窗口 | [本地聚合](../src/framework/core/sql_aggregation.cpp) · [原生查询](../src/services/scheduler/scheduler_stream_executor.cpp) · [数据库窗口](../src/services/scheduler/scheduler_aggregation.cpp) |
 | 结果回看 | Scheduler 将结果表保存为 Arrow IPC 快照，用 SQLite 维护索引。工作台按任务、结果和数据集读取分页数据或绘图 | [结果存储](../src/services/scheduler/task_result_store.cpp) · [结果接口](../config/task-results/api.schema.json) |
 
 **任务记录、结果快照和输出通道各有用途。** 任务记录回答「这次查询成功了吗」，快照回答「当时算出了什么」。要让下一条 SQL 读取这份汇总，可以用 `INTO` 将它发布到输出通道。覆盖同名通道不会改写历史快照。保留期限与外部写入确认见[任务结果与图表](sql-workflow.md#任务结果与图表)。

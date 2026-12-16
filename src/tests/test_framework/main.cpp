@@ -4520,7 +4520,9 @@ void test_flow_labeling_public_contract() {
 // ============================================================
 void test_describe_sql_command() {
     SqlParser parser;
-    assert(!parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples").error.empty());
+    assert(!parser.Parse("SELECT latency AS value, count(*) AS total FROM dataframe.samples").error.empty());
+    auto native = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples");
+    assert(native.error.empty() && !native.aggregation);
     auto aliased = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples GROUP BY latency");
     assert(aliased.error.empty());
     assert((aliased.columns == std::vector<std::string>{"latency", "count(*)"}));

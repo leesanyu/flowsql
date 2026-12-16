@@ -12,11 +12,15 @@
 #include <arrow/ipc/reader.h>
 #include <arrow/ipc/writer.h>
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -25,7 +29,7 @@ namespace database {
 
 // RelationBatchReader — 行式数据库通用批量读取器
 // 将 IResultSet（行式游标）适配为 IBatchReader（Arrow IPC 流）
-// MySQL 和 SQLite 共用此实现，无需各自重复
+// MySQL 与 PostgreSQL 共用，SQLite 使用独立的动态类型读取器。
 class RelationBatchReader : public IBatchReader {
  public:
     RelationBatchReader(std::shared_ptr<IDbSession> session, IResultSet* result, std::shared_ptr<arrow::Schema> schema,
@@ -155,10 +159,17 @@ class RelationBatchReader : public IBatchReader {
                     }
                     case arrow::Type::DOUBLE: {
                         double v;
-                        if (result_->GetDouble(col, &v) == 0)
-                            (void)static_cast<arrow::DoubleBuilder*>(b)->Append(v);
-                        else
-                            (void)b->AppendNull();
+                        const auto& field = schema_->field(col);
+                        const auto& meta = field->metadata();
+                        const bool decimal =
+                            meta && meta->Contains("native_type") && *meta->Get("native_type") == "decimal";
+                        if (result_->GetDouble(col, &v) != 0 || (decimal && !ExactDecimal(col, v))) {
+                            last_error_ = std::string(decimal ? "Decimal cannot be represented exactly as double: "
+                                                              : "invalid double: ") +
+                                          field->name();
+                            return -1;
+                        }
+                        (void)static_cast<arrow::DoubleBuilder*>(b)->Append(v);
                         break;
                     }
                     case arrow::Type::BOOL: {
@@ -264,6 +275,27 @@ class RelationBatchReader : public IBatchReader {
     void Release() override { delete this; }
 
  private:
+    // Both drivers supply fixed-point decimal text. A double with binary exponent e needs at most
+    // digits - e fractional decimal places to print its exact value (including subnormals).
+    bool ExactDecimal(int index, double value) const {
+        const char* raw;
+        size_t length;
+        if (!std::isfinite(value) || result_->GetString(index, &raw, &length) != 0) return false;
+        int exponent;
+        std::frexp(value, &exponent);
+        const int scale = std::max(0, std::numeric_limits<double>::digits - exponent);
+        char buffer[1152];
+        const auto text = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, scale);
+        auto normalized = [](std::string_view s) {
+            if (s.find('.') != s.npos) {
+                while (s.back() == '0') s.remove_suffix(1);
+                if (s.back() == '.') s.remove_suffix(1);
+            }
+            return s;
+        };
+        return text.ec == std::errc{} && normalized({raw, length}) == normalized({buffer, size_t(text.ptr - buffer)});
+    }
+
     std::shared_ptr<IDbSession> session_;
     IResultSet* result_;
     std::shared_ptr<arrow::Schema> schema_;

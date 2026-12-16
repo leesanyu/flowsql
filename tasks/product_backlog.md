@@ -25,11 +25,10 @@
 
 ## 待办 Feature
 
-[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真和数据库原生查询边界已完成。剩余 12 项先从普通聚合源端执行到发布进度收拢四项框架职责，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
+[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真、数据库原生查询边界和数据库普通聚合源端执行已完成。剩余 11 项先从算子执行策略到发布进度收拢三项框架职责，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 数据库普通聚合源端执行 (`database-aggregate-routing`) | P1 | 让单库汇总用户只取回源库计算的结果，减少明细搬运，并能区分数据库与跨来源统一计算的口径。 | [规格](specs/feat-database-aggregate-routing.md) |
 | [ ] | 算子执行与恢复策略声明 (`operator-execution-policy`) | P1 | 让多实体或持续算子的作者独立声明输出约束和恢复依据，调度器无需识别算子名称即可一致地校验、启动和恢复任务。 | [规格](specs/feat-operator-execution-policy.md) |
 | [ ] | 托管数据集元数据 (`managed-dataset-metadata`) | P1 | 让查询托管结果的用户在生产任务停止后仍可核对字段结构、实体和来源，新增专业算子无需修改数据库通道的识别逻辑。 | [规格](specs/feat-managed-dataset-metadata.md) |
 | [ ] | 数据集发布进度契约 (`published-dataset-progress`) | P1 | 让数据生产者按自身规则证明已提交的范围，下游可核验可读历史和完整时间桶，接入新生产者无需修改数据库通道。 | [规格](specs/feat-published-dataset-progress.md) |
@@ -84,6 +83,7 @@
 | [x] | DataFrame 过滤一致性 (`dataframe-filter-consistency`) | P0 | 让查询明细和汇总的用户对同一条件得到相同的命中行，无法完整执行的条件明确失败，防止静默多算或漏算。 | [归档](archive/feat-dataframe-filter-consistency.md) |
 | [x] | SQLite 查询结果类型保真 (`sqlite-result-types`) | P1 | 让继续分析 SQLite 查询结果的用户保留表达式的实际数值类型，均值可直接参与后续计算，无法确定的类型有明确说明。 | [归档](archive/feat-sqlite-result-types.md) |
 | [x] | 数据库原生查询边界 (`database-native-query`) | P1 | 让查询已登记数据库的用户使用源库支持的表达式，正常空白、别名和引号不改变执行结果，仍能将结果交给后续阶段。 | [归档](archive/feat-database-native-query.md) |
+| [x] | 数据库普通聚合源端执行 (`database-aggregate-routing`) | P1 | 让单库汇总用户只取回源库计算的结果，减少明细搬运，并能区分数据库与跨来源统一计算的口径。 | [归档](archive/feat-database-aggregate-routing.md) |
 | [x] | 流式算子时间驱动 (`stream-time-drive`) | P0 | 让实时有状态算子在暂时无包、持续繁忙及输出背压期间仍能获得版本化时间通知并按期维护；正常 EOF 单次终结且错误/取消不伪装成 EOF，使 `npm.basic` 可按最早截止时间驱动同一任务内全部已启用模块而不受当前观察结果影响。 | [归档](archive/feat-stream-time-drive.md) |
 | [x] | 配置资源通道 (`config-channel`) | P1 | 让需要跨任务复用静态规则、映射或字典的用户和算子不再绑定各自的本地配置目录；交付 JSON/YAML/XML 文件上传、具名配置通道、永久保存、重启恢复和不可变递增版本，消费者可用 `config.<name>@<revision>` 精确取得带格式、业务 Schema 与内容摘要的只读快照；不把配置通道作为普通 SQL 数据面或密钥管理系统。 | [归档](archive/feat-config-channel.md) |
 | [x] | SQL 统一采集、分析与输出指引 (`sql-workflow-guidance`) | P1 | 让使用 SQL 构建采集、分析和输出流程的用户，能够依据与当前实现一致的能力说明发现可用通道与算子、选择执行入口并编写可运行语句；以现有 SELECT … USING … THEN … INTO … 语法更新愿景，补齐能力发现、示例与执行边界说明，避免旧语法和实际行为不一致造成误用。 | [归档](archive/feat-sql-workflow-guidance.md) |

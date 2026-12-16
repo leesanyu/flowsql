@@ -453,33 +453,7 @@ std::shared_ptr<arrow::Schema> SqliteSession::InferSchema(IResultSet* result, st
     std::vector<std::shared_ptr<arrow::Field>> fields;
     for (int i = 0; i < n; ++i) {
         const char* name = sqlite3_column_name(stmt, i);
-        const char* decl = sqlite3_column_decltype(stmt, i);
-        std::shared_ptr<arrow::DataType> type = arrow::utf8();
-        bool decimal = false;
-        if (decl) {
-            std::string t = decl;
-            for (auto& c : t) c = static_cast<char>(toupper(c));
-            if (t.find("INT") != std::string::npos)
-                type = arrow::int64();
-            else if (t.find("REAL") != std::string::npos || t.find("FLOAT") != std::string::npos ||
-                     t.find("DOUBLE") != std::string::npos)
-                type = arrow::float64();
-            else if (t.find("NUMERIC") != std::string::npos || t.find("DECIMAL") != std::string::npos) {
-                type = arrow::float64();
-                decimal = true;
-            } else if (t.find("BOOL") != std::string::npos)
-                type = arrow::boolean();
-            else if (t.find("BLOB") != std::string::npos)
-                type = arrow::binary();
-            else if (t.find("DATE") != std::string::npos || t.find("TIME") != std::string::npos)
-                type = arrow::utf8();  // SQLite 无原生日期类型，以字符串存储
-            // CHAR/VARCHAR/TEXT/CLOB 等均映射为 utf8（默认值）
-        } else {
-            // Keep unresolved until managed and bound fields are applied, before the first step.
-            type = arrow::null();
-        }
-        fields.push_back(arrow::field(name ? name : "", type, true,
-                                      decimal ? arrow::key_value_metadata({"native_type"}, {"decimal"}) : nullptr));
+        fields.push_back(SqliteDeclaredField(name ? name : "", sqlite3_column_decltype(stmt, i)));
     }
     return arrow::schema(fields);
 }
