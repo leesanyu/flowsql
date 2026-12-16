@@ -177,7 +177,7 @@ int32_t SchedulerPlugin::BuildStreamGroupPlan(const StreamGroupExecuteRequest& r
 
         std::string task_kind;
         std::string classify_err_rsp;
-        const int32_t classify_rc = ClassifySqlTaskKind(plan.sql, &task_kind, &classify_err_rsp);
+        const int32_t classify_rc = ClassifySqlTaskKind(parsed, &task_kind, &classify_err_rsp);
         if (classify_rc == error::OK) {
             plan.kind = ParseNodeKind(task_kind);
         } else {

@@ -408,8 +408,9 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
     }
     const bool durable = doc.HasMember("require_continuous") && doc["require_continuous"].GetBool();
     std::string bindings;
-    const int32_t rc = ClassifySqlTaskKind(doc["sql"].GetString(), &task_kind, &err_rsp, &requires_async,
-                                           durable ? &continuous : nullptr, durable ? &bindings : nullptr);
+    const auto stmt = SqlParser().Parse(command.statements.front());
+    const int32_t rc = ClassifySqlTaskKind(stmt, &task_kind, &err_rsp, &requires_async, durable ? &continuous : nullptr,
+                                           durable ? &bindings : nullptr);
     if (rc != error::OK) {
         rsp = err_rsp.empty() ? BuildErrorJson("sql classify failed") : err_rsp;
         return rc;
@@ -433,7 +434,6 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
             dataset::Json parsed, plan(rapidjson::kObjectType);
             parsed.Parse(bindings.c_str());
             const auto reason = recovery::Plan(querier_, doc["previous_run"], parsed, &plan, [&](const auto& prior) {
-                const auto stmt = SqlParser().Parse(doc["sql"].GetString());
                 const auto& op = stmt.operators.front();
                 CppOperatorCapabilityLease lease;
                 bool ambiguous = false;
@@ -470,10 +470,13 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
             rsp = BuildErrorJson("runtime_task_id must be string");
             return error::BAD_REQUEST;
         }
-        runtime_task_id = doc["runtime_task_id"].GetString();
+        runtime_task_id.assign(doc["runtime_task_id"].GetString(), doc["runtime_task_id"].GetStringLength());
     }
     if (runtime_task_id.empty()) {
         runtime_task_id = "b_" + NextStreamTaskId();
+    } else if (!task_results::Identifier(runtime_task_id)) {
+        rsp = BuildErrorJson("invalid result execution identity");
+        return error::BAD_REQUEST;
     }
 
     int timeout_s = 0;
@@ -505,35 +508,35 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
                 rsp = BuildErrorJson("sqls must not contain empty SQL");
                 return error::BAD_REQUEST;
             }
-            sqls.push_back(sql);
+            auto command = ParseSqlCommand(sql);
+            if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe ||
+                command.statements.size() != 1) {
+                rsp = BuildErrorJson(command.error.message.empty() ? "batch execution accepts SELECT statements only"
+                                                                   : command.error.message);
+                return error::BAD_REQUEST;
+            }
+            sqls.push_back(std::move(command.statements.front()));
         }
     } else if (doc.HasMember("sql_text") && doc["sql_text"].IsString()) {
-        SqlTextSplitError split_err;
-        if (SplitSqlText(std::string(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength()), &sqls,
-                         &split_err) != 0) {
-            std::string err = "invalid sql_text";
-            if (!split_err.message.empty()) err += ": " + split_err.message;
-            rsp = BuildErrorJson(err);
+        auto command = ParseSqlCommand(std::string(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength()));
+        if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe) {
+            rsp = BuildErrorJson(command.error.message.empty() ? "batch execution accepts SELECT statements only"
+                                                               : "invalid sql_text: " + command.error.message);
             return error::BAD_REQUEST;
         }
+        sqls = std::move(command.statements);
     } else {
         rsp = BuildErrorJson("request must contain sqls or sql_text");
         return error::BAD_REQUEST;
     }
 
+    std::vector<SqlStatement> statements;
+    statements.reserve(sqls.size());
     for (const auto& sql : sqls) {
-        const auto command = ParseSqlCommand(sql);
-        if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe ||
-            command.statements.size() != 1) {
-            rsp = BuildErrorJson(command.error.message.empty() ? "batch execution accepts SELECT statements only"
-                                                               : command.error.message);
-            return error::BAD_REQUEST;
-        }
-    }
-    for (size_t i = 0; i < sqls.size(); ++i) {
+        statements.push_back(SqlParser().Parse(sql));
         std::string task_kind;
         std::string classify_err_rsp;
-        const int32_t classify_rc = ClassifySqlTaskKind(sqls[i], &task_kind, &classify_err_rsp);
+        const int32_t classify_rc = ClassifySqlTaskKind(statements.back(), &task_kind, &classify_err_rsp);
         if (classify_rc != error::OK) {
             rsp = classify_err_rsp.empty() ? BuildErrorJson("sql classify failed") : classify_err_rsp;
             return classify_rc;
@@ -545,7 +548,7 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
     }
 
     std::string submit_err;
-    const int submit_rc = batch_runtime_.Submit(runtime_task_id, std::move(sqls), timeout_s, &submit_err);
+    const int submit_rc = batch_runtime_.Submit(runtime_task_id, std::move(statements), timeout_s, &submit_err);
     if (submit_rc != 0) {
         if (submit_rc == EEXIST) {
             rsp = BuildErrorJson("runtime_task_id already exists: " + runtime_task_id);
@@ -1039,7 +1042,6 @@ int32_t SchedulerPlugin::HandleStreamList(const std::string&, const std::string&
 // 3) 执行纯传输或算子链执行，统一抽取错误阶段并返回标准错误结构；
 // 4) INTO dataframe.<name> 场景写回注册中心并组织最终响应。
 int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& req_body, std::string& rsp) {
-    auto* ch_registry = querier_ ? static_cast<IChannelRegistry*>(querier_->First(IID_CHANNEL_REGISTRY)) : nullptr;
     rapidjson::Document doc;
     doc.Parse(req_body.c_str());
     if (doc.HasParseError() || !doc.HasMember("sql") || !doc["sql"].IsString()) {
@@ -1062,13 +1064,19 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
     }
 
     const auto execution_id = dataset::Get(doc, "execution_id");
-    const bool capture_result = !execution_id.empty();
     if ((doc.HasMember("execution_id") && !task_results::Identifier(execution_id)) ||
         (doc.HasMember("statement_index") && !doc["statement_index"].IsUint())) {
         rsp = BuildErrorJson("invalid result execution identity");
         return error::BAD_REQUEST;
     }
     const uint32_t statement_index = doc.HasMember("statement_index") ? doc["statement_index"].GetUint() : 0;
+    return ExecuteStatement(SqlParser().Parse(command.statements.front()), execution_id, statement_index, rsp);
+}
+
+int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::string& execution_id,
+                                          uint32_t statement_index, std::string& rsp) {
+    auto* ch_registry = querier_ ? static_cast<IChannelRegistry*>(querier_->First(IID_CHANNEL_REGISTRY)) : nullptr;
+    const bool capture_result = !execution_id.empty();
     const auto attach_results = [&](std::string* response) {
         if (!capture_result) return;
         dataset::Json result, query(rapidjson::kObjectType), listing;
@@ -1083,8 +1091,6 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
         }
     };
 
-    SqlParser parser;
-    auto stmt = parser.Parse(sql_text);
     if (!stmt.error.empty()) {
         rsp = BuildErrorJson(stmt.error);
         return error::BAD_REQUEST;
@@ -1110,7 +1116,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
     if (durable.Durable()) {
         std::string kind, bindings;
         bool continuous = false;
-        if (ClassifySqlTaskKind(sql_text, &kind, &source_err_rsp, nullptr, &continuous, &bindings) != 0 ||
+        if (ClassifySqlTaskKind(stmt, &kind, &source_err_rsp, nullptr, &continuous, &bindings) != 0 ||
             bindings != durable.run.bindings) {
             rsp = BuildExecutionErrorJson("来源、算子或出口已变化", "RECOVERY_BINDING_CHANGED", "source_resolve");
             return error::CONFLICT;
@@ -1488,7 +1494,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
                     semantics::Capture capture(std::move(target), semantics::LocalDescription(querier_));
                     capture.Begin();
                     auto context =
-                        capture.Context(subject, names, {{"*", "identity", "", "{}", "", true}}, stmt.sql_part);
+                        capture.Context(subject, names, {{"*", "identity", "", "{}", "", true}}, stmt.SqlPart());
                     transform_writer.Key("semantic_context");
                     context.Accept(transform_writer);
                     transform_writer.Key("result_columns");
@@ -1928,7 +1934,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
                     projection.result_unit = *metadata->Get("unit");
             }
         }
-        auto semantic_context = semantic_capture.Context(semantic_subject, result_names, projections, stmt.sql_part);
+        auto semantic_context = semantic_capture.Context(semantic_subject, result_names, projections, stmt.SqlPart());
         if (stmt.HasOperator() && named_dataframe_result) {
             dataset::Json target;
             target.Parse(R"({"kind":"channel","locator":{"kind":"dataframe","name":""}})");
@@ -1936,7 +1942,7 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
             semantics::Capture output_capture(std::move(target), semantics::LocalDescription(querier_));
             output_capture.Begin();
             semantic_context = output_capture.Context(semantic_subject, result_names,
-                                                      {{"*", "identity", "", "{}", "", true}}, stmt.sql_part);
+                                                      {{"*", "identity", "", "{}", "", true}}, stmt.SqlPart());
         }
         if (capture_result && result.ToArrow()) {
             TaskResultPublish publish;

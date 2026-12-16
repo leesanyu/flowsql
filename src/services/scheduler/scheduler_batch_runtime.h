@@ -6,6 +6,7 @@
 
 #include <common/error_code.h>
 #include <framework/core/pipeline.h>
+#include <framework/core/sql_parser.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -60,7 +61,7 @@ bool IsTerminalBatchRuntimeStatus(BatchRuntimeStatus status);
 
 class SchedulerBatchRuntime final {
  public:
-    using ExecuteSqlFn = std::function<int32_t(const std::string& sql, std::string* rsp)>;
+    using ExecuteSqlFn = std::function<int32_t(const SqlStatement& statement, std::string* rsp)>;
 
     SchedulerBatchRuntime() = default;
     ~SchedulerBatchRuntime();
@@ -68,7 +69,8 @@ class SchedulerBatchRuntime final {
     int Start(size_t worker_count, ExecuteSqlFn exec_fn);
     void Stop();
 
-    int Submit(const std::string& runtime_task_id, std::vector<std::string> sqls, int timeout_s, std::string* err_msg);
+    int Submit(const std::string& runtime_task_id, std::vector<SqlStatement> statements, int timeout_s,
+               std::string* err_msg);
     int Query(const std::string& runtime_task_id, BatchRuntimeSnapshot* out) const;
     int RequestStop(const std::string& runtime_task_id, std::string* err_msg, bool cancel = false);
     static std::shared_ptr<BlockTransformRunControl> CurrentControl();
@@ -79,7 +81,7 @@ class SchedulerBatchRuntime final {
  private:
     struct BatchRuntimeTask {
         std::string runtime_task_id;
-        std::vector<std::string> sqls;
+        std::vector<SqlStatement> statements;
         int timeout_s = 0;
         std::atomic<bool> stop_requested{false};
         std::shared_ptr<BlockTransformRunControl> control = std::make_shared<BlockTransformRunControl>();

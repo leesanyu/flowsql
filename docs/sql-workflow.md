@@ -2,7 +2,7 @@
 
 一条查询可以算出各门店的平均订单金额。把汇总表发布到通道，下一条查询就能[比较门店之间的分布](framework.md#多层数据萃取)。选择查询方式时，先看输入是否有终点，再看结果要留在任务里、供下一条 SQL 读取，还是交给外部系统。
 
-[语句结构](#语句结构与结果出口) · [过滤能力](#各阶段的过滤能力) · [分组与窗口](#有限数据聚合与时间窗口) · [任务类型](#任务类型与结束方式) · [共享消费](#共享消费与运行观测) · [失败处理](#停止取消与失败处理) · [结果与图表](#任务结果与图表) · [读取接口](#通过接口读取结果) · [示例](#查询示例)
+[语句结构](#语句结构与结果出口) · [数据库原生查询](#数据库原生查询) · [过滤能力](#各阶段的过滤能力) · [分组与窗口](#有限数据聚合与时间窗口) · [任务类型](#任务类型与结束方式) · [共享消费](#共享消费与运行观测) · [失败处理](#停止取消与失败处理) · [结果与图表](#任务结果与图表) · [读取接口](#通过接口读取结果) · [示例](#查询示例)
 
 ## 语句结构与结果出口
 
@@ -26,6 +26,36 @@ SELECT <projection> FROM <source> [WHERE <source-filter>]
 两段数据库名称 `sqlite.work` 表示通道，三段名称 `sqlite.work.requests` 才指定表。[NPM](npm.md) 向两段数据库目标写入多个实体。若要在下一项任务中做[基线分析](baseliner.md)，需读取已发布的结果。`npm.basic` 与 `explore.baseliner` 不能直接用 `THEN` 串联。
 
 多条语句用分号分隔。任务提交时所有来源都要已登记。下一条查询需要使用本次新建的通道时，应在通道发布后另行提交。通道发现、`DESC` 与算子输入检查见[通道与算子管理](data-semantics.md)。
+
+## 数据库原生查询
+
+已登记的数据库通道可以把单库查询结果直接交给后续算子。假设 `work` 通道上的 `requests` 表有整数列 `ms`，值为 1、2、3。激活 `builtin.passthrough` 后执行以下查询。
+
+```sql
+SELECT CASE WHEN ms > 0 THEN abs((ms + 1)) ELSE 0 END AS adjusted,
+       'FROM a; INTO b' AS label
+FROM mysql.work.requests
+WHERE ms <= 3
+ORDER BY ms
+USING builtin.passthrough WHERE adjusted > 2
+INTO dataframe.result;
+```
+
+MySQL 收到的查询从 `SELECT` 到 `ORDER BY ms`，其中表名为 `requests`。数据库计算出 2、3、4，算子后的过滤保留 3 和 4，两行的 `label` 都是 `FROM a; INTO b`。删去整行 `USING` 即可直接写入三行。`ms+1`、`ms + 1` 和跨行写法都保留原文。
+
+| 数据库 | 引用表名 | 引用与关键字同名的列别名 |
+| --- | --- | --- |
+| MySQL | `` mysql.work.`requests` `` | `` ms AS `FROM` `` |
+| PostgreSQL | `postgres.work."requests"` | `ms AS "FROM"` |
+| ClickHouse | `` clickhouse.work.`requests` `` | `` ms AS `FROM` `` |
+| SQLite | `sqlite.work."requests"` | `ms AS "FROM"` |
+
+只给库内标识符加引号，通道前缀保持原样。字符串用单引号，内容中的单引号写两次。分句与阶段识别会跳过引号内的文字、`--` 行注释和 `/* … */` 块注释。行注释后的算子或目标要另起一行。
+
+- 同库的 `JOIN items USING (ms)` 由数据库执行，后面仍可接 `USING builtin.passthrough`。库内关联、子查询及集合查询中需要写通道前缀时，使用与主表相同的前缀。
+- `HAVING`、`ORDER BY`、`LIMIT` 和 `WINDOW w AS (ORDER BY ms)` 按源库能力执行。`WINDOW TUMBLING` 使用[统一时间窗口](#有限数据聚合与时间窗口)。已有的普通聚合执行规则保持不变。
+- 每条原生查询只下发一次。跨通道、未登记的来源、含糊的来源或残缺的阶段会在下发前报错。源库拒绝列名或表达式时，执行阶段返回错误，不会改成本地计算。算子过滤所用的列要以算子实际输出为准。
+- 入口只接受能绑定到一个已登记数据库的原生 `SELECT`。不支持跨库关联、以 `WITH` 开头的查询、建表或写入脚本。多条查询仍按分号分句，分别执行。
 
 ## 各阶段的过滤能力
 

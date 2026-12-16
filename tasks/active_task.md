@@ -1,4 +1,90 @@
-# 即时工作台 · SQLite 查询结果类型保真
+# 即时工作台 · 数据库原生查询边界
+
+### 已完成 · T3 最终回归和归档（25 分钟）
+
+2026-12-16，数据库原生查询边界 T1～T3 全部完成，规格已归档，需求池与后续规格前置链接已同步。最终原生验收 20261216T083410Z-9cdebaa7 选中并通过 16 项测试和 9 项环境检查，无失败、跳过或漏跑。源码和产物前后摘要一致，最终性能测量与回归使用同一解析库。变动行 clang-format、未跟踪测试文件格式和 git diff --check 通过。原始样本及 66 项摘要见未入库的 evidence/database-native-query/implementation/，结论见归档规格。未运行无关模块、真实 Kafka 和部署矩阵。按授权在本 Feature 收口。
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T3。用户可核对四库表达式、引号、算子边界与错误，完成受影响调用方回归后归档。允许本工作台、本规格及其归档文件、tasks/product_backlog.md、tasks/specs/feat-database-aggregate-routing.md 的前置链接、docs/sql-workflow.md、未入库 OUT。不改聚合策略、DDL、驱动能力、其他 Feature 实现或前端页面。使用此前相同的原生统一配置与受管三库 driver，database_driver 与 semantics_http 隔离锁、临时 SQLite、本地插件、回环 HTTP、内存 Kafka 夹具，无真实 Kafka、浏览器或镜像矩阵。
+根目录以 CMake 生成的依赖文件重建受影响对象，cmake --build build --target test_kafka_execution/fast test_kafka_sink_scheduler/fast test_clickhouse/fast test_sqlite/fast test_operator_contract_host/fast test_operator_contract_execution/fast test_task_result_execution/fast -j8，复用本次 T1、T2 及 T3 最终代码已重建产物。tools/test.sh doctor --location native --filter '^(test_database|test_native_query|test_clickhouse|test_semantic_queries)$' --jobs 1。taskset -c 0-3 tools/test.sh all --location native --filter '^(test_framework|test_dataframe_filter|test_scheduler_e2e|test_scheduler_mutation_guard|test_database|test_native_query|test_clickhouse|test_sqlite|test_semantic_context|test_semantic_queries|test_kafka_execution|test_kafka_sink_scheduler|test_task_result_execution|test_operator_contract_execution|test_sql_workflow_docs|test_sql_workflow_finite)$' --jobs 1。覆盖解析与过滤、调度分类与批任务、数据库与列式调用、SQLite 类型、语义归属、窗口及结果出口、算子契约、任务结果和说明中的有限数据用法。核对 summary 的实际执行、失败、跳过和摘要；变动行 clang-format、git diff --check、git diff --name-only、未跟踪文件、任务和相对链接检查。失败留在本任务，全部通过后仅移动规格文件、标记完成并停止。
+
+T3 最终性能与资源已完成。paired-micro.log、memory.log 和 final-summary.log 均按完整负载通过，短查询、长 CASE 降低 96.67%、94.22%，四倍阶段增长最多 4.04 倍，六组交付比率 98.81%～102.48%。同机同库同核，已清理专用表，final-perf.sha256 的 66 项校验通过。
+
+### 已完成 · T3 最终代码性能与资源（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T3。只允许本工作台和 OUT 下独立副本。重新编译探针、短查询和长链计时程序，同一批原版与当前交付程序分别加载保留库和最新构建库。逐轮交替测量全部六组，独立 CPU 稳定性采样在计时外。沿用上轮 T3 性能清单、门槛、配置、原生 driver 和 database_driver 资源锁。tools/test.sh doctor --location native --filter '^test_native_query$' --jobs 1，bash "$OUT/bench.sh" setup，python3 -B "$OUT/memory-gen.py"、bash "$OUT/build-extra.sh" current memory、bash "$OUT/build.sh" current micro，bash "$OUT/memory.sh"、bash "$OUT/paired-micro.sh"、taskset -c 2 python3 -B "$OUT/cpu-ready.py" 和 bash "$OUT/stable.sh"（最终交付样本标识 final），python3 -B "$OUT/compare.py" final，bash "$OUT/bench.sh" drop。失败核查，不调整阈值。核对 Git、样本和摘要，完成后继续 T3 同一整体验收清单。
+
+T3 补充边界已完成。t3-parentheses-before.log 和 t3-parentheses-after.log 确认跨通道及残缺目标在提交前拒绝，同库子查询保留。t3-boundary.log 3/3，含四库零次提交和同库分组断言。格式与空白检查无差异。
+
+### 已完成 · T3 括号内关联和残缺目标（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T3。首次 25 项通过后对照失败契约，探针对 JOIN (mysql.other.b)、JOIN (b JOIN mysql.other.c USING (ms)) 和 INTO dataframe..foo 返回无错误，存在跨通道和残缺目标被下发风险。仅允许本工作台、src/framework/core/sql_parser.cpp、src/tests/test_framework/main.cpp、src/tests/test_database/test_native_query.cpp 和未入库 OUT。先补同库与跨库、嵌套及目标测试，再用已有游标识别括号关系和名称段，不解析方言表达式或更改执行位置。
+在此前同一原生环境和夹具下执行 cmake --build build --target flowsql_common/fast test_framework/fast test_native_query/fast -j8、tools/test.sh doctor --location native --filter '^test_native_query$' --jobs 1 和 taskset -c 0-3 ctest --test-dir build -R '^(test_framework|test_native_query)$' --output-on-failure -j1。保持 diff 与格式检查。成功后在最终代码上沿用 T3 全部性能、资源与回归清单，失败继续处理。
+
+T3 文档及首次回归完成，尚未归档。docs/sql-workflow.md 已补四库说明。20261216T082651Z-5e222401 共 25/25，跳过 0，前后摘要一致。审查发现另有括号关联未被测试覆盖，补齐前不勾选 T3。
+
+### 已完成 · T3 用户说明与整体验收（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T3。用户可核对四库表达式、引号、算子边界与错误，完成受影响调用方回归后归档。允许本工作台、本规格及其归档文件、tasks/product_backlog.md、tasks/specs/feat-database-aggregate-routing.md 的前置链接、docs/sql-workflow.md、未入库 OUT。不改聚合策略、DDL、驱动能力、其他 Feature 实现或前端页面。使用此前相同的原生统一配置与受管三库 driver，database_driver 与 semantics_http 隔离锁、临时 SQLite、本地插件、回环 HTTP、内存 Kafka 夹具，无真实 Kafka、浏览器或镜像矩阵。
+根目录以 CMake 生成的依赖文件重建受影响对象，cmake --build build --target test_kafka_execution/fast test_kafka_sink_scheduler/fast test_clickhouse/fast test_sqlite/fast test_operator_contract_host/fast test_operator_contract_execution/fast test_task_result_execution/fast -j8，复用本次 T1、T2 已验证产物。tools/test.sh doctor --location native --filter '^(test_database|test_native_query|test_clickhouse|test_semantic_queries)$' --jobs 1。taskset -c 0-3 tools/test.sh all --location native --filter '^(test_framework|test_dataframe_filter|test_scheduler_e2e|test_scheduler_mutation_guard|test_database|test_native_query|test_clickhouse|test_sqlite|test_semantic_context|test_semantic_queries|test_kafka_execution|test_kafka_sink_scheduler|test_task_result_execution|test_operator_contract_execution|test_sql_workflow_docs|test_sql_workflow_finite)$' --jobs 1。覆盖解析与过滤、调度分类与批任务、数据库与列式调用、SQLite 类型、语义归属、窗口及结果出口、算子契约、任务结果和说明中的有限数据用法。核对 summary 的实际执行、失败、跳过和摘要；变动行 clang-format、git diff --check、git diff --name-only、未跟踪文件、任务和相对链接检查。失败留在本任务，全部通过后仅移动规格文件、标记完成并停止。
+
+T3 性能与资源验证已完成。paired-micro.log 短 SQL 和 CASE 分别降低 96.9%、94.5%，阶段四倍增长最高 3.85 倍。memory.log 每条扫描一次，三库峰值 612/621/627 字节在 1 行和 25 万行一致。按进程交替及第一次逐轮交替受到宿主波动，详见 paired-summary.log、alternate-summary.log。核对 14 个未改对象及独立负载采样后完整逐轮复测，stable-summary.log 与重新核对结果相同，六组 98.31%～103.34%。原版库校验通过，专用表完成清理。保留全量样本和 t3-perf.sha256。
+
+### 已完成 · T3 性能与资源验证（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T3。以实施前实测及保留的原版为对照，检查规格规定的六种 SQL 开销、三库六种交付吞吐、单次扫描与边界分配峰值。仅允许本工作台、本规格和未入库 OUT 缓存，不改产品、测试门槛或运行方式。沿用 T1 原生环境、统一配置、逻辑核 2、三库 driver 及 database_driver 锁，独占 requests 和 requests_peak 表的创建、读写及清理权限。等待构建与其他测试结束再计时。
+根目录 tools/test.sh doctor --location native --filter '^test_native_query$' --jobs 1，bash "$OUT/build.sh" current micro 和 current data，按同一编译命令编译独立非计时探针。运行 bash "$OUT/paired-micro.sh"、bash "$OUT/bench.sh" paired original current、python3 -B "$OUT/compare.py" paired、bash "$OUT/memory.sh"。固定每组 3 个预热进程各 21 轮，按全部样本的中位数计算，逐轮核对行数、类型、唯一性及一次调用。出现机器负载波动先对照分进程分布，必要时两进程逐轮交替复测全部六组，保留所有原始结果。用同一代码副本插桩统计单次解析、扫描游标和生成前后计数，统计分句至生成 SQL 的 C++ 活跃分配峰值，排除驱动与结果。核对源码和产物摘要，git diff --name-only。达标后再进入 T3 文档和 Feature 回归，失败分析后继续当前任务。
+
+T2 已完成。四库直读和透传均按原文下发一次，负例验证零次和执行失败不发布结果。解析错误停止扫描，过滤语法先于读取，ClickHouse 格式子句独立成行。三库 doctor 通过，调度夹具隔离后 t2-ctest-retry.log 7/7、t2-e2e-repeat.log 1/1，格式检查无差异。
+
+### 已完成 · T2 驱动提交边界（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T2。四库从真实调度入口核对原文、目标和单次驱动调用，拒绝和失败无成功输出。原生读取前绑定合法来源并解析算子过滤，保留数据库输入算子的两段式通道、普通聚合位置和 Arrow 路径。不做方言求值或接入其他后端。允许本工作台、本规格、src/tests/test_database/{CMakeLists.txt,test_native_query.cpp}、config/testing/dependencies.json、src/services/scheduler/scheduler_stream_executor.cpp、src/framework/core/sql_parser.cpp、src/tests/test_framework/main.cpp、src/services/database/drivers/clickhouse_driver.cpp（核验末尾行注释与 Arrow 格式拼接）。先注册原生 driver 夹具，增加真实通道记录端与结果断言，再改读取路径。
+根目录 cmake -B build src，cmake --build build --target flowsql_common/fast flowsql_database/fast flowsql_scheduler/fast test_framework/fast test_native_query/fast test_database/fast test_scheduler_mutation_guard/fast -j8。使用同一 FLOWSQL_TEST_CONFIG、原生插件、临时 SQLite、专属表和 database_driver 锁。tools/test.sh doctor --location native --filter '^test_native_query$' --jobs 1，taskset -c 0-3 ctest --test-dir build -R '^(test_native_query|test_framework|test_database|test_scheduler_e2e|test_scheduler_mutation_guard)$' --output-on-failure -j1。核对四库表达式、拒绝、下发文本、次数，覆盖框架和调度调用方。每次补丁 git diff --name-only 及未跟踪文件、git diff --check 与变动行 clang-format。失败先解决，通过后 T3。
+
+T2 验收补充。t2-first.log 四库通过，t2-ctest.log 调度用例重跑在 4180 行失败，其默认结果库含上次 native_batch 的 (0,0..2)、(1,0)，与唯一键冲突。仅追加 src/tests/test_scheduler_e2e/test_scheduler_e2e.cpp 将调度结果指向本例已有临时目录，cmake --build build --target test_scheduler_e2e/fast -j8，复跑完整 T2 及 ctest --test-dir build -R '^test_scheduler_e2e$' --output-on-failure -j1。测试框架注释同步当前接口命名。
+
+T1 调度接入已完成。异步由队列持有已分类的语句，工作线程重检通道并沿用执行身份，调度器四处数据库读取全部改用同一份区间。39 个头文件依赖对象已重编，补齐夹具回调后构建通过。t1-scheduler-test.log 2/2，含真实 SQLite 分类、同步、异步多语句、JOIN 与阶段过滤、未登记来源及拒绝查询，format-scheduler-check.diff 为空。
+
+### 已完成 · T1 调度接入（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T1。分类与同步使用分句后的 SqlStatement，批任务队列持有解析结果，执行时重新检查通道。同步迁移 SqlPart 与 DatabaseQuery 调用方；不改外部路由、任务存储、流执行策略和驱动。允许本工作台、本规格，src/services/scheduler/scheduler_{plugin,batch_runtime}.{h,cpp}、scheduler_{routes,stream_executor,stream_group_runtime,stream_group_planner}.cpp，src/tests/test_scheduler_e2e/test_scheduler_{mutation_guard,e2e}.cpp。先接口、断言，后实现。
+原生根目录按变更头文件从 CMake 生成的 build.make 强制重建依赖对象，cmake --build build --target flowsql_scheduler/fast flowsql_task/fast test_scheduler_mutation_guard/fast test_scheduler_e2e/fast -j8。使用上轮同一环境、临时 SQLite、受管本地插件和回环端口；taskset -c 0-3 ctest --test-dir build -R '^(test_scheduler_mutation_guard|test_scheduler_e2e)$' --output-on-failure -j1，核对分类、同步和异步、阶段与目标、既有流组、队列和取消行为。沿用改动范围和格式检查。通过后标记 T1，进入 T2，失败在当前范围内处理。
+
+T1 解析契约和原文生成已完成。新增直调生产接口的断言覆盖引号、注释、嵌套、JOIN、跨通道及 512 段链。初版探针见 edge-before.log，修正嵌套 FROM 归属、逗号关联和平台过滤后，t1-build.log、t1-refine.log 构建完成，t1-ctest.log 4/4 通过。
+
+### 已完成 · T1 单次扫描与语句契约（25 分钟）
+
+WIP = 0，关联 [database-native-query](archive/feat-database-native-query.md) T1。以语句持有的原文和半开字节区间描述查询、关联关系前缀、平台阶段与目标。单次前向识别引用、注释、括号、CASE、原生子句和过滤；聚合与语义投影复用识别结果。不执行数据库、不调整聚合路由或扩充本地表达式。允许本工作台、src/framework/core/sql_parser.{h,cpp}、src/tests/test_framework/main.cpp、src/common/semantic_context.hpp、src/tests/test_database/test_plugin_e2e.cpp。先头文件、再断言、再实现。保留语义上下文使用的原生片段。
+原生根目录 cmake -B build src，cmake --build build --target flowsql_common/fast test_framework/fast test_dataframe_filter/fast test_semantic_context/fast -j8，ctest --test-dir build -R '^(test_framework|test_dataframe_filter|test_semantic_context)$' --output-on-failure -j1。测试用临时文件、隔离 SQLite、统一环境配置，不连接三库；驱动入口的单语句断言随三库回归。每次补丁 git diff --name-only，检查未跟踪文件，git diff --check 与 clang-format 检查改动行。可使用 OUT/bin 让同版 GNU as 和 ld 在本地临时文件随机写、再顺序复制目标到挂载盘，保留编译选项。验收通过后继续调度接入，失败在本范围解决。
+
+基线已完成。OUT/original、baseline.sha256、environment.log、build-original.log、build-micro-retry.log 保存原版源码、库、二进制及编译参数。原生端口由系统分配，统一配置派生独立受管项目 flowsql_native_query_1216。首次因 MySQL 冷启动超时，正式服务就绪后 doctor 三库通过，原生 ctest -R '^test_database$' 2/2 通过。受管表创建读写与 before-summary.log 三库六组 378 轮、before-micro.csv 六组 66 轮已核对；另在同一实例交替复测以消除宿主负载变化。
+
+### 已完成 · T1 实施前基线（25 分钟）
+
+2026-12-16，WIP = 0。关联 [database-native-query](archive/feat-database-native-query.md)。为 T1～T3 固定未修改实现与受管三库交付对照。本轮不改产品、聚合路由、测试入口或其他特性。允许本工作台、需求池及本规格状态，日志、快照及测量程序仅入未跟踪的 OUT=evidence/database-native-query/implementation。
+原生从 config/testing/environment.json 派生独立受管项目及相对路径基准，使用 driver、database_driver 锁、Docker 与专用测试表建读写删权限。tools/test.sh integration 和 doctor 均用 --location native --filter '^test_database$' --jobs 1。核对实际连接、配置、版本和清单，保存 git、sha256sum、编译参数与源码，按规格以 taskset -c 2 运行原版解析和三库测量程序，核验 3×21 轮两路径、每轮 25 万个 int64 结果与执行数，原版保留供后续交替测量。每次补丁后 git diff --name-only，git diff --check，保留原有工作台及规格增量。越界或失败先解决，正式基线齐备再进入 T1 契约。
+
+### 已完成 · 调整主测试数据库（10 分钟）
+
+2026-12-16，WIP = 0。关联[数据库原生查询边界](archive/feat-database-native-query.md) T1～T3。以受管 MySQL、PostgreSQL、ClickHouse 验证原生查询与交付性能，隔离 SQLite 补充功能回归。保留原性能门槛、待办状态和既有工作区增量。不进入实施，不改其他特性、产品、测试或运行时配置，不提交。
+
+允许修改 `tasks/active_task.md` 和 `tasks/specs/feat-database-native-query.md`。在仓库根目录原生只读核对测试说明、依赖清单、数据库驱动和通道适配路径，无构建、外部服务或凭证依赖。三库已在数据库测试清单中，覆盖行式读取和列式读取两条实际交付路径。
+
+每次补丁后执行 `git diff --name-only` 和 `git status --short --untracked-files=all -- tasks`。用 `python3 -B` 核对主测范围、驱动标识、样本长度、性能阈值、任务状态、相对链接及历史内容。执行 `awk '/^## 完成证据/{exit} NF{n++} END{print n+0}' tasks/specs/feat-database-native-query.md` 和 `git diff --check -- tasks/active_task.md tasks/specs/feat-database-native-query.md`。只审查本轮增量，越界或检查失败留在本切片处理，通过后记录并停止。
+
+规格检查通过。51 个非空行，三库标识和六组交付对照、性能阈值、任务、历史内容、链接及空白已核对。按 MySQL 示例重建的短查询和长 CASE 分别为 82 和 61,427 字节。未运行产品测试或实测三库性能，实施前分别采集基线。
+
+### 上次已完成 · 刷新原生查询性能规格（15 分钟）
+
+2026-12-16，WIP = 0。关联[数据库原生查询边界](archive/feat-database-native-query.md) T1～T3。只补充边界扫描、原文区间复用、单次执行和性能验收，明确短查询、复杂条件、多阶段过滤与大结果交付的对照口径。保留 P1 待办，三个任务均不勾选。不改产品、测试、聚合路由或数据传输，不提交。
+
+允许修改 `tasks/active_task.md` 和 `tasks/specs/feat-database-native-query.md`。在仓库根目录原生执行，仅读取需求池、相关规格和本地 `evidence/database-native-query/analysis/` 分析样本。无构建、外部服务或账号依赖。
+
+每次补丁后执行 `git diff --name-only` 和 `git status --short --untracked-files=all -- tasks`。用 `python3 -B` 核对任务、功能边界、性能阈值、样本长度、相对链接、需求池和下游前置引用。执行 `awk '/^## 完成证据/{exit} NF{n++} END{print n+0}' tasks/specs/feat-database-native-query.md` 和 `git diff --check -- tasks/active_task.md tasks/specs/feat-database-native-query.md`。只审查本次增量，发现越界或验证失败留在本切片处理，通过后记录并停止。
+
+规格检查通过。47 个非空行，任务状态、引用、功能边界、性能阈值及空白已核对。按规格重建的短查询、长 CASE 和四档阶段链长度均与本地样本一致，SQLite 直传和经算子的既有样本各为 3 组 × 21 轮。只更新本工作台与规格，未构建或运行产品测试。实施前须保存真实基线，本轮未做性能验收。
+
+## 上次已完成 · SQLite 查询结果类型保真
 
 2026-12-16，[本特性](archive/feat-sqlite-result-types.md)已通过验收并归档，WIP = 0。保留聚合路由、其他驱动的类型映射和 DataFrame 整表物化。未提交，未启动后续需求。
 

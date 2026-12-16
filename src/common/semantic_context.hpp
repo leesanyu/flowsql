@@ -149,14 +149,7 @@ inline dataset::Value GroupKeys(const AggregateQuery& query, dataset::Alloc& all
 
 inline std::vector<SemanticProjection> QueryProjections(const SqlStatement& statement) {
     if (statement.sources.size() != 1 || statement.HasOperator()) return {};
-    size_t selects = 0;
-    for (const auto& token : detail::Tokens(statement.sql_part)) {
-        if (detail::Keyword(token, "select")) ++selects;
-        if (detail::Keyword(token, "join") || detail::Keyword(token, "union") || detail::Keyword(token, "intersect") ||
-            detail::Keyword(token, "except"))
-            return {};
-    }
-    if (selects != 1) return {};
+    if (statement.compound_source) return {};
     if (statement.columns.empty()) return {{"*", "identity", "", "{}", "", true}};
     std::vector<SemanticProjection> projections;
     for (size_t i = 0; i < statement.columns.size(); ++i) {

@@ -215,19 +215,9 @@ int SchedulerPlugin::Start() {
         batch_workers = static_cast<size_t>(std::thread::hardware_concurrency());
     }
     if (batch_workers == 0) batch_workers = 1;
-    batch_runtime_.Start(batch_workers, [this](const std::string& sql, std::string* rsp) -> int32_t {
-        if (!rsp) return error::INTERNAL_ERROR;
-        rapidjson::StringBuffer req_buf;
-        rapidjson::Writer<rapidjson::StringBuffer> req_w(req_buf);
-        req_w.StartObject();
-        req_w.Key("sql");
-        req_w.String(sql.c_str());
-        req_w.Key("execution_id");
-        req_w.String(SchedulerBatchRuntime::CurrentExecutionId().c_str());
-        req_w.Key("statement_index");
-        req_w.Uint(SchedulerBatchRuntime::CurrentStatementIndex());
-        req_w.EndObject();
-        return HandleExecute("/scheduler/batch/execute", req_buf.GetString(), *rsp);
+    batch_runtime_.Start(batch_workers, [this](const SqlStatement& stmt, std::string* rsp) {
+        return ExecuteStatement(stmt, SchedulerBatchRuntime::CurrentExecutionId(),
+                                SchedulerBatchRuntime::CurrentStatementIndex(), *rsp);
     });
 
     size_t workers = stream_worker_count_;

@@ -334,7 +334,7 @@ int ClickHouseSession::ExecutePreparedBatch(const char* sql, const DatabaseParam
 
 int ClickHouseSession::ExecuteQueryArrow(const char* sql, std::vector<std::shared_ptr<arrow::RecordBatch>>* batches) {
     last_error_.clear();
-    std::string full_sql = std::string(sql) + " FORMAT ArrowStream";
+    std::string full_sql = std::string(sql) + "\nFORMAT ArrowStream";
 
     httplib::Client client(host_, port_);
     client.set_connection_timeout(10);

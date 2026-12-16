@@ -333,6 +333,13 @@ int SchedulerPlugin::SubmitStreamGroupNodeRuntime(StreamGroupCallbackContext* ct
     }
     const GroupNodeKind node_kind = node_kind_it->second;
 
+    SqlParser parser;
+    SqlStatement stmt = parser.Parse(sql);
+    if (!stmt.error.empty()) {
+        if (error_msg) *error_msg = "node " + node_id + " SQL parse failed: " + stmt.error;
+        return EINVAL;
+    }
+
     if (node_kind == GroupNodeKind::kBatch) {
         if (ctx->node_source_overrides.find(node_id) != ctx->node_source_overrides.end()) {
             if (error_msg) *error_msg = "batch node does not support source override: " + node_id;
@@ -340,13 +347,11 @@ int SchedulerPlugin::SubmitStreamGroupNodeRuntime(StreamGroupCallbackContext* ct
         }
 
         const std::string batch_runtime_task_id = "b_" + NextStreamTaskId();
-        std::vector<std::string> sqls;
-        sqls.push_back(sql);
+        std::vector<SqlStatement> statements;
+        statements.push_back(std::move(stmt));
         std::string submit_err;
-        const int submit_rc = batch_runtime_.Submit(batch_runtime_task_id,
-                                                    std::move(sqls),
-                                                    ctx->timeout_s,
-                                                    &submit_err);
+        const int submit_rc =
+            batch_runtime_.Submit(batch_runtime_task_id, std::move(statements), ctx->timeout_s, &submit_err);
         if (submit_rc != 0) {
             if (error_msg) {
                 *error_msg = "node " + node_id + " batch submit failed";
@@ -373,12 +378,6 @@ int SchedulerPlugin::SubmitStreamGroupNodeRuntime(StreamGroupCallbackContext* ct
         return 0;
     }
 
-    SqlParser parser;
-    SqlStatement stmt = parser.Parse(sql);
-    if (!stmt.error.empty()) {
-        if (error_msg) *error_msg = "node " + node_id + " SQL parse failed: " + stmt.error;
-        return EINVAL;
-    }
     if (stmt.sources.empty()) {
         if (error_msg) *error_msg = "node " + node_id + " source channel not found";
         return EINVAL;

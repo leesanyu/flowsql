@@ -8,15 +8,60 @@
 #include <charconv>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 #include "filter_expression.h"
 #include "sql_aggregation.h"
 
 namespace flowsql {
 
-void SqlParser::SkipWhitespace() {
-    while (pos_ < end_ && std::isspace(*pos_)) ++pos_;
+namespace {
+bool FinishQuote(const char*& pos, const char* end, char quote) {
+    while (pos < end) {
+        if (*pos++ != quote) continue;
+        if (pos == end || *pos != quote) return true;
+        ++pos;
+    }
+    return false;
 }
+
+void SkipTrivia(const char*& pos, const char* end) {
+    for (;;) {
+        while (pos < end && std::isspace(static_cast<unsigned char>(*pos))) ++pos;
+        if (end - pos < 2) return;
+        if (pos[0] == '-' && pos[1] == '-') {
+            pos = std::find(pos + 2, end, '\n');
+        } else if (pos[0] == '/' && pos[1] == '*') {
+            auto close = std::string_view(pos + 2, end - pos - 2).find("*/");
+            if (close == std::string_view::npos) return;
+            pos += close + 4;
+        } else
+            return;
+    }
+}
+
+// A quoted relation stays in the source dialect. The channel name itself is a FlowSQL identifier.
+bool ReadName(const char*& pos, const char* end) {
+    const char* start = pos;
+    while (pos < end) {
+        if (*pos == '"' || *pos == '`') {
+            if (pos != start && pos[-1] != '.') break;
+            const char quote = *pos++;
+            if (!FinishQuote(pos, end, quote)) return false;
+        } else if (*pos == '.') {
+            if (pos == start || pos[-1] == '.') return false;
+            ++pos;
+        } else if (std::isalnum(static_cast<unsigned char>(*pos)) || *pos == '_' ||
+                   (*pos == '-' && (end - pos < 2 || pos[1] != '-')))
+            ++pos;
+        else
+            break;
+    }
+    return start != pos && pos[-1] != '.';
+}
+}  // namespace
+
+void SqlParser::SkipWhitespace() { SkipTrivia(pos_, end_); }
 
 bool SqlParser::MatchKeyword(const char* keyword) {
     SkipWhitespace();
@@ -45,7 +90,8 @@ bool SqlParser::MatchKeyword(const char* keyword) {
 std::string SqlParser::ReadIdentifier() {
     SkipWhitespace();
     const char* start = pos_;
-    while (pos_ < end_ && (std::isalnum(*pos_) || *pos_ == '_' || *pos_ == '.' || *pos_ == '-')) {
+    while (pos_ < end_ &&
+           (std::isalnum(static_cast<unsigned char>(*pos_)) || *pos_ == '_' || *pos_ == '.' || *pos_ == '-')) {
         ++pos_;
     }
     return std::string(start, pos_);
@@ -53,8 +99,10 @@ std::string SqlParser::ReadIdentifier() {
 
 std::string SqlParser::ReadChannelRef(std::string* err) {
     if (err) err->clear();
-    const std::string base = ReadIdentifier();
-    if (base.empty()) return "";
+    SkipWhitespace();
+    const char* start = pos_;
+    if (!ReadName(pos_, end_)) return "";
+    const std::string base(start, pos_);
 
     const char* saved = pos_;
     SkipWhitespace();
@@ -129,7 +177,7 @@ bool SqlParser::ReadValue(std::string* value, std::string* error) {
     }
     // 无引号：读到逗号、空白或结尾
     const char* start = pos_;
-    while (pos_ < end_ && !std::isspace(*pos_) && *pos_ != ',') ++pos_;
+    while (pos_ < end_ && !std::isspace(static_cast<unsigned char>(*pos_)) && *pos_ != ',' && *pos_ != ';') ++pos_;
     value->assign(start, pos_);
     return true;
 }
@@ -155,90 +203,148 @@ static bool KeywordAt(const char* pos, const char* begin, const char* end, const
     return pos + length == end || !IsSqlWordChar(pos[length]);
 }
 
-static const char* FindTopLevelKeyword(const char* begin, const char* end, const char* keyword) {
-    int parenthesis_depth = 0;
-    char quote = 0;
-    for (const char* pos = begin; pos < end; ++pos) {
-        if (quote != 0) {
-            if (*pos == quote) {
-                if (pos + 1 < end && pos[1] == quote) {
-                    ++pos;
-                } else {
-                    quote = 0;
+namespace {
+bool Word(std::string_view token, std::string_view upper) {
+    if (token.size() != upper.size()) return false;
+    for (size_t i = 0; i < token.size(); ++i)
+        if (std::toupper(static_cast<unsigned char>(token[i])) != upper[i]) return false;
+    return true;
+}
+
+const char* TrimEnd(const char* start, const char* end) {
+    while (end > start && std::isspace(static_cast<unsigned char>(end[-1]))) --end;
+    return end;
+}
+
+std::string TrimRange(const char* begin, const char* end) {
+    begin = SkipAsciiWhitespace(begin, end);
+    return std::string(begin, TrimEnd(begin, end));
+}
+
+bool HasDatabaseReferenceShape(const std::string& source) { return std::count(source.begin(), source.end(), '.') >= 2; }
+
+// A single forward cursor is shared by the projection, FROM tail and all operator filters.
+// Nested SELECTs can contain channel references, but cannot delimit platform stages.
+struct BoundaryScanner {
+    const char* base;
+    const char*& pos;
+    const char* end;
+    SqlStatement& stmt;
+    bool relation_group = false;
+
+    size_t Offset(const char* p) const { return static_cast<size_t>(p - base); }
+    SqlRange Range(const char* first, const char* last) const { return {Offset(first), Offset(TrimEnd(first, last))}; }
+
+    void BindPrefix(const char* start, const char* finish) {
+        const char* dot = std::find(start, finish, '.');
+        if (dot == finish || dot[1] == '"' || dot[1] == '`') return;
+        const char* second = std::find(dot + 1, finish, '.');
+        if (second == finish) {
+            const std::string_view type(start, dot - start);
+            if (Word(type, "DATAFRAME") || Word(type, "KAFKA") || Word(type, "MYSQL") || Word(type, "POSTGRES") ||
+                Word(type, "CLICKHOUSE") || Word(type, "SQLITE"))
+                stmt.error = "unexpected channel in database query";
+            return;
+        }
+        stmt.channel_prefixes.push_back({Offset(start), Offset(second + 1)});
+    }
+
+    void Secondary() {
+        SkipTrivia(pos, end);
+        const char* start = pos;
+        if (pos != end && *pos == '(') {
+            relation_group = true;
+            return;
+        }
+        if (!ReadName(pos, end)) {
+            stmt.error = "invalid relation reference";
+            return;
+        }
+        if (*start != '"' && *start != '`') BindPrefix(start, pos);
+    }
+
+    std::string_view Next(bool operator_filter = false) {
+        int depth = 0, cases = 0;
+        struct RelationScope {
+            int depth;
+            bool in_from;
+        };
+        std::vector<RelationScope> scopes;
+        while (pos < end) {
+            SkipTrivia(pos, end);
+            if (pos == end) break;
+            if (end - pos >= 2 && pos[0] == '/' && pos[1] == '*') {
+                stmt.error = "unterminated comment";
+                return {};
+            }
+            const char* start = pos;
+            const char c = *pos++;
+            const bool nested = !scopes.empty() && scopes.back().depth == depth;
+            if (c == '\'' || c == '"' || c == '`') {
+                if (!FinishQuote(pos, end, c)) {
+                    stmt.error = "unterminated quote";
+                    return {};
+                }
+            } else if (c == '(') {
+                ++depth;
+                if (relation_group) {
+                    relation_group = false;
+                    SkipTrivia(pos, end);
+                    // Grouped joins and derived SELECTs share the same nesting stack.
+                    if (!KeywordAt(pos, start, end, "SELECT")) {
+                        scopes.push_back({depth, true});
+                        Secondary();
+                    }
+                }
+            } else if (c == ')') {
+                if (!depth) {
+                    stmt.error = "unmatched ')'";
+                    return {};
+                }
+                if (nested) scopes.pop_back();
+                --depth;
+            } else if (c == ',' && nested && scopes.back().in_from) {
+                Secondary();
+            } else if (c == ';' || c == '\0') {
+                stmt.error = "expected a single SELECT";
+                return {};
+            } else if (IsSqlWordChar(c)) {
+                while (pos < end && IsSqlWordChar(*pos)) ++pos;
+                std::string_view word(start, pos - start);
+                if (Word(word, "CASE"))
+                    ++cases;
+                else if (cases && Word(word, "END"))
+                    --cases;
+                else if (Word(word, "SELECT")) {
+                    if (operator_filter) {
+                        stmt.error = "subqueries are unavailable in operator filters";
+                        return {};
+                    }
+                    stmt.compound_source = true;
+                    if (depth && !nested) scopes.push_back({depth, false});
+                } else if (nested) {
+                    if (Word(word, "FROM") || Word(word, "JOIN")) {
+                        scopes.back().in_from = true;
+                        Secondary();
+                    } else if (Word(word, "WHERE") || Word(word, "GROUP") || Word(word, "ORDER") ||
+                               Word(word, "UNION") || Word(word, "LIMIT") || Word(word, "HAVING"))
+                        scopes.back().in_from = false;
                 }
             }
-            continue;
+            if (!stmt.error.empty()) return {};
+            if (!depth && !cases) return {start, static_cast<size_t>(pos - start)};
         }
-        if (*pos == '\'' || *pos == '"') {
-            quote = *pos;
-            continue;
-        }
-        if (*pos == '(') {
-            ++parenthesis_depth;
-            continue;
-        }
-        if (*pos == ')') {
-            if (parenthesis_depth > 0) --parenthesis_depth;
-            continue;
-        }
-        if (parenthesis_depth == 0 && KeywordAt(pos, begin, end, keyword)) return pos;
+        if (depth || cases) stmt.error = "unterminated parenthesis or CASE";
+        return {};
     }
-    return nullptr;
-}
+};
+}  // namespace
 
-static std::string TrimRange(const char* begin, const char* end) {
-    begin = SkipAsciiWhitespace(begin, end);
-    while (end > begin && std::isspace(static_cast<unsigned char>(end[-1]))) --end;
-    return std::string(begin, end);
-}
-
-static bool IsNativeJoinUsing(const char* pos, const char* end) {
-    pos = SkipAsciiWhitespace(pos, end);
-    return pos < end && *pos == '(';
-}
-
-static const char* Earlier(const char* lhs, const char* rhs) {
-    if (!lhs) return rhs;
-    if (!rhs) return lhs;
-    return lhs < rhs ? lhs : rhs;
-}
-
-static const char* FindFlowExtensionStart(const char* begin, const char* end) {
-    const char* extension = nullptr;
-
-    const char* using_pos = FindTopLevelKeyword(begin, end, "USING");
-    while (using_pos && IsNativeJoinUsing(using_pos + std::strlen("USING"), end)) {
-        using_pos = FindTopLevelKeyword(using_pos + std::strlen("USING"), end, "USING");
-    }
-    extension = Earlier(extension, using_pos);
-
-    const char* with_pos = FindTopLevelKeyword(begin, end, "WITH");
-    extension = Earlier(extension, with_pos);
-
-    const char* into_pos = FindTopLevelKeyword(begin, end, "INTO");
-    return Earlier(extension, into_pos);
-}
-
-static const char* FindOperatorFilterEnd(const char* begin, const char* end) {
-    const char* then_pos = FindTopLevelKeyword(begin, end, "THEN");
-    const char* into_pos = FindTopLevelKeyword(begin, end, "INTO");
-    const char* delimiter = Earlier(then_pos, into_pos);
-    return delimiter ? delimiter : end;
-}
-
-static bool HasDatabaseReferenceShape(const std::string& source) {
-    return std::count(source.begin(), source.end(), '.') >= 2;
-}
-
-static bool HasNativeSqlClause(const std::string& text) {
-    static const char* keywords[] = {
-        "GROUP", "WINDOW", "HAVING", "ORDER", "LIMIT", "JOIN", "UNION", "OFFSET", "FETCH", "FOR",
-    };
-    for (const char* keyword : keywords) {
-        if (FindTopLevelKeyword(text.data(), text.data() + text.size(), keyword)) return true;
-    }
-    return false;
-}
+struct SqlParser::SourceClauses {
+    const char *begin, *end;
+    const char *group = nullptr, *window = nullptr, *where = nullptr;
+    bool native = false, watermark = false, tumbling = false;
+};
 
 static bool SimpleName(const std::string& name) {
     return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
@@ -250,10 +356,13 @@ static std::string Upper(std::string text) {
     return text;
 }
 
-void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatement* stmt) {
-    const auto* group = FindTopLevelKeyword(begin, end, "GROUP");
-    const auto* window = FindTopLevelKeyword(begin, end, "WINDOW");
-    const auto* watermark = FindTopLevelKeyword(begin, end, "WATERMARK");
+void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stmt) {
+    const auto* begin = clauses.begin;
+    const auto* end = clauses.end;
+    const auto* group = clauses.group;
+    const auto* window = clauses.window;
+    const bool watermark = clauses.watermark;
+    const bool native = clauses.native;
     const auto& source = stmt->sources.front();
     const bool db = HasDatabaseReferenceShape(source);
     const bool dataframe = source.rfind("dataframe.", 0) == 0;
@@ -263,18 +372,13 @@ void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatemen
     // A database named WINDOW clause and table aliases belong to native SQL. Only WINDOW TUMBLING
     // explicitly opts into the shared contract, even in combination with otherwise native clauses.
     if (db && !dataframe) {
-        if (window && !KeywordAt(SkipAsciiWhitespace(window + std::strlen("WINDOW"), end), begin, end, "TUMBLING"))
-            return;
-        const auto* tail = SkipAsciiWhitespace(begin, end);
-        if (!window && tail < end && tail != group && !KeywordAt(tail, begin, end, "WHERE")) return;
+        if (window && !clauses.tumbling) return;
+        if (!window && source.find_first_of("\"`") != std::string::npos) return;
+        if (!window && begin < end && begin != group && begin != clauses.where) return;
     }
     if (watermark && !kafka && window) return fail("WATERMARK is unavailable on finite inputs");
     if (kafka && !window && (watermark || group)) return fail("Kafka aggregation requires WINDOW TUMBLING");
     if (!kafka && !window && (stmt->HasOperator() || !df_output || stmt->sources.size() != 1) && !dataframe) return;
-    bool native = false;
-    for (const char* word : {"HAVING", "LIMIT", "ORDER", "JOIN", "UNION", "OFFSET", "FETCH", "FOR"}) {
-        if (FindTopLevelKeyword(begin, end, word)) native = true;
-    }
     if (native && !window && !dataframe) return;
     auto query = std::make_shared<AggregateQuery>();
     static const std::unordered_map<std::string, AggregateKind> functions = {{"COUNT", AggregateKind::Count},
@@ -309,7 +413,10 @@ void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatemen
             continue;
         }
         aggregate = true;
-        if (raw.back() != ')') return fail("incomplete aggregate");
+        if (raw.back() != ')') {
+            if (db && !window) return;
+            return fail("incomplete aggregate");
+        }
         auto arg = TrimRange(raw.data() + open + 1, raw.data() + raw.size() - 1);
         const bool star = arg == "*" && fn == "COUNT";
         if (!star && !SimpleName(arg)) expression = true;
@@ -326,8 +433,7 @@ void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatemen
                                 : (db || dataframe) && df_output;
     if (!aggregate || expression || native || stmt->HasOperator() || !valid_io || stmt->sources.size() != 1)
         return fail("unsupported aggregation source, projection, clause or destination");
-    const char* first = Earlier(group, window);
-    if (!first) first = end;
+    const char* first = std::min(group ? group : end, window ? window : end);
     pos_ = begin;
     end_ = first;
     stmt->stage_filters.clear();
@@ -413,169 +519,151 @@ void SqlParser::ParseAggregation(const char* begin, const char* end, SqlStatemen
     stmt->aggregation = std::move(query);
 }
 
+std::string SqlStatement::DatabaseQuery() const {
+    std::string sql;
+    sql.reserve(query.end - query.begin);
+    size_t cursor = query.begin;
+    for (auto prefix : channel_prefixes) {
+        sql.append(text, cursor, prefix.begin - cursor);
+        cursor = prefix.end;
+    }
+    sql.append(text, cursor, query.end - cursor);
+    return sql;
+}
+
 SqlStatement SqlParser::Parse(const std::string& sql) {
-    // 逻辑链：
-    // 1) 顺序解析 SELECT/FROM/WHERE 主体；
-    // 2) 识别 USING/THEN 算子链、WITH 参数与 INTO 目标；
-    // 3) 构建 sources/operators/with_params 的统一结构；
-    // 4) 在每个阶段失败即返回带 error 的 SqlStatement。
     SqlStatement stmt;
-    pos_ = sql.c_str();
+    stmt.text = sql;
+    pos_ = sql.data();
     end_ = pos_ + sql.size();
-
-    // SELECT
-    if (!MatchKeyword("SELECT")) {
-        stmt.error = "expected SELECT";
-        return stmt;
-    }
-
-    // 列选择：* 或 col1, col2, ...（支持函数调用）
+    BoundaryScanner scan{pos_, pos_, end_, stmt};
+    auto fail = [&](std::string error) {
+        if (stmt.error.empty()) stmt.error = std::move(error);
+        return std::move(stmt);
+    };
+    if (!MatchKeyword("SELECT")) return fail("expected SELECT");
     SkipWhitespace();
-    if (pos_ < end_ && *pos_ == '*') {
-        ++pos_;
-    } else {
-        while (true) {
-            SkipWhitespace();
-            const char* col_start = pos_;
-            int paren_depth = 0;
-            bool in_string = false;
-            char string_char = 0;
-
-            while (pos_ < end_) {
-                char c = *pos_;
-
-                if (!in_string && (c == '\'' || c == '"')) {
-                    in_string = true;
-                    string_char = c;
-                    ++pos_;
-                    continue;
-                }
-                if (in_string && c == string_char) {
-                    in_string = false;
-                    ++pos_;
-                    continue;
-                }
-                if (in_string) {
-                    ++pos_;
-                    continue;
-                }
-
-                if (c == '(') {
-                    ++paren_depth;
-                    ++pos_;
-                    continue;
-                }
-                if (c == ')') {
-                    if (paren_depth > 0) {
-                        --paren_depth;
-                        ++pos_;
-                        continue;
-                    }
-                    break;
-                }
-
-                if (paren_depth == 0 && (c == ',' || std::isspace(static_cast<unsigned char>(c)))) {
-                    break;
-                }
-
-                ++pos_;
-            }
-
-            std::string col(col_start, pos_);
-            if (col.empty()) {
-                stmt.error = "expected column name or * after SELECT";
-                return stmt;
-            }
-            stmt.columns.push_back(col);
-            SkipWhitespace();
-            std::string alias;
-            const char* alias_pos = pos_;
-            if (MatchKeyword("AS")) {
-                alias = ReadIdentifier();
-                if (alias.empty()) {
-                    stmt.error = "expected alias after AS";
-                    return stmt;
-                }
-            } else {
-                pos_ = alias_pos;
-            }
-            stmt.column_aliases.push_back(std::move(alias));
-
-            SkipWhitespace();
-            if (pos_ < end_ && *pos_ == ',') {
-                ++pos_;
-            } else {
-                break;
-            }
+    const char* column = pos_;
+    const char* alias = nullptr;
+    for (;;) {
+        const auto token = scan.Next();
+        if (token.empty()) return fail("expected FROM");
+        if (Word(token, "INTO")) return fail("unexpected INTO before FROM");
+        if (Word(token, "AS")) {
+            if (alias) return fail("duplicate AS");
+            alias = token.data();
         }
+        const bool from = Word(token, "FROM");
+        if (!from && token != ",") continue;
+        auto expression = TrimRange(column, alias ? alias : token.data());
+        if (expression.empty()) return fail("expected column name or * after SELECT");
+        if (!from || !stmt.columns.empty() || expression != "*" || alias) {
+            stmt.columns.push_back(std::move(expression));
+            stmt.column_aliases.push_back(alias ? TrimRange(alias + 2, token.data()) : "");
+            if (alias && stmt.column_aliases.back().empty()) return fail("expected alias after AS");
+        }
+        if (from) break;
+        SkipWhitespace();
+        column = pos_;
+        alias = nullptr;
     }
 
-    // FROM <source>[,<source>...]
-    if (!MatchKeyword("FROM")) {
-        stmt.error = "expected FROM";
-        return stmt;
-    }
-    stmt.sources.clear();
-    std::string channel_err;
-    stmt.sources.push_back(ReadChannelRef(&channel_err));
-    if (stmt.sources[0].empty()) {
-        if (!channel_err.empty()) {
-            stmt.error = channel_err;
-            return stmt;
-        }
-        stmt.error = "expected source channel name after FROM";
-        return stmt;
-    }
+    SkipWhitespace();
+    const char* source = pos_;
+    auto name = ReadChannelRef(&stmt.error);
+    if (name.empty()) return fail("expected source channel name after FROM");
+    stmt.source = scan.Range(source, pos_);
+    const bool db = HasDatabaseReferenceShape(name);
+    if (db) scan.BindPrefix(source, TrimEnd(source, pos_));
+    if (!stmt.error.empty()) return stmt;
+    stmt.sources.push_back(std::move(name));
     SkipWhitespace();
     while (pos_ < end_ && *pos_ == ',') {
-        ++pos_;  // 跳过逗号
-        SkipWhitespace();
-        std::string src = ReadChannelRef(&channel_err);
-        if (src.empty()) {
-            if (!channel_err.empty()) {
-                stmt.error = channel_err;
-                return stmt;
-            }
-            stmt.error = "expected source channel name after ','";
-            return stmt;
-        }
-        stmt.sources.push_back(std::move(src));
+        ++pos_;
+        auto other = ReadChannelRef(&stmt.error);
+        if (other.empty()) return fail("expected source channel name after ','");
+        if (HasDatabaseReferenceShape(other)) return fail("ambiguous database sources");
+        stmt.sources.push_back(std::move(other));
         SkipWhitespace();
     }
 
-    const char* source_tail_begin = pos_;
-    const char* extension_start = FindFlowExtensionStart(source_tail_begin, end_);
-    const char* source_tail_end = extension_start ? extension_start : end_;
-    stmt.sql_part = TrimRange(sql.data(), source_tail_end);
-
-    const char* source_clause_begin = SkipAsciiWhitespace(source_tail_begin, source_tail_end);
-    if (source_clause_begin < source_tail_end) {
-        if (KeywordAt(source_clause_begin, source_clause_begin, source_tail_end, "WHERE")) {
-            const char* expression_begin = source_clause_begin + std::strlen("WHERE");
-            stmt.where_clause = TrimRange(expression_begin, source_tail_end);
-            if (stmt.where_clause.empty()) {
-                stmt.error = "source-stage WHERE expression must not be empty";
-                return stmt;
+    SourceClauses clauses{pos_, end_};
+    bool join = false, from_list = true, set_branch = false;
+    const char* predicate = nullptr;
+    while (pos_ < end_) {
+        const auto token = scan.Next();
+        if (token.empty()) break;
+        const char* at = token.data();
+        if (Word(token, "USING")) {
+            SkipWhitespace();
+            if (pos_ < end_ && *pos_ == '(') {
+                if (!join) return fail("USING (...) requires JOIN");
+                join = false;
+                continue;
             }
-            if (stmt.sources.size() != 1) {
-                stmt.error = "source-stage WHERE does not support multiple sources";
-                return stmt;
+            pos_ = at;
+            break;
+        }
+        if (Word(token, "INTO") || Word(token, "WITH") || Word(token, "THEN")) {
+            pos_ = at;
+            break;
+        }
+        if (Word(token, "WHERE")) {
+            clauses.where = at;
+            SkipWhitespace();
+            predicate = pos_;
+            from_list = false;
+            join = false;
+        } else if (Word(token, "GROUP")) {
+            clauses.group = at;
+            from_list = false;
+        } else if (Word(token, "WINDOW")) {
+            clauses.window = at;
+            SkipWhitespace();
+            clauses.tumbling = KeywordAt(pos_, at, end_, "TUMBLING");
+        } else if (Word(token, "WATERMARK")) {
+            clauses.watermark = true;
+        } else if (Word(token, "JOIN") || Word(token, "FROM") || (token == "," && from_list)) {
+            if (Word(token, "FROM")) {
+                if (!set_branch) return fail("ambiguous FROM");
+                set_branch = false;
+                from_list = true;
             }
-
-            if (!HasDatabaseReferenceShape(stmt.sources.front())) {
-                stmt.stage_filters.push_back({0, stmt.where_clause});
-            }
-        } else {
-            const std::string source_tail = TrimRange(source_clause_begin, source_tail_end);
-            if (!HasDatabaseReferenceShape(stmt.sources.front()) && !HasNativeSqlClause(source_tail)) {
-                stmt.error = "unexpected source SQL tail: " + source_tail;
-                return stmt;
-            }
+            stmt.compound_source = true;
+            join = Word(token, "JOIN");
+            clauses.native = true;
+            scan.Secondary();
+            if (!stmt.error.empty()) return stmt;
+        } else if (Word(token, "UNION") || Word(token, "INTERSECT") || Word(token, "EXCEPT")) {
+            set_branch = true;
+            stmt.compound_source = true;
+            clauses.native = true;
+        } else if (Word(token, "HAVING") || Word(token, "ORDER") || Word(token, "LIMIT") || Word(token, "OFFSET") ||
+                   Word(token, "FETCH") || Word(token, "FOR")) {
+            clauses.native = true;
+            from_list = false;
         }
     }
-
-    pos_ = extension_start ? extension_start : end_;
-
+    if (!stmt.error.empty()) return stmt;
+    clauses.end = pos_;
+    stmt.query = scan.Range(SkipAsciiWhitespace(sql.data(), end_), pos_);
+    if (db) {
+        const auto& ref = stmt.sources.front();
+        const std::string_view prefix(ref.data(), ref.find('.', ref.find('.') + 1) + 1);
+        for (auto range : stmt.channel_prefixes) {
+            if (std::string_view(sql.data() + range.begin, range.end - range.begin) != prefix)
+                return fail("cross-channel database reference");
+        }
+    } else if (!stmt.channel_prefixes.empty())
+        return fail("unexpected database reference");
+    if (clauses.where == clauses.begin) {
+        stmt.where_clause = TrimRange(predicate, clauses.end);
+        if (stmt.where_clause.empty()) return fail("source-stage WHERE expression must not be empty");
+        if (stmt.sources.size() != 1) return fail("source-stage WHERE does not support multiple sources");
+        if (!db) stmt.stage_filters.push_back({0, stmt.where_clause});
+    } else if (!db && clauses.begin < clauses.end && !clauses.native && !clauses.group && !clauses.window) {
+        return fail("unexpected source SQL tail: " + TrimRange(clauses.begin, clauses.end));
+    }
     auto parse_with_params = [this](std::unordered_map<std::string, std::string>* out, std::string* err) -> bool {
         if (!out || !err) return false;
         out->clear();
@@ -595,6 +683,12 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
             }
             ++pos_;
 
+            SkipWhitespace();
+            if (KeywordAt(pos_, pos_, end_, "INTO") || KeywordAt(pos_, pos_, end_, "THEN") ||
+                KeywordAt(pos_, pos_, end_, "WHERE")) {
+                *err = "expected value after WITH key: " + key;
+                return false;
+            }
             std::string val;
             std::string value_error;
             if (!ReadValue(&val, &value_error)) {
@@ -622,90 +716,48 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
         return true;
     };
 
-    // [USING <category.name> [WITH ...] [WHERE ...]
-    //        (THEN <category.name> [WITH ...] [WHERE ...])*]
-    const char* saved_pos = pos_;
+    const char* stage_begin = pos_;
     if (MatchKeyword("USING")) {
-        uint32_t stage = 1;
-        while (true) {
-            std::string op_full = ReadIdentifier();
-            auto dot = op_full.find('.');
-            if (dot == std::string::npos || dot == 0 || dot == op_full.size() - 1) {
-                stmt.error = "expected category.name format after USING/THEN, got: " + op_full;
-                return stmt;
-            }
-            OperatorRef op_ref;
-            op_ref.category = op_full.substr(0, dot);
-            op_ref.name = op_full.substr(dot + 1);
-            stmt.operators.push_back(std::move(op_ref));
-
-            std::unordered_map<std::string, std::string> op_params;
-            if (!parse_with_params(&op_params, &stmt.error)) {
-                return stmt;
-            }
-            stmt.operator_with_params.push_back(std::move(op_params));
-
-            const char* where_pos = pos_;
+        do {
+            const auto op = ReadIdentifier();
+            const auto dot = op.find('.');
+            if (dot == std::string::npos || dot == 0 || dot + 1 == op.size())
+                return fail("expected category.name format after USING/THEN, got: " + op);
+            stmt.operators.push_back({op.substr(0, dot), op.substr(dot + 1)});
+            if (!parse_with_params(&stmt.operator_with_params.emplace_back(), &stmt.error)) return stmt;
             if (MatchKeyword("WHERE")) {
-                const char* expression_start = pos_;
-                const char* expression_end = FindOperatorFilterEnd(expression_start, end_);
-                const std::string filter_text = TrimRange(expression_start, expression_end);
-                if (filter_text.empty()) {
-                    stmt.error = "operator-stage WHERE expression must not be empty";
-                    return stmt;
+                SkipWhitespace();
+                const char* start = pos_;
+                while (pos_ < end_) {
+                    const auto token = scan.Next(true);
+                    if (token.empty()) break;
+                    if (Word(token, "THEN") || Word(token, "INTO")) {
+                        pos_ = token.data();
+                        break;
+                    }
+                    if (Word(token, "WHERE") || Word(token, "USING") || Word(token, "WITH"))
+                        return fail("operator-stage WHERE clause contains unexpected " + std::string(token));
                 }
-                if (FindTopLevelKeyword(filter_text.data(), filter_text.data() + filter_text.size(), "WHERE")) {
-                    stmt.error = "operator-stage WHERE clause contains unexpected WHERE";
-                    return stmt;
-                }
-                stmt.stage_filters.push_back({stage, filter_text});
-                pos_ = expression_end;
-            } else {
-                pos_ = where_pos;
+                if (!stmt.error.empty()) return stmt;
+                const auto range = scan.Range(start, pos_);
+                if (range.begin == range.end) return fail("operator-stage WHERE expression must not be empty");
+                stmt.stage_filters.push_back(
+                    {static_cast<uint32_t>(stmt.operators.size()), sql.substr(range.begin, range.end - range.begin)});
             }
-
-            const char* then_pos = pos_;
-            if (!MatchKeyword("THEN")) {
-                pos_ = then_pos;
-                break;
-            }
-            ++stage;
-        }
-    } else {
-        pos_ = saved_pos;
+            stmt.stages.push_back(scan.Range(stage_begin, pos_));
+            stage_begin = pos_;
+        } while (MatchKeyword("THEN"));
+        if (MatchKeyword("WITH")) return fail("global WITH is not supported; use WITH after each operator");
     }
-
-    if (!stmt.operators.empty()) {
-        // 每个算子必须在自身后跟 WITH（可选），不支持链路级全局 WITH。
-        const char* with_pos = pos_;
-        if (MatchKeyword("WITH")) {
-            stmt.error = "global WITH is not supported; use WITH after each operator";
-            return stmt;
-        }
-        pos_ = with_pos;
-    }
-
-    // [INTO <dest>]
+    const char* target = pos_;
     if (MatchKeyword("INTO")) {
-        std::string dest_err;
-        stmt.dest = ReadChannelRef(&dest_err);
-        if (stmt.dest.empty()) {
-            if (!dest_err.empty()) {
-                stmt.error = dest_err;
-                return stmt;
-            }
-            stmt.error = "expected destination channel name after INTO";
-            return stmt;
-        }
+        stmt.dest = ReadChannelRef(&stmt.error);
+        if (stmt.dest.empty()) return fail("expected destination channel name after INTO");
+        stmt.target = scan.Range(target, pos_);
     }
-
     SkipWhitespace();
-    if (pos_ != end_) {
-        stmt.error = "unexpected trailing input: " + TrimRange(pos_, end_);
-        return stmt;
-    }
-
-    ParseAggregation(source_tail_begin, source_tail_end, &stmt);
+    if (pos_ != end_) return fail("unexpected trailing input: " + TrimRange(pos_, end_));
+    ParseAggregation(clauses, &stmt);
     return stmt;
 }
 

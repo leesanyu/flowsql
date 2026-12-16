@@ -958,10 +958,8 @@ struct SchedulerPluginTestAccessor {
     }
 
     static int StartBatchRuntime(SchedulerPlugin* plugin) {
-        return plugin->batch_runtime_.Start(1, [plugin](const std::string& sql, std::string* response) -> int32_t {
-            if (!response) return error::INTERNAL_ERROR;
-            const std::string request = "{\"sql\":\"" + sql + "\"}";
-            return plugin->HandleExecute("", request, *response);
+        return plugin->batch_runtime_.Start(1, [plugin](const SqlStatement& stmt, std::string* response) {
+            return plugin->ExecuteStatement(stmt, "", 0, *response);
         });
     }
 
@@ -2867,7 +2865,7 @@ void TestWindowStopFailure() {
     ASSERT_EQ(
         runtime.Start(
             1,
-            [](const std::string&, std::string* response) {
+            [](const SqlStatement&, std::string* response) {
                 auto control = SchedulerBatchRuntime::CurrentControl();
                 control->Publish(
                     R"({"publication":{"confirmed_rows":2,"target":"kafka.results"},"window":{"closed_rows":2}})");
@@ -2878,7 +2876,7 @@ void TestWindowStopFailure() {
             }),
         0);
     std::string err;
-    ASSERT_EQ(runtime.Submit("window", {"test"}, 0, &err), 0);
+    ASSERT_EQ(runtime.Submit("window", {SqlParser().Parse("SELECT * FROM test")}, 0, &err), 0);
     BatchRuntimeSnapshot snapshot;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     do {
@@ -2895,7 +2893,8 @@ void TestWindowStopFailure() {
 void TestBatchContractReferences() {
     SchedulerBatchRuntime runtime;
     ASSERT_EQ(runtime.Start(1,
-                            [](const std::string& sql, std::string* response) {
+                            [](const SqlStatement& statement, std::string* response) {
+                                const auto& sql = statement.sources.front();
                                 *response = "{\"contract_checks\":[{\"use_ref\":\"operator_use." + sql +
                                             "@1\"}],\"rows\":1,\"error\":\"expected failure\"}";
                                 return sql == "fail" ? error::INTERNAL_ERROR : error::OK;
@@ -2903,7 +2902,11 @@ void TestBatchContractReferences() {
               0);
     for (const std::string terminal : {"second", "fail"}) {
         std::string error_message;
-        ASSERT_EQ(runtime.Submit(terminal, {"first", terminal}, 0, &error_message), 0);
+        ASSERT_EQ(
+            runtime.Submit(terminal,
+                           {SqlParser().Parse("SELECT * FROM first"), SqlParser().Parse("SELECT * FROM " + terminal)},
+                           0, &error_message),
+            0);
         BatchRuntimeSnapshot snapshot;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         do {

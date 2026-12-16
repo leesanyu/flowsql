@@ -105,13 +105,13 @@ void SchedulerBatchRuntime::Stop() {
     workers_.clear();
 }
 
-int SchedulerBatchRuntime::Submit(const std::string& runtime_task_id, std::vector<std::string> sqls, int timeout_s,
-                                  std::string* err_msg) {
+int SchedulerBatchRuntime::Submit(const std::string& runtime_task_id, std::vector<SqlStatement> statements,
+                                  int timeout_s, std::string* err_msg) {
     if (runtime_task_id.empty()) {
         if (err_msg) *err_msg = "runtime_task_id is empty";
         return EINVAL;
     }
-    if (sqls.empty()) {
+    if (statements.empty()) {
         if (err_msg) *err_msg = "batch runtime SQL list is empty";
         return EINVAL;
     }
@@ -122,11 +122,11 @@ int SchedulerBatchRuntime::Submit(const std::string& runtime_task_id, std::vecto
 
     auto task = std::make_shared<BatchRuntimeTask>();
     task->runtime_task_id = runtime_task_id;
-    task->sqls = std::move(sqls);
+    task->statements = std::move(statements);
     task->timeout_s = timeout_s;
     task->snapshot.runtime_task_id = runtime_task_id;
     task->snapshot.status = BatchRuntimeStatus::kPending;
-    task->snapshot.sql_count = static_cast<int>(task->sqls.size());
+    task->snapshot.sql_count = static_cast<int>(task->statements.size());
     task->snapshot.timeout_s = timeout_s;
     task->snapshot.current_sql_index = 0;
     const int64_t now = CurrentTimeMs();
@@ -282,7 +282,7 @@ void SchedulerBatchRuntime::WorkerLoop() {
 
 void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>& task) {
     if (!task) return;
-    for (size_t i = 0; i < task->sqls.size(); ++i) {
+    for (size_t i = 0; i < task->statements.size(); ++i) {
         {
             std::lock_guard<std::mutex> lock(mu_);
             if (task->stop_requested.load(std::memory_order_acquire)) {
@@ -309,7 +309,7 @@ void SchedulerBatchRuntime::ExecuteTask(const std::shared_ptr<BatchRuntimeTask>&
         current_control = task->control;
         current_execution = task->runtime_task_id;
         current_statement = i;
-        const int32_t rc = exec_fn_(task->sqls[i], &exec_rsp);
+        const int32_t rc = exec_fn_(task->statements[i], &exec_rsp);
         current_control.reset();
         current_execution.clear();
         rapidjson::Document execution;

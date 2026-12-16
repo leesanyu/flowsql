@@ -9,7 +9,6 @@
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <regex>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -446,7 +445,7 @@ void test_sql_parser() {
         assert(stmt.operators.front().category == "builtin");
         assert(stmt.operators.front().name == "concat");
         assert(stmt.dest == "dataframe.dd");
-        assert(stmt.sql_part == "SELECT * FROM dataframe.d1, dataframe.d2");
+        assert(stmt.SqlPart() == "SELECT * FROM dataframe.d1, dataframe.d2");
     }
 
     // Test multi-source parser error: missing source after FROM
@@ -461,21 +460,21 @@ void test_sql_parser() {
         assert(stmt.error == "expected source channel name after ','");
     }
 
-    // Test sql_part extraction with GROUP BY/ORDER BY (Story 4.5)
+    // Test SqlPart() extraction with GROUP BY/ORDER BY (Story 4.5)
     {
         auto stmt = parser.Parse("SELECT a, COUNT(*) FROM source GROUP BY a ORDER BY COUNT(*) DESC USING ml.predict");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT a, COUNT(*) FROM source GROUP BY a ORDER BY COUNT(*) DESC");
+        assert(stmt.SqlPart() == "SELECT a, COUNT(*) FROM source GROUP BY a ORDER BY COUNT(*) DESC");
         assert(stmt.operators.front().category == "ml");
         assert(stmt.operators.front().name == "predict");
         assert(stmt.HasOperator());
     }
 
-    // Test sql_part extraction without extension
+    // Test SqlPart() extraction without extension
     {
         auto stmt = parser.Parse("SELECT a FROM source WHERE x>1 GROUP BY a");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT a FROM source WHERE x>1 GROUP BY a");
+        assert(stmt.SqlPart() == "SELECT a FROM source WHERE x>1 GROUP BY a");
         assert(!stmt.HasOperator());
     }
 
@@ -485,7 +484,7 @@ void test_sql_parser() {
         assert(!invalid.error.empty());
         auto transfer = parser.Parse("SELECT a, b FROM source WHERE x>1 INTO dest");
         assert(transfer.error.empty());
-        assert(transfer.sql_part == "SELECT a, b FROM source WHERE x>1");
+        assert(transfer.SqlPart() == "SELECT a, b FROM source WHERE x>1");
         assert(transfer.operators.empty());
         assert(transfer.operator_with_params.empty());
         assert(transfer.dest == "dest");
@@ -497,13 +496,13 @@ void test_sql_parser() {
         assert(chain.operator_with_params[1].empty());
     }
 
-    // Test sql_part extraction with all clauses
+    // Test SqlPart() extraction with all clauses
     {
         auto stmt = parser.Parse(
             "SELECT a, COUNT(*) FROM source WHERE x>1 GROUP BY a HAVING COUNT(*)>5 ORDER BY a LIMIT 10 USING ml.train "
             "WITH epochs=100 INTO result");
         assert(stmt.error.empty());
-        assert(stmt.sql_part ==
+        assert(stmt.SqlPart() ==
                "SELECT a, COUNT(*) FROM source WHERE x>1 GROUP BY a HAVING COUNT(*)>5 ORDER BY a LIMIT 10");
         assert(stmt.operators.front().category == "ml");
         assert(stmt.operators.front().name == "train");
@@ -2782,7 +2781,7 @@ void test_statement_stage_filters() {
             "INTO dataframe.http_packets");
         assert(stmt.error.empty());
         assert(stmt.where_clause == "has_layer('ipv4') AND has_layer('tcp')");
-        assert(stmt.sql_part == "SELECT * FROM pcapfile.rdp WHERE has_layer('ipv4') AND has_layer('tcp')");
+        assert(stmt.SqlPart() == "SELECT * FROM pcapfile.rdp WHERE has_layer('ipv4') AND has_layer('tcp')");
         assert(stmt.stage_filters.size() == 2);
         assert(stmt.stage_filters[0].after_stage == 0);
         assert(stmt.stage_filters[0].filter_text == "has_layer('ipv4') AND has_layer('tcp')");
@@ -2838,7 +2837,7 @@ void test_statement_stage_filters() {
             "WHERE id IN (SELECT user_id FROM sqlite.mydb.orders)";
         auto stmt = parser.Parse(native_sql);
         assert(stmt.error.empty());
-        assert(stmt.sql_part == native_sql);
+        assert(stmt.SqlPart() == native_sql);
         assert(stmt.stage_filters.empty());
     }
 
@@ -2848,7 +2847,7 @@ void test_statement_stage_filters() {
             "WHERE note = 'USING INTO THEN WHERE' ORDER BY ts "
             "USING ml.predict WHERE score > 0.5 INTO dataframe.output");
         assert(stmt.error.empty());
-        assert(stmt.sql_part ==
+        assert(stmt.SqlPart() ==
                "SELECT * FROM sqlite.mydb.logs "
                "WHERE note = 'USING INTO THEN WHERE' ORDER BY ts");
         assert(stmt.stage_filters.size() == 1);
@@ -2860,7 +2859,7 @@ void test_statement_stage_filters() {
             "SELECT * FROM sqlite.mydb.left_table JOIN right_table USING (id) "
             "USING ml.predict WHERE score > 0.5 INTO dataframe.output");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT * FROM sqlite.mydb.left_table JOIN right_table USING (id)");
+        assert(stmt.SqlPart() == "SELECT * FROM sqlite.mydb.left_table JOIN right_table USING (id)");
         assert(stmt.operators.size() == 1);
         assert(stmt.stage_filters.size() == 1);
         assert(stmt.stage_filters[0].after_stage == 1);
@@ -3907,9 +3906,6 @@ void test_span_safety() {
 // ============================================================
 // Test 8: NormalizeFromTableName (Story 4.5)
 //
-// 注意（TQ-8）：scheduler_plugin.cpp 中的 ExtractTableName/BuildQuery 是
-// static 函数，无法从测试直接调用。这里复制了等价实现，并通过对比注释
-// 确保与生产代码逻辑完全一致。如后续重构将其提取为公开函数，应改为直接调用。
 // ============================================================
 
 // 与 scheduler_plugin.cpp ExtractTableName 逻辑完全一致
@@ -3939,63 +3935,147 @@ void test_normalize_from_table_name() {
 }
 
 // ============================================================
-// Test 9: BuildQuery integration test (Story 4.5)
-//
-// 注意（TQ-9）：scheduler_plugin.cpp 中的 BuildQuery 是 static 函数，
-// 无法从测试直接调用。这里复制了等价实现，逻辑与生产代码完全一致。
-// 如后续重构将其提取为公开函数，应改为直接调用。
-// ============================================================
-
-// 与 scheduler_plugin.cpp BuildQuery 逻辑完全一致
-static std::string BuildQuery_Test(const std::string& source_name, const SqlStatement& stmt) {
-    std::string sql = stmt.sql_part;
-    std::string table = ExtractTableName_Test(source_name);
-    std::regex FROM_PATTERN(R"((\bFROM\s+)((?:[\w]+\.)*[\w]+))");
-    std::smatch m;
-    if (std::regex_search(sql, m, FROM_PATTERN)) {
-        sql = sql.substr(0, m.position()) + m[1].str() + table + sql.substr(m.position() + m.length());
-    }
-    return sql;
-}
-
+// Bind the real query plan, including references before the top-level FROM.
 void test_build_query_integration() {
-    printf("[TEST] BuildQuery integration (Story 4.5)...\n");
     SqlParser parser;
-
+    const std::string head =
+        "/* FROM fake */ SELECT 'FROM a; INTO b' AS label, CASE WHEN ms > 0 THEN coalesce((ms\n + 1), 0) "
+        "ELSE 0 END AS adjusted FROM /* USING bad */ ";
+    const std::string tail =
+        " AS r JOIN items USING /* key */ (ms) WHERE CASE WHEN ms<3 THEN 1 ELSE 0 END=1 -- INTO fake\nORDER BY ms";
+    const std::string stages =
+        " USING builtin.passthrough WITH tag='THEN x' WHERE adjusted > 1 "
+        "THEN builtin.passthrough WHERE adjusted < 4 INTO dataframe.result";
+    const auto text = head + "mysql.work.`requests`" + tail + stages;
+    auto stmt = parser.Parse(text);
+    assert(stmt.error.empty() && !stmt.aggregation && stmt.text == text);
+    auto slice = [&](SqlRange range) { return text.substr(range.begin, range.end - range.begin); };
+    assert(stmt.sources.size() == 1 && stmt.sources.front() == "mysql.work.`requests`");
+    assert(slice(stmt.source) == stmt.sources.front() && slice(stmt.query) == stmt.SqlPart());
+    assert(stmt.channel_prefixes.size() == 1 && slice(stmt.channel_prefixes[0]) == "mysql.work.");
+    assert(stmt.columns.size() == 2 && stmt.column_aliases[1] == "adjusted");
+    assert(stmt.compound_source && stmt.operators.size() == 2 && stmt.stages.size() == 2);
+    assert(slice(stmt.stages[0]) == "USING builtin.passthrough WITH tag='THEN x' WHERE adjusted > 1");
+    assert(slice(stmt.stages[1]) == "THEN builtin.passthrough WHERE adjusted < 4");
+    assert(stmt.operator_with_params[0].at("tag") == "THEN x" && stmt.stage_filters.size() == 2);
+    assert(stmt.stage_filters[0].after_stage == 1 && stmt.stage_filters[0].filter_text == "adjusted > 1");
+    assert(stmt.stage_filters[1].after_stage == 2 && stmt.stage_filters[1].filter_text == "adjusted < 4");
+    assert(stmt.dest == "dataframe.result" && slice(stmt.target) == "INTO dataframe.result");
+    assert(stmt.DatabaseQuery() == head + "`requests`" + tail);
+    assert(parser.Parse("SELECT 'FROM a; INTO b' AS label FROM mysql.work.requests").DatabaseQuery() ==
+           "SELECT 'FROM a; INTO b' AS label FROM requests");
+    for (const std::string expr : {"ms+1", "ms + 1", "ms\n +\n 1", "SUM(ms) + 1", "r.ms::bigint + 1",
+                                   "CASE WHEN ms = 1 THEN 'it''s INTO' ELSE 'a' END", "abs((ms + 1))"}) {
+        auto bound = parser.Parse("SELECT " + expr + " AS \"FROM\" FROM postgres.work.\"A B\" r");
+        assert(bound.error.empty() && !bound.aggregation);
+        assert(bound.DatabaseQuery() == "SELECT " + expr + " AS \"FROM\" FROM \"A B\" r");
+    }
+    auto nested = parser.Parse(
+        "SELECT (SELECT max(ms) FROM mysql.work.b) AS x FROM mysql.work.a "
+        "JOIN mysql.work.c USING (ms) WHERE x IN (SELECT ms FROM d)");
+    assert(nested.error.empty() && nested.channel_prefixes.size() == 3);
+    assert(nested.DatabaseQuery() ==
+           "SELECT (SELECT max(ms) FROM b) AS x FROM a "
+           "JOIN c USING (ms) WHERE x IN (SELECT ms FROM d)");
+    auto grouped = parser.Parse(
+        "SELECT * FROM mysql.work.a JOIN (mysql.work.b JOIN (mysql.work.c) "
+        "USING (ms)) AS g USING (ms) USING builtin.passthrough");
+    assert(grouped.error.empty() && grouped.channel_prefixes.size() == 3 && grouped.operators.size() == 1);
+    assert(grouped.DatabaseQuery() == "SELECT * FROM a JOIN (b JOIN (c) USING (ms)) AS g USING (ms)");
+    auto quoted = parser.Parse("SELECT * FROM postgres.work.\"t..x\" JOIN public.\"a.b\" USING (ms)");
+    assert(quoted.error.empty() && quoted.DatabaseQuery() == "SELECT * FROM \"t..x\" JOIN public.\"a.b\" USING (ms)");
+    for (const auto* bad : {"SELECT * FROM mysql.work.a JOIN mysql.other.b USING (ms)",
+                            "SELECT * FROM mysql.work.a JOIN (mysql.other.b) b USING (ms)",
+                            "SELECT * FROM mysql.work.a JOIN (b JOIN mysql.other.c USING (ms)) AS d USING (ms)",
+                            "SELECT * FROM mysql.work.a WHERE x IN (SELECT ms FROM (mysql.other.b))",
+                            "SELECT * FROM mysql.work.a INTO dataframe..foo",
+                            "SELECT * FROM mysql.work.a INTO dataframe.",
+                            "SELECT * FROM mysql.work.a WHERE ms IN (SELECT ms FROM postgres.work.b)",
+                            "SELECT (SELECT ms FROM mysql.other.b) FROM mysql.work.a",
+                            "SELECT * FROM mysql.work.a UNION SELECT * FROM mysql.other.b",
+                            "SELECT * FROM mysql.work.a AS r, mysql.other.b",
+                            "SELECT * FROM mysql.work.a USING (ms)",
+                            "SELECT * FROM mysql.work.a THEN builtin.x",
+                            "SELECT * FROM mysql.work.a USING builtin.x THEN",
+                            "SELECT * FROM mysql.work.a INTO",
+                            "SELECT * FROM mysql.work.a USING builtin.x WHERE /* empty */ INTO dataframe.r",
+                            "SELECT (ms FROM mysql.work.a",
+                            "SELECT * FROM mysql.work.a WHERE (ms + 1",
+                            "SELECT ms INTO target FROM mysql.work.a",
+                            "SELECT * FROM mysql.work.a; SELECT * FROM b",
+                            "SELECT * FROM mysql.work.a USING builtin.x WHERE x>0 USING builtin.y",
+                            "SELECT * FROM mysql.work.a USING builtin.x WITH k= INTO dataframe.out",
+                            "SELECT * FROM mysql.work.a WHERE CASE WHEN ms = 1 THEN 2 INTO dataframe.out"}) {
+        assert(!parser.Parse(bad).error.empty());
+    }
+    const auto trim = parser.Parse("SELECT trim('x' FROM 'xxa') AS label FROM postgres.work.t");
+    assert(trim.error.empty() && trim.DatabaseQuery() == "SELECT trim('x' FROM 'xxa') AS label FROM t");
+    assert(!parser
+                .Parse("SELECT * FROM mysql.work.a WHERE ms IN "
+                       "(SELECT b.ms FROM b, mysql.other.c c)")
+                .error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a JOIN dataframe.b USING (id)").error.empty());
+    assert(!parser
+                .Parse("SELECT * FROM mysql.work.a USING builtin.x WHERE id IN "
+                       "(SELECT id FROM mysql.work.b)")
+                .error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a USING builtin.x WITH k=1;").error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a /* missing end").error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a WHERE x=1 AND (y=2").error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a WHERE x=1 THEN builtin.x").error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a JOIN mysql.other.b ON a.ms=b.ms").error.empty());
+    const auto combined = parser.Parse(
+        "SELECT * FROM mysql.work.a UNION SELECT * FROM mysql.work.b "
+        "INTO dataframe.result");
+    assert(combined.error.empty() && combined.compound_source);
+    assert(combined.DatabaseQuery() == "SELECT * FROM a UNION SELECT * FROM b");
+    assert(!parser.Parse("SELECT * FROM mysql.work.a JOIN b USING (id) FROM mysql.work.c").error.empty());
+    assert(!parser.Parse("SELECT * FROM mysql.work.a USING builtin.x WHERE x /* missing").error.empty());
+    assert(!parser.Parse("SELECT count(*) AS n FROM postgres.work.\"A B\"").aggregation);
+    std::string chain = "SELECT ms + 1 AS adjusted FROM mysql.work.requests";
+    for (int i = 0; i < 512; ++i) {
+        chain += i ? " THEN " : " USING ";
+        chain += "builtin.passthrough WHERE adjusted > " + std::to_string(i);
+    }
+    auto many = parser.Parse(chain + " INTO dataframe.result");
+    assert(many.error.empty() && many.stage_filters.size() == 512 && many.stages.size() == 512);
+    for (size_t i = 0; i < many.stage_filters.size(); ++i) {
+        assert(many.stage_filters[i].after_stage == i + 1);
+        assert(many.stage_filters[i].filter_text == "adjusted > " + std::to_string(i));
+    }
     // Test 1: Database channel with GROUP BY/ORDER BY
-    // sql_part 保留原始表名（不做占位符替换），BuildQuery 负责替换
+    // SqlPart() 保留原始表名（不做占位符替换），DatabaseQuery 负责替换
     {
         auto stmt =
             parser.Parse("SELECT a, COUNT(*) FROM sqlite.mydb.logs GROUP BY a ORDER BY COUNT(*) DESC USING ml.predict");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT a, COUNT(*) FROM sqlite.mydb.logs GROUP BY a ORDER BY COUNT(*) DESC");
+        assert(stmt.SqlPart() == "SELECT a, COUNT(*) FROM sqlite.mydb.logs GROUP BY a ORDER BY COUNT(*) DESC");
 
-        std::string query = BuildQuery_Test("sqlite.mydb.logs", stmt);
+        std::string query = stmt.DatabaseQuery();
         assert(query == "SELECT a, COUNT(*) FROM logs GROUP BY a ORDER BY COUNT(*) DESC");
         printf("  [PASS] Database channel with GROUP BY/ORDER BY\n");
     }
 
     // Test 2: Database channel with subquery
-    // 只替换第一个 FROM（主查询），子查询 FROM 保持原样
     {
         auto stmt =
             parser.Parse("SELECT * FROM sqlite.mydb.users WHERE id IN (SELECT user_id FROM sqlite.mydb.orders)");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT * FROM sqlite.mydb.users WHERE id IN (SELECT user_id FROM sqlite.mydb.orders)");
+        assert(stmt.SqlPart() ==
+               "SELECT * FROM sqlite.mydb.users WHERE id IN (SELECT user_id FROM sqlite.mydb.orders)");
 
-        std::string query = BuildQuery_Test("sqlite.mydb.users", stmt);
-        // 只替换主查询的 FROM，子查询 FROM sqlite.mydb.orders 不变
-        assert(query == "SELECT * FROM users WHERE id IN (SELECT user_id FROM sqlite.mydb.orders)");
-        printf("  [PASS] Database channel with subquery (first FROM only)\n");
+        std::string query = stmt.DatabaseQuery();
+        assert(query == "SELECT * FROM users WHERE id IN (SELECT user_id FROM orders)");
+        printf("  [PASS] Database channel with same-channel subquery\n");
     }
 
-    // Test 3: DataFrame channel (sql_part should contain full SQL without USING)
+    // Test 3: DataFrame channel (SqlPart() should contain full SQL without USING)
     {
         auto stmt = parser.Parse("SELECT a, b FROM dataframe_source WHERE x > 1 AND y < 10");
         assert(stmt.error.empty());
-        assert(stmt.sql_part == "SELECT a, b FROM dataframe_source WHERE x > 1 AND y < 10");
+        assert(stmt.SqlPart() == "SELECT a, b FROM dataframe_source WHERE x > 1 AND y < 10");
         assert(stmt.where_clause == "x > 1 AND y < 10");
-        printf("  [PASS] DataFrame channel sql_part and where_clause\n");
+        printf("  [PASS] DataFrame channel SqlPart() and where_clause\n");
     }
 
     // Test 4: Full SQL with all clauses
@@ -4005,19 +4085,19 @@ void test_build_query_integration() {
             "USING ml.train WITH epochs=100 INTO result");
         assert(stmt.error.empty());
         assert(
-            stmt.sql_part ==
+            stmt.SqlPart() ==
             "SELECT a, COUNT(*) FROM catalog.db.table WHERE x > 1 GROUP BY a HAVING COUNT(*) > 5 ORDER BY a LIMIT 10");
         assert(stmt.operators.front().category == "ml");
         assert(stmt.operators.front().name == "train");
         assert(stmt.operator_with_params.front()["epochs"] == "100");
         assert(stmt.dest == "result");
 
-        std::string query = BuildQuery_Test("catalog.db.table", stmt);
+        std::string query = stmt.DatabaseQuery();
         assert(query == "SELECT a, COUNT(*) FROM table WHERE x > 1 GROUP BY a HAVING COUNT(*) > 5 ORDER BY a LIMIT 10");
         printf("  [PASS] Full SQL with all clauses\n");
     }
 
-    printf("[PASS] BuildQuery integration\n");
+    printf("[PASS] DatabaseQuery integration\n");
 }
 
 // ============================================================

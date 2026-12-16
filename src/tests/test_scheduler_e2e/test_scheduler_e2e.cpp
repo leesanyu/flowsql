@@ -2022,10 +2022,12 @@ int main() {
         "operator_db_path=" + operator_db_path.string() + ";upload_dir=" + binaddon_upload_dir.string();
     std::string stream_opt = "config_file=" + stream_cfg.string() + ";db_path=" + stream_meta_db.string();
     std::string config_opt = "db_path=" + (data_dir / "contract_config.db").string();
+    std::string scheduler_opt = "result_dir=" + (data_dir / "results").string();
     std::string task_opt = "db_path=" + (data_dir / "tasks.db").string();
-    const char* opts[] = {config_opt.c_str(), db_opt.c_str(),  nullptr, catalog_opt.c_str(),
-                          npi_opt.c_str(),    nullptr,         nullptr, binaddon_opt.c_str(),
-                          stream_opt.c_str(), task_opt.c_str()};
+    const char* opts[] = {config_opt.c_str(),    db_opt.c_str(),       nullptr,
+                          catalog_opt.c_str(),   npi_opt.c_str(),      nullptr,
+                          scheduler_opt.c_str(), binaddon_opt.c_str(), stream_opt.c_str(),
+                          task_opt.c_str()};
     ASSERT_EQ(loader->Load(get_absolute_process_path(), libs, opts, 10), 0);
     std::puts("[INFO] plugins loaded");
 
@@ -4138,6 +4140,65 @@ int main() {
         ASSERT_EQ(QueryCount(db, "SELECT * FROM t_passthrough"), 3);
     }
     std::puts("[PASS] T23");
+
+    {
+        const std::string query =
+            "/* leading */ SELECT 'FROM a; INTO b' AS label, CASE WHEN s.id>0 THEN abs(s.id\n + 1) ELSE 0 END "
+            "AS adjusted FROM sqlite.local.\"src\" s JOIN src AS other USING (id) "
+            "USING builtin.passthrough WHERE adjusted > 2 THEN builtin.passthrough WHERE adjusted < 4 INTO dataframe.";
+        std::string response;
+        ASSERT_EQ(sql_classify("", MakeReq(query + "native_sync;"), response), error::OK);
+        ASSERT_EQ(exec("", MakeReq(query + "native_sync;"), response), error::OK);
+        auto verify = [&](const char* name) {
+            auto result = std::dynamic_pointer_cast<IDataFrameChannel>(registry->Get(name));
+            DataFrame frame;
+            ASSERT_TRUE(result && result->Read(&frame) == 0 && frame.RowCount() == 1);
+            auto batch = frame.ToArrow();
+            ASSERT_EQ(batch->column(0)->GetScalar(0).ValueOrDie()->ToString(), "FROM a; INTO b");
+            ASSERT_EQ(batch->column(1)->GetScalar(0).ValueOrDie()->ToString(), "3");
+        };
+        verify("native_sync");
+        auto submit = FindRouteHandler(loader, "POST", "/scheduler/batch/submit");
+        auto status = FindRouteHandler(loader, "POST", "/scheduler/batch/status");
+        dataset::Json request(rapidjson::kObjectType);
+        ASSERT_EQ(submit("", R"({"runtime_task_id":"bad id","sql_text":"SELECT * FROM sqlite.local.src"})", response),
+                  error::BAD_REQUEST);
+        dataset::Set(request, "runtime_task_id", "native_batch", request.GetAllocator());
+        const auto identity = dataset::Encode(request);
+        dataset::Set(request, "sql_text",
+                     query +
+                         "native_async; SELECT * FROM sqlite.local.src WHERE id=2 "
+                         "INTO dataframe.native_second;",
+                     request.GetAllocator());
+        ASSERT_EQ(submit("", dataset::Encode(request), response), error::OK);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            ASSERT_EQ(status("", identity, response), error::OK);
+            dataset::Json progress;
+            progress.Parse(response.c_str());
+            ASSERT_EQ(progress["sql_count"].GetInt(), 2);
+            const auto state = dataset::Get(progress, "status");
+            if (state == "completed") break;
+            ASSERT_TRUE(state == "pending" || state == "running");
+            ASSERT_TRUE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        verify("native_async");
+        ASSERT_TRUE(registry->Get("native_second") != nullptr);
+        for (const char* sql :
+             {"SELECT * FROM sqlite.unknown.src", "SELECT * FROM sqlite.local.src USING builtin.x THEN",
+              "SELECT * FROM sqlite.local.src JOIN sqlite.other.src USING (id)",
+              "SELECT * FROM sqlite.local.src USING (id)"}) {
+            ASSERT_TRUE(sql_classify("", MakeReq(sql), response) != error::OK);
+            ASSERT_TRUE(exec("", MakeReq(sql), response) != error::OK);
+        }
+        ASSERT_TRUE(exec("", MakeReq("SELECT missing_column FROM sqlite.local.src INTO dataframe.native_failed"),
+                         response) != error::OK);
+        dataset::Json failed;
+        failed.Parse(response.c_str());
+        ASSERT_EQ(dataset::Get(failed, "error_stage"), "execute");
+        ASSERT_TRUE(registry->Get("native_failed") == nullptr);
+    }
 
     // T24: 去激活仅阻止新任务，不中断已 running 任务
     {

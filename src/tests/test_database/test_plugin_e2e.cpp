@@ -383,10 +383,8 @@ void test_sql_parser_where() {
     }
     {
         auto stmt = parser.Parse("SELECT * FROM mysql.mydb.users WHERE age>18; DROP TABLE users");
-        // Native database SQL remains intact in Parse; standalone predicate validation is separate.
-        assert(stmt.error.empty());
-        assert(stmt.where_clause == "age>18; DROP TABLE users");
-        assert(!SqlParser::ValidateWhereClause(stmt.where_clause));
+        assert(!stmt.error.empty());
+        assert(!SqlParser::ValidateWhereClause("age>18; DROP TABLE users"));
         auto* factory = static_cast<IDatabaseFactory*>(PluginLoader::Single()->First(IID_DATABASE_FACTORY));
         auto* channel = factory->Get("mysql", "testdb");
         IBatchReader* rejected = nullptr;

@@ -4,6 +4,7 @@
 #ifndef _FLOWSQL_FRAMEWORK_CORE_SQL_PARSER_H_
 #define _FLOWSQL_FRAMEWORK_CORE_SQL_PARSER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -24,6 +25,12 @@ struct OperatorRef {
     std::string name;
 };
 
+// Half-open byte offsets into the owning statement. Copies and moves keep the same bindings.
+struct SqlRange {
+    size_t begin = 0;
+    size_t end = 0;
+};
+
 // SQL 解析结果
 struct SqlStatement {
     std::vector<std::string> sources;                                                // FROM 后的全部源通道名
@@ -34,8 +41,15 @@ struct SqlStatement {
     std::vector<std::string> column_aliases;  // 与 columns 等长；无别名为空
     std::string where_clause;                 // WHERE 后的过滤条件（可选，空表示无过滤）
     std::vector<StageFilterClause> stage_filters;  // source stage 0，operator stage 1..N
-    std::string sql_part;  // 完整 SQL 部分（不含 USING/WITH/INTO），数据库通道直接使用
-    std::string error;     // 解析错误信息（空表示成功）
+    std::string text;
+    SqlRange query, source, target;
+    std::vector<SqlRange> channel_prefixes;  // Bound category.channel. prefixes, in original order
+    std::vector<SqlRange> stages;            // USING/THEN through the end of the stage filter
+    bool compound_source = false;            // A join, set operation or nested SELECT precludes field attribution
+    std::string SqlPart() const { return text.substr(query.begin, query.end - query.begin); }
+    std::string DatabaseQuery() const;
+
+    std::string error;  // 解析错误信息（空表示成功）
 
     std::shared_ptr<const AggregateQuery> aggregation;
 
@@ -54,7 +68,8 @@ class SqlParser {
     static bool ValidateWhereClause(const std::string& clause);
 
  private:
-    void ParseAggregation(const char* begin, const char* end, SqlStatement* stmt);
+    struct SourceClauses;
+    void ParseAggregation(const SourceClauses& clauses, SqlStatement* stmt);
 
     // 词法辅助
     void SkipWhitespace();

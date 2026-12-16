@@ -90,7 +90,16 @@ set_target_properties(test_database_manager PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output
 )
 
-foreach(database_test test_database test_connection_pool test_sqlite test_mysql test_postgres test_clickhouse)
+# Exercise the scheduler with a recording lease around each real database channel.
+add_executable(test_native_query test_native_query.cpp ${CMAKE_SOURCE_DIR}/framework/core/channel_adapter.cpp)
+target_include_directories(test_native_query PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_native_query arrow rapidjson)
+target_compile_options(test_native_query PRIVATE -UNDEBUG)
+target_link_libraries(test_native_query flowsql_common OpenSSL::Crypto)
+add_dependencies(test_native_query flowsql_config_channel flowsql_database flowsql_builtin flowsql_catalog flowsql_scheduler)
+set_target_properties(test_native_query PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+
+foreach(database_test test_database test_native_query test_connection_pool test_sqlite test_mysql test_postgres test_clickhouse)
     add_test(NAME ${database_test} COMMAND $<TARGET_FILE:${database_test}>)
     set_tests_properties(${database_test} PROPERTIES WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/output TIMEOUT 180)
 endforeach()

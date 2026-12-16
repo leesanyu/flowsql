@@ -1935,26 +1935,15 @@ static std::vector<DatabaseResultColumn> ResultColumns(IDatabaseChannel* source,
     return columns;
 }
 
-// BuildQuery: 构建数据库查询语句
-// 将 sql_part 中的第一个 FROM 子句替换为实际表名（支持多段式表名规范化）
-// 子查询中的 FROM 保持原样，不做替换
-static std::string BuildQuery(const std::string& source_name, const SqlStatement& stmt) {
-    std::string sql = stmt.sql_part;
-    std::string table = ExtractTableName(source_name);
-
-    // 匹配第一个 FROM 子句（支持多段式表名如 catalog.db.table）
-    // 使用不区分大小写，兼容 "from" / "From" 等写法。
-    std::regex FROM_PATTERN(R"((\bFROM\s+)((?:[\w-]+\.)*[\w-]+))", std::regex_constants::icase);
-    std::smatch m;
-    if (std::regex_search(sql, m, FROM_PATTERN)) {
-        // 只替换第一个匹配（主查询的 FROM），子查询不受影响
-        sql = sql.substr(0, m.position()) + m[1].str() + table + sql.substr(m.position() + m.length());
+namespace {
+int ReadDatabaseSource(IDatabaseChannel* db, const SqlStatement& stmt, IDataFrameChannel* dst, std::string* error) {
+    if (stmt.channel_prefixes.empty()) {
+        if (error) *error = "native SELECT requires a database relation";
+        return -1;
     }
-
-    return sql;
+    return ChannelAdapter::ReadToDataFrame(db, stmt.DatabaseQuery().c_str(), dst, error, ResultColumns(db, stmt));
 }
 
-namespace {
 std::string PublicationJson(const ResultSinkReport& r, const std::string& target) {
     rapidjson::StringBuffer b;
     rapidjson::Writer<rapidjson::StringBuffer> w(b);
@@ -2301,7 +2290,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             if (!ParseDatabaseDestination(stmt.sources.front(), &category, &name, &relation) || relation.empty())
                 rc = EINVAL;
             IBatchReader* raw = nullptr;
-            if (!rc) rc = database->CreateReader(BuildQuery(stmt.sources.front(), stmt).c_str(), &raw);
+            if (!rc) rc = database->CreateReader(stmt.DatabaseQuery().c_str(), &raw);
             std::unique_ptr<IBatchReader, std::function<void(IBatchReader*)>> reader(raw, [](auto* p) {
                 if (p) {
                     p->Close();
@@ -2544,8 +2533,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         auto* src = dynamic_cast<IDatabaseChannel*>(source);
         auto* dst = dynamic_cast<IDataFrameChannel*>(sink);
         if (!src || !dst) return -1;
-        std::string query = BuildQuery(stmt.sources.front(), stmt);
-        return ChannelAdapter::ReadToDataFrame(src, query.c_str(), dst, error, ResultColumns(src, stmt));
+        return ReadDatabaseSource(src, stmt, dst, error);
     }
 
     if (source_type == ChannelType::kDatabase && sink_type == ChannelType::kDatabase) {
@@ -2556,8 +2544,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         auto tmp = std::make_shared<DataFrameChannel>("_adapter", std::to_string(++tmp_channel_seq_));
         tmp->Open();
 
-        std::string query = BuildQuery(stmt.sources.front(), stmt);
-        int rc = ChannelAdapter::ReadToDataFrame(src, query.c_str(), tmp.get(), error, ResultColumns(src, stmt));
+        int rc = ReadDatabaseSource(src, stmt, tmp.get(), error);
         if (rc != 0) return rc;
 
         std::string table = ExtractTableName(stmt.dest);
@@ -2586,6 +2573,13 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
     const std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>, const std::string&, std::string*)>&
         capture) {
     if (ops.empty() || inputs.empty()) return -1;
+    // Validate all stage syntax before reading the source. Column binding needs the actual stage output.
+    std::vector<std::shared_ptr<FilterExpr>> filters(ops.size());
+    for (const auto& clause : stmt.stage_filters) {
+        if (clause.after_stage &&
+            !ParseStageFilter(&clause.filter_text, clause.after_stage, &filters[clause.after_stage - 1], error))
+            return -1;
+    }
     using namespace dataset;
     Json checks(rapidjson::kArrayType);
     auto fail_contract = [&](const DataSemanticsError& issue) {
@@ -2636,9 +2630,7 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             tmp_in = std::make_shared<DataFrameChannel>("_adapter", std::to_string(++tmp_channel_seq_));
             tmp_in->Open();
 
-            std::string query = BuildQuery(stmt.sources.front(), stmt);
-            int rc = ChannelAdapter::ReadToDataFrame(db_src, query.c_str(), tmp_in.get(), error,
-                                                     ResultColumns(db_src, stmt));
+            int rc = ReadDatabaseSource(db_src, stmt, tmp_in.get(), error);
             if (rc != 0) return rc;
 
             stage_input_holder.clear();
@@ -2822,16 +2814,10 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             const auto table = arrow::Table::FromRecordBatches({frame.ToArrow()});
             if (!table.ok() || capture(i, ops[i], *table, Encode(invocation.check), error)) return -1;
         }
-        for (const auto& clause : stmt.stage_filters) {
-            if (clause.after_stage != i + 1) continue;
+        if (const auto& expression = filters[i]) {
             DataFrame frame;
             if (!observed_output || observed_output->Read(&frame)) return -1;
-            std::shared_ptr<FilterExpr> expression;
             std::string filter_error;
-            if (!ParseStageFilter(&clause.filter_text, clause.after_stage, &expression, &filter_error)) {
-                if (error) *error = filter_error;
-                return -1;
-            }
             std::shared_ptr<const BoundFilterExpr> bound;
             if (BindFilterExpression(frame.ToArrow()->schema(), expression, &bound, &filter_error) !=
                 FilterBindError::kNone) {
@@ -3775,7 +3761,7 @@ int32_t SchedulerPlugin::ExecuteStreamTask(const SqlStatement& stmt, std::string
     return error::OK;
 }
 
-int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::string* task_kind, std::string* err_rsp,
+int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::string* task_kind, std::string* err_rsp,
                                              bool* requires_async, bool* continuous, std::string* bindings_json) {
     if (!task_kind || !err_rsp) return error::INTERNAL_ERROR;
     task_kind->clear();
@@ -3783,13 +3769,11 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const std::string& sql_text, std::s
     if (requires_async) *requires_async = false;
 
     static constexpr size_t kMaxSqlLength = 64 * 1024;
-    if (sql_text.size() > kMaxSqlLength) {
+    if (stmt.text.size() > kMaxSqlLength) {
         *err_rsp = BuildErrorJson("SQL too long (max 64KB)");
         return error::BAD_REQUEST;
     }
 
-    SqlParser parser;
-    SqlStatement stmt = parser.Parse(sql_text);
     if (!stmt.error.empty()) {
         *err_rsp = BuildErrorJson(stmt.error);
         return error::BAD_REQUEST;

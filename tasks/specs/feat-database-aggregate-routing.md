@@ -1,6 +1,6 @@
 # Feature · 数据库普通聚合源端执行
 
-标识 `database-aggregate-routing`，P1，`[ ]` 待办。前置为[原生查询边界](feat-database-native-query.md)和[SQLite 结果类型](../archive/feat-sqlite-result-types.md)。
+标识 `database-aggregate-routing`，P1，`[ ]` 待办。前置为[原生查询边界](../archive/feat-database-native-query.md)和[SQLite 结果类型](../archive/feat-sqlite-result-types.md)。
 
 ## Non-Goals
 

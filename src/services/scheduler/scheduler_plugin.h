@@ -102,6 +102,8 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     bool result_cleanup_stop_ = true;
 
     // 路由处理（fnRouterHandler 签名）
+    int32_t ExecuteStatement(const SqlStatement& stmt, const std::string& execution_id, uint32_t statement_index,
+                             std::string& rsp);
     int32_t HandleExecute(const std::string& uri, const std::string& req, std::string& rsp);
     int32_t HandleBatchSubmit(const std::string& uri, const std::string& req, std::string& rsp);
     int32_t HandleBatchStatus(const std::string& uri, const std::string& req, std::string& rsp);
@@ -246,7 +248,7 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
                                     TaskSnapshot* snapshot_out);
     void StopStreamGroupNodeRuntime(StreamGroupCallbackContext* ctx, const std::string& node_runtime_task_id);
     void StopStreamGroupShareSetHubs(const std::string& group_runtime_task_id);
-    int32_t ClassifySqlTaskKind(const std::string& sql_text, std::string* task_kind, std::string* err_rsp,
+    int32_t ClassifySqlTaskKind(const SqlStatement& stmt, std::string* task_kind, std::string* err_rsp,
                                 bool* requires_async = nullptr, bool* continuous = nullptr,
                                 std::string* bindings_json = nullptr);
     int QueryStreamTaskSnapshotByRuntimeId(const std::string& runtime_task_id, TaskSnapshot* snapshot_out);
