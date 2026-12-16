@@ -274,8 +274,8 @@ arrow::Result<NpmFamilyPublicationCursor> CompleteNpmFamilyPublication(
 arrow::Result<PublishedDatasetProgress> NpmFamilyDatasetProgress(const NpmFamilyPublishedProgress& fact,
                                                                  const PublishedDatasetRequest& request) {
     ARROW_RETURN_NOT_OK(ValidateFact(fact));
-    if (request.dataset_id.empty() || request.run_id != fact.publication.key.run_id ||
-        request.relation != fact.publication.key.relation_name || !request.npm_period_increment ||
+    if (request.dataset_id.empty() || request.producer_scope != fact.publication.key.run_id ||
+        request.relation != fact.publication.key.relation_name || request.contract != "npm.basic" ||
         request.bucket_ns <= 0 || request.bucket_ns % fact.publication.period_ns != 0)
         return arrow::Status::Invalid(
             "NPM downstream publication requires its exact relation/run and compatible buckets");

@@ -25,11 +25,10 @@
 
 ## 待办 Feature
 
-[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真、数据库原生查询边界、数据库普通聚合源端执行、算子执行与恢复策略声明和托管数据集元数据已完成。剩余 9 项先补齐数据集发布进度契约，随后从执行前预览到检查点恢复补强八项数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
+[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中，DataFrame 过滤一致性、SQLite 查询结果类型保真、数据库原生查询边界、数据库普通聚合源端执行、算子执行与恢复策略声明、托管数据集元数据和数据集发布进度契约已完成。剩余 8 项从执行前预览到检查点恢复补强数据流能力。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 数据集发布进度契约 (`published-dataset-progress`) | P1 | 让数据生产者按自身规则证明已提交的范围，下游可核验可读历史和完整时间桶，接入新生产者无需修改数据库通道。 | [规格](specs/feat-published-dataset-progress.md) |
 | [ ] | 数据流执行前预览 (`flow-execution-preview`) | P2 | 让工作台用户在提交前核对计算位置、数据搬运、阶段结构和恢复限制，识别会读取明细或占用整表内存的任务。 | [规格](specs/feat-flow-execution-preview.md) |
 | [ ] | 数据库间有界批量传输 (`database-batch-transfer`) | P2 | 让搬运大表的用户在包括源端驱动在内的内存预算下持续读写，遇到慢目标、取消或失败时能核对已提交、已回滚、未发送和结果未知的范围。 | [规格](specs/feat-database-batch-transfer.md) |
 | [ ] | 有限聚合直连算子 (`finite-aggregate-pipeline`) | P2 | 让分析者在一次提交中将 DataFrame 聚合或有限时间窗口的汇总结果交给相容算子，无需管理中间通道。 | [规格](specs/feat-finite-aggregate-pipeline.md) |
@@ -94,6 +93,7 @@
 | 状态 | Feature | 优先级 | 目标 | 归档规格 |
 | --- | --- | --- | --- | --- |
 | [x] | 托管数据集元数据 (`managed-dataset-metadata`) | P1 | 让查询托管结果的用户在生产任务停止后仍可核对字段结构、实体和来源，新增专业算子无需修改数据库通道的识别逻辑。 | [归档](archive/feat-managed-dataset-metadata.md) |
+| [x] | 数据集发布进度契约 (`published-dataset-progress`) | P1 | 让数据生产者按自身规则证明已提交的范围，下游可核验可读历史和完整时间桶，接入新生产者无需修改数据库通道。 | [归档](archive/feat-published-dataset-progress.md) |
 | [x] | 标准与字典管理 (`data-semantics-registry`) | P1 | 让数据维护者和程序调用方集中创建、查询、补充与复用数据标准和字典，获得持久化、精确版本、历史及引用关系可追溯的统一定义；交付统一管理页面和符合 JSON Schema / OpenAPI 的 HTTP 契约，使人工编辑与程序读取使用同一份内容。 | [规格](archive/feat-data-semantics-registry.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#data-semantics-registry) |
 | [x] | 通道数据字典生成与绑定 (`channel-data-dictionary`) | P1 | 让接入 Kafka 结构化数据、CSV/DataFrame 和已有数据库表的用户，从实际字段配置或结构自动获得默认字典，并能补充语义、引用标准及按数据集绑定版本；结构变化时保留人工说明并显式核验差异，减少重复填写和错误沿用。 | [规格](archive/feat-channel-data-dictionary.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#channel-data-dictionary) |
 | [x] | 算子输入输出契约 (`operator-data-contract`) | P1 | 让内置及扩展算子的作者和使用者明确输入要求、参数影响与输出含义，通过注册或上传携带契约、调用时绑定字段角色及已声明的转换规则产生结果字典；输出版本可追溯，无法推导的语义明确保留为未知，避免中间数据失去含义。 | [规格](archive/feat-operator-data-contract.md)；[拆分边界](specs/epic-data-semantics-dictionary.md#operator-data-contract) |

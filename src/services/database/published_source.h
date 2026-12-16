@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 #pragma once
 #include <framework/interfaces/idatabase_published_source.h>
+
 namespace flowsql::database {
-std::shared_ptr<IDatabasePublishedProgressReader> MakeNpmPublishedProgressReader(IDatabaseChannel* source,
-                                                                                 DatabaseSnapshotOptions options);
-}
+struct ManagedSource;
+std::shared_ptr<IDatabasePublishedProgressReader> MakePublishedReader(IDatabaseSnapshotSource* channel,
+                                                                      std::shared_ptr<const ManagedSource> source,
+                                                                      DatabaseSnapshotOptions options);
+}  // namespace flowsql::database

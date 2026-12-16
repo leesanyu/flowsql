@@ -7,16 +7,23 @@
 #include "snapshot_input.h"
 
 namespace flowsql::baseliner {
+// Persist the frozen proof even for a partially processed window. next_bucket advances only on release.
+struct PollCursor {
+    std::string binding, epoch, position;
+    int64_t next_bucket, closed_before_bucket, source_period_ns;
+};
+using PollCursors = std::map<std::string, PollCursor>;
+
 // Serialized task-private reader. Unclosed target buckets remain at source; no premature observations.
 // Only a released progress-only window boundary advances input confirmation, independently of target durability.
-class PollInput final : public IBlockStreamChannel, public IBlockStreamInputProgress {
+class PollInput final : public IBlockStreamChannel,
+                        public IBlockStreamInputProgress,
+                        public IPublishedInputDiagnostics {
  public:
     ~PollInput() override { Close(); }
     int Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source,
-                   const BlockInputProgress& restore = {}, const std::map<std::string, int64_t>& pending_starts = {},
-                   const std::map<std::string, std::string>& source_epochs = {});
-    std::map<std::string, int64_t> PendingStarts() const;
-    std::map<std::string, std::string> SourceEpochs() const;
+                   const BlockInputProgress& restore = {}, const PollCursors& cursors = {});
+    PollCursors Cursors() const;
     const char* Category() override { return "baseliner"; }
     const char* Name() override { return "poll"; }
     const char* Type() override { return ChannelType::kBlockStream; }
@@ -30,15 +37,13 @@ class PollInput final : public IBlockStreamChannel, public IBlockStreamInputProg
     int ReadInputProgress(BlockInputProgress* output) const override;
     void Cancel() override;
     bool IsFinished() const override { return cancelled_ || finished_; }
-    const std::string& LastError() const { return error_; }
+    const std::string& LastError() const override { return error_; }
     std::shared_ptr<arrow::Schema> InputSchema() const { return MakeSchema(SchemaKind::kObservation); }
 
  private:
     struct DatasetState {
         PublishedDatasetRequest request;
-        std::string epoch;
-        int64_t next_bucket = 0;
-        int64_t source_period_ns = 0;
+        PollCursor cursor;
         BlockDatasetProgress confirmed;
     };
     BlockPollEvent Fail(std::string error);

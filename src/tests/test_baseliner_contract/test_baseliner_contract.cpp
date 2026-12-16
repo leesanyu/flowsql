@@ -38,6 +38,16 @@ const char* kConfig = R"({
   "persistence":{"checkpoint_every_buckets":1,"max_checkpoint_bytes":16777216,
     "retain_generations":2,"restore":"if_exists"}})";
 
+void PollConfig(rapidjson::Document& d) {
+    d["mode"].SetString("poll");
+    auto& data = d["datasets"][0];
+    data["row_semantics"].SetString("immutable");
+    auto& scope = data["scope"];
+    scope.RemoveMember("run_ids");
+    scope.AddMember("contract", "fixture", d.GetAllocator());
+    scope.AddMember("producer_scope", "batch 'A'", d.GetAllocator());
+}
+
 std::string Serialize(const rapidjson::Value& value) {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
@@ -185,7 +195,7 @@ void TestResolveAndOwnership() {
         assert(!ResolveConfig(Serialize(with), "mysql.npm", nullptr, &out).ok());
     }
     with["model_output"].SetString("dataframe.models");
-    auto poll = Changed([](auto& d) { d["mode"].SetString("poll"); });
+    auto poll = Changed(PollConfig);
     with["parameters"].SetString(poll.c_str(), with.GetAllocator());
     assert(!ResolveConfig(Serialize(with), "mysql.npm", nullptr, &out).ok());
     with.RemoveMember("model_output");
@@ -359,8 +369,24 @@ void TestSingleSourceContract() {
     assert(!old.config.dataframe_source && old.config.source_relation.empty());
 }
 void TestDeclaredMappingsAndBounds() {
+    Bad(Changed([](auto& d) { d["mode"].SetString("poll"); }), ConfigError::kValue);
+    Bad(Changed([](auto& d) {
+            PollConfig(d);
+            d["datasets"][0]["scope"].RemoveMember("producer_scope");
+        }),
+        ConfigError::kMissing);
+    Bad(Changed([](auto& d) {
+            PollConfig(d);
+            d["datasets"][0]["scope"].RemoveMember("contract");
+        }),
+        ConfigError::kMissing);
+    ConfigSnapshot parsed, effective;
+    assert(ParseConfig(Changed(PollConfig), &parsed).ok());
+    assert(ParseConfig(EffectiveConfigJson(parsed.config), &effective).ok());
+    assert(effective.config.datasets.front().scope.contract == "fixture");
+    assert(effective.config.datasets.front().scope.producer_scope == "batch 'A'");
     Good(Changed([](auto& d) {
-        d["mode"].SetString("poll");
+        PollConfig(d);
         d["state_policy"].AddMember("idle_timeout_ms", 5000, d.GetAllocator());
         d["state_policy"]["capacity"].SetString("evict_idle");
     }));

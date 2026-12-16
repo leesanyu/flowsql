@@ -1,6 +1,6 @@
 # Feature · 非网络指标持续消费
 
-标识 `published-metrics-poll`，P2，`[ ]` 待办。前置为[数据集发布进度契约](feat-published-dataset-progress.md)。
+标识 `published-metrics-poll`，P2，`[ ]` 待办。前置为[数据集发布进度契约](../archive/feat-published-dataset-progress.md)。
 
 ## Non-Goals
 

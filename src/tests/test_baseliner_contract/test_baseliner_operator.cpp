@@ -324,8 +324,9 @@ void RelationArrow() {
 void PollPolicyAndProgress() {
     auto text = std::string(json);
     text.replace(text.find("\"snapshot\""), std::strlen("\"snapshot\""), "\"poll\"");
-    text.erase(text.find(",\"consistency\":\"consistent_snapshot\""),
-               std::strlen(",\"consistency\":\"consistent_snapshot\""));
+    text.replace(text.find(",\"consistency\":\"consistent_snapshot\""),
+                 std::strlen(",\"consistency\":\"consistent_snapshot\""),
+                 R"(,"contract":"fixture","producer_scope":"A")");
     Querier q;
     auto owner = std::make_shared<Loaded>(q);
     BlockTransformExecutionPolicy execution_policy;

@@ -74,7 +74,7 @@ configure_file(npm_data_contract_package.h.in ${CMAKE_CURRENT_BINARY_DIR}/npm_da
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 # Read-only producer metadata for processes without a packet processing runtime.
-add_library(flowsql_npm_metadata SHARED npm_managed_metadata.cpp)
+add_library(flowsql_npm_metadata SHARED npm_managed_metadata.cpp npm_published_adapter.cpp)
 target_include_directories(flowsql_npm_metadata PRIVATE ${CMAKE_SOURCE_DIR})
 add_thirddepen(flowsql_npm_metadata arrow rapidjson)
 set_target_properties(flowsql_npm_metadata PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)

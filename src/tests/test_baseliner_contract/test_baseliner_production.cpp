@@ -221,8 +221,10 @@ std::string Isolate(const std::string& original, const std::string& root, const 
             config += ";database=" + name;
         }
         if (!result.empty()) result += '|';
-        result += config;
-        if (std::string(type) != "clickhouse") result += '|' + config + ";name=t5alias" + type;
+        // Each channel keeps its own identity across the real plugin reload below.
+        const auto instance = ";dataset_instance_id=" + unique + "-" + type;
+        result += config + instance;
+        if (std::string(type) != "clickhouse") result += '|' + config + ";name=t5alias" + type + instance + "-alias";
     }
     db.Stop();
     db.Unload();
@@ -536,10 +538,12 @@ std::string Configuration(const std::string& source, const std::string& run, con
 "datasets":[{"id":"npm","table":"npm_basic_ipv4_history","fields":{"__npm_run_id":"utf8","session_id":"uint64","revision":"uint64",
 "observation_domain_id":"uint64","b_port":"uint64","period_start_ns":"int64","period_end_ns":"int64","period_complete":"boolean",
 "interval_wire_bytes_total":"uint64","interval_packets_ab":"uint64"},
-"scope":{"run_ids":[")" +
-           run + R"("],"begin_bucket":0,"end_bucket":)" + std::to_string(40 / multiple) +
-           (poll ? "" : ",\"consistency\":\"immutable_range\"") + R"(},
-"series_keys":["observation_domain_id"],"row_semantics":"npm_period_increment",
+"scope":{)" +
+           (poll ? R"("contract":"npm.basic","producer_scope":")" + run + R"(" )"
+                 : R"("run_ids":[")" + run + R"("],"consistency":"immutable_range")") +
+           R"(,"begin_bucket":0,"end_bucket":)" + std::to_string(40 / multiple) +
+           R"(},"series_keys":["observation_domain_id"],)" +
+           (poll ? "" : R"("row_semantics":"npm_period_increment",)") + R"(
 "deduplicate":{"keys":["__npm_run_id","session_id","revision"],"on_duplicate":"require_equal"},
 "bucket":{"column":"period_start_ns","unit":"ns"},"filter":[{"column":"period_complete","op":"eq","value":true}],
 "metrics":[{"id":"v","kind":"value","column":"interval_wire_bytes_total","aggregate":"sum","feature_type":"value_basic","profile":"default"},

@@ -103,6 +103,7 @@ struct Scope {
     std::optional<int64_t> end_bucket;
     // npm_completed, consistent_snapshot, or immutable_range. Verification is the reader's duty.
     std::string consistency;
+    std::string contract, producer_scope;
 };
 struct Dataset {
     std::string id;

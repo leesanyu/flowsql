@@ -198,6 +198,10 @@ std::string EffectiveConfigJson(const TaskConfig& c) {
         w.EndObject();
         w.Key("scope");
         w.StartObject();
+        if (c.mode == Mode::kPoll) {
+            Text(w, "contract", d.scope.contract);
+            Text(w, "producer_scope", d.scope.producer_scope);
+        }
         if (!d.scope.consistency.empty()) Text(w, "consistency", d.scope.consistency);
         if (!d.scope.run_ids.empty()) Texts(w, "run_ids", d.scope.run_ids);
         if (d.scope.begin_bucket) {

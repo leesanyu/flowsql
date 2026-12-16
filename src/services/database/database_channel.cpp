@@ -174,7 +174,9 @@ int DatabaseChannel::CreatePublishedProgressReader(const DatabaseSnapshotOptions
     if (!opened_ || options.struct_size != sizeof(options) || options.contract_version != 1 ||
         !options.operation_timeout_ms || options.operation_timeout_ms > 3600000)
         return -1;
-    *output = MakeNpmPublishedProgressReader(this, options);
+    auto session = session_factory_();
+    if (!session || !session->managed_source || !session->managed_source->plugins) return -1;
+    *output = MakePublishedReader(this, session->managed_source, options);
     return 0;
 }
 

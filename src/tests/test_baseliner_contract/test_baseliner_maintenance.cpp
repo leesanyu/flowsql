@@ -419,7 +419,7 @@ std::string Configuration(const std::string& source, const std::string& table, b
     if (poll) {
         const std::string selection = ",\"consistency\":\"immutable_range\"";
         auto value = result.find(selection);
-        result.erase(value, selection.size());
+        result.replace(value, selection.size(), R"(,"contract":"fixture","producer_scope":"A")");
     }
     return result;
 }
@@ -691,10 +691,12 @@ void AssertState(const StoredGeneration& saved, const ConfigSnapshot& c, uint64_
 // Internal Observation input must never masquerade as a discovered user table.
 class OutputRecorder {
  public:
+    struct PluginOwner {
+        ~PluginOwner() { PluginLoader::Single()->Unload(); }
+    } owner;
     PluginLoader* loader = PluginLoader::Single();
     IDataSemanticsRegistry* registry = nullptr;
     IOperatorDataContract* service = nullptr;
-    ~OutputRecorder() { loader->Unload(); }
     OperatorContractSnapshot use;
     DataSemanticsError error;
     dataset::Json request{rapidjson::kObjectType};

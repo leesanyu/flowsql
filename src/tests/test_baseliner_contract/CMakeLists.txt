@@ -189,3 +189,18 @@ set_tests_properties(test_baseliner_lifecycle_contract PROPERTIES WORKING_DIRECT
 
 # loader.hpp includes the pre-existing toolkit.hpp unsigned comparison (outside this task).
 target_compile_options(test_baseliner_maintenance PRIVATE -Wno-type-limits)
+
+add_library(fixture_published_dataset SHARED fixture_published_dataset.cpp)
+target_include_directories(fixture_published_dataset PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(fixture_published_dataset arrow)
+set_target_properties(fixture_published_dataset PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_executable(test_published_dataset test_published_dataset.cpp)
+target_link_libraries(test_published_dataset PRIVATE flowsql_baseliner_contract flowsql_database flowsql_common)
+target_compile_options(test_published_dataset PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-unused-parameter -Wno-pessimizing-move)
+set_target_properties(test_published_dataset PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_published_dataset COMMAND $<TARGET_FILE:test_published_dataset>)
+set_tests_properties(test_published_dataset PROPERTIES LABELS "baseliner;poll;database" TIMEOUT 30)
+foreach(target IN ITEMS test_published_dataset test_baseliner_recovery)
+    add_dependencies(${target} fixture_published_dataset)
+    target_compile_definitions(${target} PRIVATE PUBLISHED_FIXTURE_PATH="$<TARGET_FILE:fixture_published_dataset>")
+endforeach()

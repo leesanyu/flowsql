@@ -184,13 +184,17 @@ struct ReadSession : IDatabaseSnapshotSession {
 };
 struct ProgressReader : IDatabasePublishedProgressReader {
     Gate* gate;
-    explicit ProgressReader(Gate* g) : gate(g) {}
+    IDatabaseSnapshotSource* source;
+    ProgressReader(Gate* g, IDatabaseSnapshotSource* s) : gate(g), source(s) {}
     int ReadProgress(const PublishedDatasetRequest& r, const std::string&, PublishedDatasetProgress* out) override {
         *out = {};
         if (gate) return gate->Block();
         out->progress = {r.dataset_id, "epoch", "1", 40};
         out->source_period_ns = 60000000000LL;
-        return 0;
+        out->binding = "fixture";
+        out->required = arrow::schema(arrow::FieldVector{});
+        out->verify = [](auto, auto, auto*, auto*) { return 0; };
+        return source->CreateSnapshotSession({}, &out->session);
     }
     void Cancel() override {
         if (gate) gate->Cancel();
@@ -276,7 +280,7 @@ struct Source : IDatabaseChannel, IDatabaseSnapshotSource, IDatabasePublishedSou
     }
     int CreatePublishedProgressReader(const DatabaseSnapshotOptions&,
                                       std::shared_ptr<IDatabasePublishedProgressReader>* out) override {
-        *out = std::make_shared<ProgressReader>(progress_gate);
+        *out = std::make_shared<ProgressReader>(progress_gate, this);
         return 0;
     }
 };
@@ -285,7 +289,9 @@ ConfigSnapshot Config(bool poll = false) {
     assert(ParseConfig(json, &c).ok());
     if (poll) {
         c.config.mode = Mode::kPoll;
-        c.config.datasets[0].scope.consistency = "immutable_range";
+        c.config.datasets[0].scope.consistency.clear();
+        c.config.datasets[0].scope.contract = "fixture";
+        c.config.datasets[0].scope.producer_scope = "A";
     }
     return c;
 }
@@ -322,7 +328,7 @@ void ReaderCancellation(const std::shared_ptr<IDatabaseChannel>& real) {
             assert(rc != 0);
             input.Close();
             input.Close();
-            assert(input.PendingStarts().empty() && input.SourceEpochs().empty());
+            assert(input.Cursors().empty());
         } else {
             Querier q;
             auto owner = std::make_shared<Loaded>(q);
@@ -391,8 +397,12 @@ class SerialTask : public IBlockTransformTask, public IBlockTransformTimeDrivenT
         return 0;
     }
 };
-class ArrowSource : public IBlockStreamChannel {
+class ArrowSource : public IBlockStreamChannel, public IPublishedInputDiagnostics {
  public:
+    const std::string& LastError() const override {
+        static const std::string detail = "published record expired";
+        return detail;
+    }
     std::shared_ptr<arrow::RecordBatch> batch = Batch({Input(0)});
     std::atomic<bool> cancelled{false};
     bool sent = false, released = false, error = false;
@@ -450,6 +460,8 @@ void PipelineLifecycle() {
         assert(task.flushes == (mode < 2 ? 1 : 0));
         assert((rc == BlockTransformPipelineError::kNone) == (mode < 2));
         if (mode != 2) assert(source.released);
+        else
+            assert(error.find(source.LastError()) != std::string::npos);
         // Callback lease has been unbound before task/source leave scope.
         c.control->Request(true);
     }
@@ -499,8 +511,9 @@ void ManagedLifecycle(const std::shared_ptr<IDatabaseChannel>& real) {
         if (mode == 3) text.insert(text.find("\"forecast\":"), "\"state_policy\":{\"max_runtime_identities\":1},");
         if (mode >= 5) {
             text.replace(text.find("\"snapshot\""), std::strlen("\"snapshot\""), "\"poll\"");
-            text.erase(text.find(",\"consistency\":\"consistent_snapshot\""),
-                       std::strlen(",\"consistency\":\"consistent_snapshot\""));
+            text.replace(text.find(",\"consistency\":\"consistent_snapshot\""),
+                         std::strlen(",\"consistency\":\"consistent_snapshot\""),
+                         R"(,"contract":"fixture","producer_scope":"A")");
         }
         auto task = Task(owner, With(text));
         assert(dynamic_cast<IBlockTransformInputSourceTask*>(task.get())->BindInputSource("sqlite.t4") == 0);
@@ -614,8 +627,9 @@ void FailedOutputIsEmpty() {
     auto text = std::string(json);
     text.replace(text.find("\"mode\":\"snapshot\""), 17, "\"mode\":\"poll\"");
     text.insert(text.find("\"forecast\":"), "\"state_policy\":{\"idle_timeout_ms\":1},");
-    text.erase(text.find(",\"consistency\":\"consistent_snapshot\""),
-               std::strlen(",\"consistency\":\"consistent_snapshot\""));
+    text.replace(text.find(",\"consistency\":\"consistent_snapshot\""),
+                 std::strlen(",\"consistency\":\"consistent_snapshot\""),
+                 R"(,"contract":"fixture","producer_scope":"A")");
     auto task = Task(owner, With(text));
     assert(dynamic_cast<IBlockTransformInputSourceTask*>(task.get())->BindInputSource("sqlite.t4") == 0);
     std::shared_ptr<arrow::Schema> schema;

@@ -145,6 +145,14 @@ Apache Arrow 用列式数据和 Schema 表达一批记录。进程内的块通�
 
 字段字典沿用 `producer_metadata.dictionary_source` 指向已登记的作者契约。发现结果保留数据库原生类型和可空性。单表查询在 Arrow 结构的 `flowsql.producer`、`flowsql.entity`、`flowsql.role` 和 `flowsql.dictionary_resource` 中记录来源。只有能追溯到原字段的投影使用规范结构，连接和集合运算不推断单一来源。
 
+### 为数据库结果提供发布进度
+
+生产者能证明某个范围内的数据已完整提交、不会修订且仍可读取时，可以为[持续轮询](baseliner.md#何时可以持续轮询)提供发布进度。该能力可独立于托管元数据使用。参见[发布接口](../src/framework/interfaces/idatabase_published_source.h)、[NPM 适配器](../src/operators/npm_basic/npm_published_adapter.cpp)和[独立批次插件示例](../src/tests/test_baseliner_contract/fixture_published_dataset.cpp)。
+
+1. 在数据库通道所在进程按 `IID_PUBLISHED_DATASET_PROVIDER` 注册提供者。用 `Bind` 匹配实际来源、库内关系与发布契约，返回任务独占、身份稳定的适配器。没有匹配或多方匹配时，通道拒绝读取。
+2. 用传入的只读会话查询发布记录。`ReadProgress` 收到空位置时选择最新记录，指定位置时只核验该记录。返回代次、位置、按目标桶宽计算的可读区间 `[first_bucket, closed_before_bucket)` 以及适用的来源周期。位置失效或历史不足时返回具体错误。
+3. 由适配器解释 `producer_scope`，为选定位置给出带类型的筛选条件、必读列和逐页核验函数。通道将条件与用户筛选取交集，沿用该只读会话分页。适配器应在聚合前核对每行的归属和发布依据。无法使用一致事务的后端还需明确保证所选范围不可变。读完后，即使结果为空，消费者也会按原位置复核发布依据。
+
 ### C++ 算子
 
 从[可编译示例](../samples/cpp_operator/README.md)开始。`sample.row_count` 实现 [IOperator](../src/framework/interfaces/ioperator.h)，接收有限表并输出行列数。需要跨批次维护状态时，可以参考 [NPM](../src/operators/npm_basic/npm_basic_operator.h) 如何用 [IBlockTransformOperator](../src/framework/interfaces/iblock_transform_operator.h) 为每个任务创建独立的处理实例。

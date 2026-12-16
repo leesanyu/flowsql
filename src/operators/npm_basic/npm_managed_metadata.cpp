@@ -5,6 +5,7 @@
 #include <framework/interfaces/imanaged_dataset.h>
 #include <charconv>
 #include <unordered_map>
+#include "npm_published_adapter.h"
 #include "npm_storage_types.h"
 
 namespace flowsql::npm {
@@ -93,11 +94,15 @@ std::string Cell(const ExplorationValue& value) {
     return {};
 }
 
-class MetadataPlugin final : public IPlugin, public IManagedDatasetProvider {
+class MetadataPlugin final : public IPlugin, public IManagedDatasetProvider, public IPublishedDatasetProvider {
  public:
     int Load(IQuerier*) override { return 0; }
     int Unload() override { return 0; }
     const char* Producer() const override { return "npm.basic"; }
+    std::shared_ptr<IPublishedDatasetAdapter> Bind(const PublishedSource& source,
+                                                   const std::string& contract) const override {
+        return BindNpmPublication(source, contract);
+    }
     bool Candidate(const ManagedRelation& r) const override {
         if (r.name == "npm_result_runs" || r.name == "npm_result_entities") return true;
         if (r.name.rfind("npm_", 0) != 0) return false;
@@ -199,4 +204,5 @@ class MetadataPlugin final : public IPlugin, public IManagedDatasetProvider {
 BEGIN_PLUGIN_REGIST(flowsql::npm::MetadataPlugin)
 ____INTERFACE(flowsql::IID_PLUGIN, flowsql::IPlugin)
 ____INTERFACE(flowsql::IID_MANAGED_DATASET_PROVIDER, flowsql::IManagedDatasetProvider)
+____INTERFACE(flowsql::IID_PUBLISHED_DATASET_PROVIDER, flowsql::IPublishedDatasetProvider)
 END_PLUGIN_REGIST()

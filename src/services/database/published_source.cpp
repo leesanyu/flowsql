@@ -1,137 +1,85 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #include "published_source.h"
-#include <arrow/api.h>
+
 #include <atomic>
-#include <charconv>
-#include <chrono>
-#include <stdexcept>
+#include <common/channel_dataset.hpp>
+#include <map>
+
+#include "managed_dataset.h"
 
 namespace flowsql::database {
 namespace {
-class NpmPublishedReader final : public IDatabasePublishedProgressReader {
+class PublishedReader final : public IDatabasePublishedProgressReader {
  public:
-    NpmPublishedReader(IDatabaseChannel* source, DatabaseSnapshotOptions options)
-        : source_(source), options_(options) {}
+    PublishedReader(IDatabaseSnapshotSource* channel, std::shared_ptr<const ManagedSource> source,
+                    DatabaseSnapshotOptions options)
+        : channel_(channel), source_(std::move(source)), options_(options) {
+        options_.consistent_transaction = source_->base.dialect != "clickhouse";
+    }
+
     int ReadProgress(const PublishedDatasetRequest& request, const std::string& position,
                      PublishedDatasetProgress* output) override {
         if (!output) return -1;
         *output = {};
-        if (cancelled_) return Fail("published source cancelled");
-        if (request.dataset_id.empty() || request.relation.empty() || request.run_id.empty() ||
-            request.bucket_ns <= 0 || !request.npm_period_increment)
-            return Fail("NPM publication requires an explicit run and period-increment relation");
-        const std::string entity = request.relation == "npm_basic_ipv4_history"   ? "basic_ipv4"
-                                   : request.relation == "npm_basic_ipv6_history" ? "basic_ipv6"
-                                                                                  : "";
-        if (entity.empty()) return Fail("NPM publication requires a concrete basic family history relation");
-        auto* capability = dynamic_cast<IDatabaseSnapshotSource*>(source_);
+        const auto& base = source_->base;
+        if (cancelled_) return Fail("publication cancelled");
+        if (base.instance.empty() || request.dataset_id.empty() || request.contract.empty() ||
+            request.relation.empty() || request.producer_scope.empty() || request.bucket_ns <= 0)
+            return Fail("incomplete publication binding");
+        PublishedSource relation{base.instance, base.dialect, base.database,
+                                 request.schema.empty() ? base.schema : request.schema, request.relation};
+        if (relation.schema != base.schema && base.dialect != "postgres")
+            return Fail("publication outside source database");
+        auto& adapter = adapters_[request.dataset_id];
+        if (!adapter) {
+            int matches = 0;
+            std::shared_ptr<IPublishedDatasetAdapter> selected;
+            if (source_->plugins->Traverse(IID_PUBLISHED_DATASET_PROVIDER, [&](void* ptr) {
+                    auto match = static_cast<IPublishedDatasetProvider*>(ptr)->Bind(relation, request.contract);
+                    if (match) {
+                        selected = std::move(match);
+                        ++matches;
+                    }
+                    return 0;
+                }))
+                return Fail("publication provider discovery failed");
+            if (matches != 1) return Fail(matches ? "ambiguous publication adapter" : "publication adapter missing");
+            adapter = std::move(selected);
+        }
+        const std::string identity = adapter->Identity();
+        if (identity.empty()) return Fail("empty publication adapter identity");
+        std::string binding;
+        for (const auto& part : {source_->target, base.instance, base.database, relation.schema, relation.relation,
+                                 request.contract, identity, request.producer_scope, std::to_string(request.bucket_ns)})
+            binding += std::to_string(part.size()) + ":" + part;
+        binding = dataset::Hash(binding);
+        auto [it, inserted] = bindings_.emplace(request.dataset_id, binding);
+        if (!inserted && it->second != binding) return Fail("publication binding changed");
+
         std::shared_ptr<IDatabaseSnapshotSession> session;
-        if (!capability || capability->CreateSnapshotSession(options_, &session) != 0)
-            return Fail(source_->GetLastError());
+        if (channel_->CreateSnapshotSession(options_, &session)) return Fail("publication snapshot unavailable");
         std::atomic_store(&active_, session);
         struct Clear {
             std::shared_ptr<IDatabaseSnapshotSession>* active;
             ~Clear() { std::atomic_store(active, std::shared_ptr<IDatabaseSnapshotSession>{}); }
         } clear{&active_};
-        if (cancelled_) {
-            session->Cancel();
-            return Fail("published source cancelled");
-        }
-        try {
-            const std::string backend = source_->Category();
-            const char q = backend == "mysql" || backend == "clickhouse" ? '`' : '"';
-            auto quote = [q](const std::string& name) {
-                std::string value(1, q);
-                for (char c : name) {
-                    if (c == '\0') throw std::runtime_error("NUL identifier");
-                    value += c;
-                    if (c == q) value += q;
-                }
-                return value + q;
-            };
-            auto relation = [&](const std::string& name) {
-                return (request.schema.empty() ? "" : quote(request.schema) + ".") + quote(name);
-            };
-            auto text = [&](const std::string& name) {
-                return (backend == "mysql" ? "BINARY " : "") + quote(name) +
-                       (backend == "sqlite"     ? " COLLATE BINARY"
-                        : backend == "postgres" ? " COLLATE \"C\""
-                                                : "");
-            };
-            DatabaseParameter run;
-            run.kind = DatabaseParameterKind::kString;
-            run.data = request.run_id.data();
-            run.size = request.run_id.size();
-            auto read = [&](const std::string& sql, const std::vector<DatabaseParameter>& values,
-                            std::shared_ptr<arrow::Schema> schema) {
-                std::shared_ptr<arrow::RecordBatch> rows;
-                if (session->ReadPage(sql.c_str(), values.data(), values.size(), schema, 2, 65536, &rows) != 0)
-                    throw std::runtime_error("publication capability unavailable: " + session->LastError());
-                return rows;
-            };
-            auto runs = read(
-                "SELECT status,metadata_status,expires_at_ns FROM " + relation("npm_result_runs") + " WHERE " +
-                    text("run_id") + "=? LIMIT 2",
-                {run},
-                arrow::schema({arrow::field("status", arrow::utf8()), arrow::field("metadata_status", arrow::utf8()),
-                               arrow::field("expires_at_ns", arrow::int64())}));
-            const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count();
-            if (runs->num_rows() != 1 || runs->column(0)->IsNull(0) || runs->column(1)->IsNull(0))
-                throw std::runtime_error("NPM run missing or ambiguous");
-            auto string = [](const std::shared_ptr<arrow::Array>& array, int64_t row) {
-                if (array->IsNull(row)) throw std::runtime_error("NULL publication field");
-                return std::static_pointer_cast<arrow::StringArray>(array)->GetString(row);
-            };
-            const auto status = string(runs->column(0), 0);
-            if ((status != "writing" && status != "completed") || string(runs->column(1), 0) != "known" ||
-                (!runs->column(2)->IsNull(0) &&
-                 std::static_pointer_cast<arrow::Int64Array>(runs->column(2))->Value(0) <= now))
-                throw std::runtime_error("NPM run incomplete, expired or purging");
-            DatabaseParameter selected_relation;
-            selected_relation.kind = DatabaseParameterKind::kString;
-            selected_relation.data = request.relation.data();
-            selected_relation.size = request.relation.size();
-            std::vector<DatabaseParameter> values{run, selected_relation};
-            std::string sql = "SELECT epoch,position,period_ns,closed_before_ns FROM " +
-                              relation("npm_result_progress") + " WHERE " + text("run_id") + "=? AND " +
-                              text("relation_name") + "=? AND entity_id='" + entity + "'";
-            if (!position.empty()) {
-                int64_t n;
-                auto parsed = std::from_chars(position.data(), position.data() + position.size(), n);
-                if (parsed.ec != std::errc{} || parsed.ptr != position.data() + position.size() || n <= 0 ||
-                    std::to_string(n) != position)
-                    throw std::runtime_error("invalid publication position");
-                DatabaseParameter p;
-                p.kind = DatabaseParameterKind::kInt64;
-                p.int64_value = n;
-                values.push_back(p);
-                sql += " AND position=?";
-            }
-            auto rows =
-                read(sql + " ORDER BY position DESC LIMIT 2", values,
-                     arrow::schema({arrow::field("epoch", arrow::utf8()), arrow::field("position", arrow::int64()),
-                                    arrow::field("period_ns", arrow::int64()),
-                                    arrow::field("closed_before_ns", arrow::int64())}));
-            if (!rows->num_rows() || (!position.empty() && rows->num_rows() != 1))
-                throw std::runtime_error("missing NPM publication capability/position");
-            auto integer = [&](int column, int row) {
-                if (rows->column(column)->IsNull(row)) throw std::runtime_error("NULL publication field");
-                return std::static_pointer_cast<arrow::Int64Array>(rows->column(column))->Value(row);
-            };
-            const int64_t n = integer(1, 0), period = integer(2, 0), closed = integer(3, 0);
-            if (n <= 0 || period <= 0 || closed < 0 || closed % period || request.bucket_ns % period ||
-                string(rows->column(0), 0) != request.run_id || (rows->num_rows() == 2 && integer(1, 1) >= n))
-                throw std::runtime_error("incompatible or ambiguous NPM publication record");
-            if (cancelled_) return Fail("published source cancelled");
-            output->progress = {request.dataset_id, request.run_id, std::to_string(n), closed / request.bucket_ns};
-            output->source_period_ns = period;
-            return 0;
-        } catch (const std::exception& ex) {
-            return Fail(ex.what());
-        }
+        if (cancelled_) return Fail("publication cancelled");
+        PublishedDatasetProgress proof;
+        if (adapter->ReadProgress(*session, request, position, &proof, &error_)) return -1;
+        if (cancelled_) return Fail("publication cancelled");
+        const auto& record = proof.progress;
+        if (record.dataset_id != request.dataset_id || record.epoch.empty() || record.committed_position.empty() ||
+            (!position.empty() && record.committed_position != position) ||
+            proof.first_bucket > record.closed_before_bucket || proof.source_period_ns < 0 ||
+            (proof.source_period_ns && request.bucket_ns % proof.source_period_ns) || !proof.required ||
+            !proof.verify || (!options_.consistent_transaction && !proof.immutable))
+            return Fail("invalid or incomplete publication proof");
+        proof.binding = std::move(binding);
+        proof.schema = relation.schema;
+        proof.session = std::move(session);
+        *output = std::move(proof);
+        return 0;
     }
     void Cancel() override {
         cancelled_ = true;
@@ -145,16 +93,19 @@ class NpmPublishedReader final : public IDatabasePublishedProgressReader {
         error_ = std::move(error);
         return -1;
     }
-    IDatabaseChannel* source_;
+    IDatabaseSnapshotSource* channel_;
+    std::shared_ptr<const ManagedSource> source_;
     DatabaseSnapshotOptions options_;
+    std::map<std::string, std::shared_ptr<IPublishedDatasetAdapter>> adapters_;
+    std::map<std::string, std::string> bindings_;
     std::shared_ptr<IDatabaseSnapshotSession> active_;
     std::atomic<bool> cancelled_{false};
     std::string error_;
 };
 }  // namespace
-std::shared_ptr<IDatabasePublishedProgressReader> MakeNpmPublishedProgressReader(IDatabaseChannel* source,
-                                                                                 DatabaseSnapshotOptions options) {
-    options.consistent_transaction = std::string(source->Category()) != "clickhouse";
-    return std::make_shared<NpmPublishedReader>(source, options);
+std::shared_ptr<IDatabasePublishedProgressReader> MakePublishedReader(IDatabaseSnapshotSource* channel,
+                                                                      std::shared_ptr<const ManagedSource> source,
+                                                                      DatabaseSnapshotOptions options) {
+    return std::make_shared<PublishedReader>(channel, std::move(source), options);
 }
 }  // namespace flowsql::database

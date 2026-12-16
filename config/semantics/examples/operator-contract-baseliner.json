@@ -2124,6 +2124,14 @@
         "scope": {
           "type": "object",
           "properties": {
+            "contract": {
+              "type": "string",
+              "minLength": 1
+            },
+            "producer_scope": {
+              "type": "string",
+              "minLength": 1
+            },
             "run_ids": {
               "type": "array",
               "items": {
@@ -2338,6 +2346,14 @@
         "scope": {
           "type": "object",
           "properties": {
+            "contract": {
+              "type": "string",
+              "minLength": 1
+            },
+            "producer_scope": {
+              "type": "string",
+              "minLength": 1
+            },
             "run_ids": {
               "type": "array",
               "items": {

@@ -21,6 +21,33 @@ std::string Quote(const std::string& name, const std::string& backend) {
     }
     return out + q;
 }
+// Finite snapshots may select several completed runs. Published reads use only the frozen typed constraints.
+std::string FiniteScope(Dataset& d, const std::string& backend, std::vector<KeyValue>& values) {
+    if (d.row_semantics == "npm_period_increment") {
+        const std::map<std::string, LogicalType> required{
+            {"period_start_ns", LogicalType::kInt64},      {"period_end_ns", LogicalType::kInt64},
+            {"period_complete", LogicalType::kBoolean},    {"is_final", LogicalType::kBoolean},
+            {"interval_packets_ab", LogicalType::kUInt64}, {"interval_packets_ba", LogicalType::kUInt64}};
+        for (const auto& [name, type] : required) {
+            auto [it, inserted] = d.fields.emplace(name, type);
+            if (!inserted && it->second != type) throw std::runtime_error("NPM canonical field type: " + name);
+        }
+        if (d.bucket_column != "period_start_ns" || d.unit != TimeUnit::kNs)
+            throw std::runtime_error("NPM increments require period_start_ns in ns");
+    }
+    std::string sql;
+    if (!d.scope.run_ids.empty()) {
+        if (!d.fields.count("__npm_run_id")) throw std::runtime_error("run scope requires __npm_run_id field");
+        sql += " AND " + Quote("__npm_run_id", backend) + " IN (";
+        for (size_t i = 0; i < d.scope.run_ids.size(); ++i) {
+            if (i) sql += ",";
+            sql += "?";
+            values.emplace_back(d.scope.run_ids[i]);
+        }
+        sql += ")";
+    }
+    return sql;
+}
 std::vector<DatabaseParameter> Parameters(const std::vector<KeyValue>& values) {
     std::vector<DatabaseParameter> out;
     for (const auto& value : values) {
@@ -183,7 +210,8 @@ bool MatchesDatabaseSource(const TaskConfig& config, IDatabaseChannel* source) {
     return config.source == channel + "." + config.source_relation && config.datasets.size() == 1 &&
            config.datasets[0].table == config.source_relation;
 }
-int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source) {
+int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source,
+                         std::shared_ptr<IDatabaseSnapshotSession> published) {
     if (opened_ || cancelled_ || !source || !source->IsOpened() || !source->IsConnected() ||
         config.mode != Mode::kSnapshot || !config.database_source || config.source != exact_source ||
         !MatchesDatabaseSource(config, source.get())) {
@@ -218,8 +246,9 @@ int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> so
         error_ = "ClickHouse consistent_snapshot unsupported";
         return -1;
     }
-    std::shared_ptr<IDatabaseSnapshotSession> created;
-    if (capability->CreateSnapshotSession(options, &created) != 0) {
+    const bool finite = !published;
+    auto created = std::move(published);
+    if (finite && capability->CreateSnapshotSession(options, &created) != 0) {
         error_ = source_->GetLastError();
         return -1;
     }
@@ -231,20 +260,9 @@ int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> so
     }
     try {
         for (auto& d : config_.datasets) {
-            if (d.row_semantics == "npm_period_increment") {
-                const std::map<std::string, LogicalType> required{
-                    {"period_start_ns", LogicalType::kInt64},      {"period_end_ns", LogicalType::kInt64},
-                    {"period_complete", LogicalType::kBoolean},    {"is_final", LogicalType::kBoolean},
-                    {"interval_packets_ab", LogicalType::kUInt64}, {"interval_packets_ba", LogicalType::kUInt64}};
-                for (const auto& [name, type] : required) {
-                    auto [it, inserted] = d.fields.emplace(name, type);
-                    if (!inserted && it->second != type) throw std::runtime_error("NPM canonical field type: " + name);
-                }
-                if (d.bucket_column != "period_start_ns" || d.unit != TimeUnit::kNs)
-                    throw std::runtime_error("NPM increments require period_start_ns in ns");
-            }
             auto quote = [&](const std::string& n) { return Quote(n, backend); };
             Plan plan;
+            const auto scope = finite ? FiniteScope(d, backend, plan.values) : "";
             std::vector<std::shared_ptr<arrow::Field>> fields;
             plan.sql = "SELECT ";
             for (const auto& [name, type] : d.fields) {
@@ -255,16 +273,7 @@ int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> so
             plan.schema = arrow::schema(fields);
             const size_t selection_end = plan.sql.size();
             plan.sql += " FROM " + (d.schema.empty() ? "" : quote(d.schema) + ".") + quote(d.table) + " WHERE 1=1";
-            if (!d.scope.run_ids.empty()) {
-                if (!d.fields.count("__npm_run_id")) throw std::runtime_error("run scope requires __npm_run_id field");
-                plan.sql += " AND " + quote("__npm_run_id") + " IN (";
-                for (size_t i = 0; i < d.scope.run_ids.size(); ++i) {
-                    if (i) plan.sql += ",";
-                    plan.sql += "?";
-                    plan.values.emplace_back(d.scope.run_ids[i]);
-                }
-                plan.sql += ")";
-            }
+            plan.sql += scope;
             if (d.scope.begin_bucket) {
                 const auto width = BucketWidth(config_, d.unit);
                 auto bound = [&](int64_t bucket) {
@@ -335,7 +344,7 @@ int SnapshotReader::Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> so
             plan.tie_order = Join(ties);
             std::shared_ptr<arrow::RecordBatch> empty;
             if (Read(plan, 0, &empty) != 0) return -1;
-            if (ValidateRuns(d) != 0) return -1;
+            if (finite && ValidateRuns(d) != 0) return -1;
             plans_.push_back(std::move(plan));
         }
         opened_ = true;
@@ -392,7 +401,7 @@ int SnapshotReader::Next(SnapshotPage* output) {
     }
     auto& plan = plans_[dataset_];
     output->dataset_index = dataset_;
-    if (ValidateRuns(config_.datasets[dataset_]) != 0) return -1;
+    if (config_.datasets[dataset_].scope.contract.empty() && ValidateRuns(config_.datasets[dataset_]) != 0) return -1;
     if (ReadNext(plan, &output->batch) != 0) return -1;
     if (output->batch->num_rows() == 0) {
         output->eof = true;

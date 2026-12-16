@@ -369,6 +369,42 @@ Metric ParseMetric(const Json& obj, const Dataset& d, const std::string& path) {
     }
     return m;
 }
+void ParseSnapshotScope(const Json& obj, const TaskConfig& config, const std::string& path, Dataset& d) {
+    if (d.row_semantics == "npm_period_increment") {
+        for (const auto& key : {"__npm_run_id", "session_id", "revision"}) {
+            Require(std::find(d.deduplicate_keys.begin(), d.deduplicate_keys.end(), key) != d.deduplicate_keys.end(),
+                    ConfigError::kValue, path, "NPM increments require run/session/revision identity");
+        }
+        Require(Field(d, "__npm_run_id", path) == LogicalType::kUtf8 &&
+                    Field(d, "session_id", path) == LogicalType::kUInt64 &&
+                    Field(d, "revision", path) == LogicalType::kUInt64,
+                ConfigError::kValue, path, "NPM identity types");
+    }
+    if (auto scope = Find(obj, "scope")) {
+        Object(*scope, Path(path, "scope"), {"run_ids", "begin_bucket", "end_bucket", "consistency"});
+        if (auto ids = Find(*scope, "run_ids")) d.scope.run_ids = Strings(*ids, path, 1024);
+        d.scope.consistency = OptStr(*scope, "consistency", path);
+    }
+    if (d.scope.consistency.empty()) {
+        if (config.dataframe_source)
+            d.scope.consistency = "dataframe_snapshot";
+        else if (d.row_semantics == "npm_period_increment")
+            d.scope.consistency = "npm_completed";
+    }
+    if (config.dataframe_source) {
+        Require(d.scope.consistency == "dataframe_snapshot" && d.scope.run_ids.empty(), ConfigError::kValue,
+                Path(path, "scope"), "DataFrame requires its own finite snapshot");
+    } else {
+        OneOf(d.scope.consistency, {"npm_completed", "consistent_snapshot", "immutable_range"}, Path(path, "scope"));
+        Require(!d.scope.run_ids.empty() || d.scope.begin_bucket.has_value(), ConfigError::kValue, path,
+                "finite snapshot scope");
+        if (d.scope.consistency == "npm_completed")
+            Require(!d.scope.run_ids.empty(), ConfigError::kValue, path, "completed runs required");
+    }
+    if (!d.scope.run_ids.empty())
+        Require(Field(d, "__npm_run_id", path) == LogicalType::kUtf8, ConfigError::kValue, path,
+                "NPM run filter field");
+}
 Dataset ParseDataset(const Json& obj, const TaskConfig& config, const std::string& path) {
     Object(obj, path,
            {"id", "table", "schema", "fields", "scope", "series_keys", "row_semantics", "revision_column",
@@ -396,7 +432,10 @@ Dataset ParseDataset(const Json& obj, const TaskConfig& config, const std::strin
     d.series_keys = Strings(Required(obj, "series_keys", path), Path(path, "series_keys"), kMaxFields);
     for (const auto& name : d.series_keys) Field(d, name, Path(path, "series_keys"));
     d.row_semantics = OptStr(obj, "row_semantics", path, "immutable");
-    OneOf(d.row_semantics, {"immutable", "latest_revision", "npm_period_increment"}, Path(path, "row_semantics"));
+    if (config.mode == Mode::kPoll)
+        Require(d.row_semantics == "immutable", ConfigError::kValue, path, "poll requires immutable published facts");
+    else
+        OneOf(d.row_semantics, {"immutable", "latest_revision", "npm_period_increment"}, Path(path, "row_semantics"));
     d.revision_column = OptStr(obj, "revision_column", path);
     auto& dedup = Required(obj, "deduplicate", path);
     Object(dedup, Path(path, "deduplicate"), {"keys", "on_duplicate"});
@@ -404,16 +443,6 @@ Dataset ParseDataset(const Json& obj, const TaskConfig& config, const std::strin
     for (const auto& name : d.deduplicate_keys) Field(d, name, path);
     Require(Str(dedup, "on_duplicate", path) == "require_equal", ConfigError::kValue, path,
             "duplicate rows must agree");
-    if (d.row_semantics == "npm_period_increment") {
-        for (const auto& key : {"__npm_run_id", "session_id", "revision"}) {
-            Require(std::find(d.deduplicate_keys.begin(), d.deduplicate_keys.end(), key) != d.deduplicate_keys.end(),
-                    ConfigError::kValue, path, "NPM increments require run/session/revision identity");
-        }
-        Require(Field(d, "__npm_run_id", path) == LogicalType::kUtf8 &&
-                    Field(d, "session_id", path) == LogicalType::kUInt64 &&
-                    Field(d, "revision", path) == LogicalType::kUInt64,
-                ConfigError::kValue, path, "NPM identity types");
-    }
     if (d.row_semantics == "latest_revision")
         Require(!d.revision_column.empty() && Field(d, d.revision_column, path) == LogicalType::kUInt64,
                 ConfigError::kValue, path, "latest revision uint64 column");
@@ -433,37 +462,23 @@ Dataset ParseDataset(const Json& obj, const TaskConfig& config, const std::strin
                             : TimeUnit::kBucketId;
     d.fill_missing_zero = Bool(obj, "fill_missing_zero", path, false);
     if (auto scope = Find(obj, "scope")) {
-        Object(*scope, Path(path, "scope"), {"run_ids", "begin_bucket", "end_bucket", "consistency"});
-        if (auto ids = Find(*scope, "run_ids")) d.scope.run_ids = Strings(*ids, path, 1024);
+        Require(scope->IsObject(), ConfigError::kType, path, "scope object");
         if (auto begin = Find(*scope, "begin_bucket")) d.scope.begin_bucket = Int(*begin, path);
         if (auto end = Find(*scope, "end_bucket")) d.scope.end_bucket = Int(*end, path);
-        d.scope.consistency = OptStr(*scope, "consistency", path);
-    }
-    if (d.scope.consistency.empty()) {
-        if (config.dataframe_source)
-            d.scope.consistency = "dataframe_snapshot";
-        else if (d.row_semantics == "npm_period_increment")
-            d.scope.consistency = "npm_completed";
     }
     Require(d.scope.begin_bucket.has_value() == d.scope.end_bucket.has_value(), ConfigError::kValue, path,
             "paired half-open range");
     if (d.scope.begin_bucket)
         Require(*d.scope.begin_bucket < *d.scope.end_bucket, ConfigError::kValue, path, "begin < end");
-    if (config.dataframe_source) {
-        Require(d.scope.consistency == "dataframe_snapshot" && d.scope.run_ids.empty(), ConfigError::kValue,
-                Path(path, "scope"), "DataFrame requires its own finite snapshot");
-    } else if (config.mode == Mode::kSnapshot) {
-        OneOf(d.scope.consistency, {"npm_completed", "consistent_snapshot", "immutable_range"}, Path(path, "scope"));
-        Require(!d.scope.run_ids.empty() || d.scope.begin_bucket.has_value(), ConfigError::kValue, path,
-                "finite snapshot scope");
-        if (d.scope.consistency == "npm_completed")
-            Require(!d.scope.run_ids.empty(), ConfigError::kValue, path, "completed runs required");
-    } else
-        Require(d.scope.consistency.empty() || d.scope.consistency == "npm_completed", ConfigError::kValue, path,
-                "poll uses source progress");
-    if (!d.scope.run_ids.empty())
-        Require(Field(d, "__npm_run_id", path) == LogicalType::kUtf8, ConfigError::kValue, path,
-                "NPM run filter field");
+    if (config.mode == Mode::kPoll) {
+        Require(config.database_source, ConfigError::kValue, path, "poll requires database source");
+        const auto& scope = Required(obj, "scope", path);
+        Object(scope, Path(path, "scope"), {"contract", "producer_scope", "begin_bucket", "end_bucket"});
+        d.scope.contract = Str(scope, "contract", Path(path, "scope"));
+        d.scope.producer_scope = Str(scope, "producer_scope", Path(path, "scope"));
+    } else {
+        ParseSnapshotScope(obj, config, path, d);
+    }
     if (auto filter = Find(obj, "filter")) {
         Require(filter->IsArray(), ConfigError::kType, path, "filter array");
         Require(filter->Size() <= kMaxFields, ConfigError::kLimit, path, "filter count");

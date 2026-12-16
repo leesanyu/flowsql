@@ -366,6 +366,12 @@
         "database_baseliner"
       ]
     },
+    "test_published_dataset": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
     "test_baseliner_recovery": {
       "services": [
         "mysql",

@@ -247,10 +247,9 @@ class BaselinerTask final : public IBlockTransformTask,
         checkpoint->generation = saved_.generation;
         // A live lease can still own the algorithm task. Recheck the entire checkpoint after it expires.
         if (checkpoint->lease_remaining_ms > 0) return 0;
+        if (cursors_.empty()) return ESTALE;
         PollInput poll;
-        if (poll.Initialize(config_, std::move(source), config_.config.source, progress_, pending_starts_,
-                            source_epochs_))
-            return ESTALE;
+        if (poll.Initialize(config_, std::move(source), config_.config.source, progress_, cursors_)) return ESTALE;
         bound_ = true;
         std::shared_ptr<arrow::Schema> result;
         if (Open(MakeSchema(SchemaKind::kObservation), &result)) return EINVAL;
@@ -263,22 +262,26 @@ class BaselinerTask final : public IBlockTransformTask,
             doc.Parse<rapidjson::kParseFullPrecisionFlag>(saved_.checkpoint.data(), saved_.checkpoint.size());
             if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("version") || !doc["version"].IsUint() ||
                 doc["version"].GetUint() != 1 || !doc.HasMember("engine") || !doc["engine"].IsString() ||
-                !doc.HasMember("pending_starts") || !doc["pending_starts"].IsArray() || doc.MemberCount() != 3)
+                !doc.HasMember("poll_cursors") || !doc["poll_cursors"].IsArray() || doc.MemberCount() != 3)
                 return Fail("invalid task checkpoint envelope");
-            std::set<std::string> seen;
-            for (const auto& item : doc["pending_starts"].GetArray()) {
-                if (!item.IsObject() || item.MemberCount() != 3 || !item.HasMember("dataset") ||
-                    !item["dataset"].IsString() || !item.HasMember("bucket") || !item["bucket"].IsInt64() ||
-                    !item.HasMember("epoch") || !item["epoch"].IsString() || item["epoch"].GetStringLength() == 0)
-                    return Fail("invalid pending restart floor");
-                std::string dataset(item["dataset"].GetString(), item["dataset"].GetStringLength());
-                if (!seen.insert(dataset).second ||
-                    std::none_of(config_.config.datasets.begin(), config_.config.datasets.end(),
-                                 [&](auto& d) { return d.id == dataset; }))
-                    return Fail("invalid pending dataset");
-                pending_starts_.emplace(dataset, item["bucket"].GetInt64());
-                source_epochs_.emplace(dataset,
-                                       std::string(item["epoch"].GetString(), item["epoch"].GetStringLength()));
+            for (const auto& item : doc["poll_cursors"].GetArray()) {
+                if (!item.IsObject() || item.MemberCount() != 7) return Fail("invalid publication cursor");
+                for (auto key : {"dataset", "binding", "epoch", "position"})
+                    if (!item.HasMember(key) || !item[key].IsString() || !item[key].GetStringLength())
+                        return Fail("missing publication cursor identity");
+                for (auto key : {"next_bucket", "closed_before_bucket", "source_period_ns"})
+                    if (!item.HasMember(key) || !item[key].IsInt64()) return Fail("invalid publication cursor range");
+                auto text = [&](const char* key) {
+                    return std::string(item[key].GetString(), item[key].GetStringLength());
+                };
+                PollCursor cursor{text("binding"),
+                                  text("epoch"),
+                                  text("position"),
+                                  item["next_bucket"].GetInt64(),
+                                  item["closed_before_bucket"].GetInt64(),
+                                  item["source_period_ns"].GetInt64()};
+                if (!cursors_.emplace(text("dataset"), std::move(cursor)).second)
+                    return Fail("duplicate publication cursor");
             }
             saved_.checkpoint.assign(doc["engine"].GetString(), doc["engine"].GetStringLength());
         }
@@ -567,11 +570,11 @@ class BaselinerTask final : public IBlockTransformTask,
             }
             created = std::move(reader);
         } else {
+            if (saved_.generation > 0 && cursors_.empty()) return Fail("missing publication cursors");
             auto reader = std::make_shared<PollInput>();
             std::atomic_store(&input_, std::static_pointer_cast<IBlockStreamChannel>(reader));
             if (cancelled_) reader->Cancel();
-            if (reader->Initialize(config_, binding.source, binding.exact_source, saved_.progress, pending_starts_,
-                                   source_epochs_) != 0) {
+            if (reader->Initialize(config_, binding.source, binding.exact_source, saved_.progress, cursors_) != 0) {
                 std::atomic_store(&input_, std::shared_ptr<IBlockStreamChannel>{});
                 return Fail(reader->LastError());
             }
@@ -699,10 +702,7 @@ class BaselinerTask final : public IBlockTransformTask,
         if (engine_.ExportCheckpoint(&checkpoint) != 0) return Fail(engine_.LastError());
         if (cancelled_) return -ECANCELED;
         auto input = std::atomic_load(&input_);
-        if (auto* poll = dynamic_cast<PollInput*>(input.get())) {
-            pending_starts_ = poll->PendingStarts();
-            source_epochs_ = poll->SourceEpochs();
-        }
+        if (auto* poll = dynamic_cast<PollInput*>(input.get())) cursors_ = poll->Cursors();
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> w(buffer);
         w.StartObject();
@@ -710,17 +710,24 @@ class BaselinerTask final : public IBlockTransformTask,
         w.Uint(1);
         w.Key("engine");
         w.String(checkpoint.data(), checkpoint.size());
-        w.Key("pending_starts");
+        w.Key("poll_cursors");
         w.StartArray();
-        for (const auto& start : pending_starts_) {
+        for (const auto& [dataset, cursor] : cursors_) {
             w.StartObject();
-            w.Key("dataset");
-            w.String(start.first.data(), start.first.size());
-            w.Key("bucket");
-            w.Int64(start.second);
-            w.Key("epoch");
-            auto& epoch = source_epochs_.at(start.first);
-            w.String(epoch.data(), epoch.size());
+            auto text = [&](const char* key, const std::string& value) {
+                w.Key(key);
+                w.String(value.data(), value.size());
+            };
+            text("dataset", dataset);
+            text("binding", cursor.binding);
+            text("epoch", cursor.epoch);
+            text("position", cursor.position);
+            w.Key("next_bucket");
+            w.Int64(cursor.next_bucket);
+            w.Key("closed_before_bucket");
+            w.Int64(cursor.closed_before_bucket);
+            w.Key("source_period_ns");
+            w.Int64(cursor.source_period_ns);
             w.EndObject();
         }
         w.EndArray();
@@ -778,8 +785,7 @@ class BaselinerTask final : public IBlockTransformTask,
     StoredGeneration saved_;
     BlockInputProgress durable_progress_;
     std::vector<std::shared_ptr<arrow::RecordBatch>> pending_;
-    std::map<std::string, int64_t> pending_starts_;
-    std::map<std::string, std::string> source_epochs_;
+    PollCursors cursors_;
     std::string run_;
     uint64_t pending_bytes_ = 0, pending_buckets_ = 0;
     int64_t checkpoint_deadline_ = 0, renew_deadline_ = 0;

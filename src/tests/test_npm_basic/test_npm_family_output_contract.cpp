@@ -298,7 +298,7 @@ void TestPublication() {
     assert(!npm::CompleteNpmFamilyPublication(cursor4, request4, proof, Outcome::kCommitted, bad).ok());
     cursor4 = Get(npm::CompleteNpmFamilyPublication(cursor4, request4, proof, Outcome::kCommitted, Fact(request4, 2)));
     assert(cursor4.last_confirmed->committed_position == 2 && cursor6.last_confirmed->committed_position == 1);
-    flowsql::PublishedDatasetRequest selected{"source", "", request4.key.relation_name, "run-1", 20, true};
+    flowsql::PublishedDatasetRequest selected{"source", "", request4.key.relation_name, "run-1", 20, "npm.basic", {}};
     const auto progress = Get(npm::NpmFamilyDatasetProgress(*cursor4.last_confirmed, selected));
     assert(progress.progress.dataset_id == "source" && progress.progress.epoch == "run-1");
     assert(progress.progress.committed_position == "2" && progress.progress.closed_before_bucket == 1);
@@ -306,13 +306,13 @@ void TestPublication() {
     selected.relation = request6.key.relation_name;
     assert(!npm::NpmFamilyDatasetProgress(*cursor4.last_confirmed, selected).ok());
     assert(Get(npm::NpmFamilyDatasetProgress(*cursor6.last_confirmed, selected)).progress.committed_position == "1");
-    selected.run_id = "other-run";
+    selected.producer_scope = "other-run";
     assert(!npm::NpmFamilyDatasetProgress(*cursor6.last_confirmed, selected).ok());
-    selected.run_id = "run-1";
+    selected.producer_scope = "run-1";
     selected.bucket_ns = 15;
     assert(!npm::NpmFamilyDatasetProgress(*cursor6.last_confirmed, selected).ok());
     selected.bucket_ns = 20;
-    selected.npm_period_increment = false;
+    selected.contract = "unregistered";
     assert(!npm::NpmFamilyDatasetProgress(*cursor6.last_confirmed, selected).ok());
 }
 }  // namespace

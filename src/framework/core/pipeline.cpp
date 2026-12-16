@@ -3,6 +3,7 @@
 
 #include "pipeline.h"
 #include <framework/interfaces/iblock_stream_acknowledgement.h>
+#include <framework/interfaces/idatabase_published_source.h>
 #include <map>
 #include <set>
 #include "packet_codec.h"
@@ -873,8 +874,10 @@ BlockTransformPipelineError BlockTransformPipelineRunner::Run(BlockTransformPipe
             return BlockTransformPipelineError::kCancelled;
         }
         if (event.kind == BlockPollEvent::kError) {
-            return fail(BlockTransformPipelineError::kSourcePollFailed,
-                        "block source PollBlock failed with code " + std::to_string(event.err));
+            auto message = "block source PollBlock failed with code " + std::to_string(event.err);
+            if (auto* diagnostic = dynamic_cast<IPublishedInputDiagnostics*>(config_.source))
+                message += ": " + diagnostic->LastError();
+            return fail(BlockTransformPipelineError::kSourcePollFailed, std::move(message));
         }
         if (event.kind != BlockPollEvent::kData || !event.batch) {
             return fail(BlockTransformPipelineError::kSourcePollFailed, "block source returned an invalid data event");

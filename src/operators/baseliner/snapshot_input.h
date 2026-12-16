@@ -14,7 +14,8 @@ class SnapshotInput : public IBlockStreamChannel {
  public:
     ~SnapshotInput() override { Close(); }
     int Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source,
-                   std::function<int(const SnapshotPage&)> page_guard = {});
+                   std::function<int(SnapshotPage&)> page_guard = {},
+                   std::shared_ptr<IDatabaseSnapshotSession> published = {});
     int InitializeDataFrame(ConfigSnapshot config, const BlockDataFrameInputBinding& binding);
     const std::string& SourceFingerprint() const { return dataframe_reader_->SourceFingerprint(); }
     int ReadInputProgress(BlockInputProgress* output) const;
@@ -49,7 +50,7 @@ class SnapshotInput : public IBlockStreamChannel {
     size_t completed_datasets_ = 0;
     uint64_t max_bytes_ = 0;
     std::string error_;
-    std::function<int(const SnapshotPage&)> page_guard_;
+    std::function<int(SnapshotPage&)> page_guard_;
 };
 // Only DataFrame snapshots advertise progress; legacy database snapshot runners need no progress consumer.
 class DataFrameSnapshotInput final : public SnapshotInput, public IBlockStreamInputProgress {

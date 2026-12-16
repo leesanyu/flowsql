@@ -1,6 +1,10 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 #include <dlfcn.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#include <common/loader.hpp>
+#pragma GCC diagnostic pop
 #include <framework/interfaces/cpp_operator_plugin_abi.h>
 #include <framework/interfaces/iblock_transform_operator.h>
 #include <framework/interfaces/icheckpoint_recovery.h>
@@ -102,69 +106,6 @@ auto Task(const std::shared_ptr<Loaded>& owner, const std::string& with) {
     return std::unique_ptr<IBlockTransformTask, std::function<void(IBlockTransformTask*)>>(
         raw, [owner](auto* task) { owner->provider->ReleaseTask(task); });
 }
-struct GenericFacts {
-    int generation = 1;
-    int64_t closed = 40;
-    int64_t first = 0;
-    std::string epoch = "generic-epoch";
-    int reads = 0;
-    int fail_after = 0;
-};
-class GenericProgress final : public IDatabasePublishedProgressReader {
- public:
-    explicit GenericProgress(std::shared_ptr<GenericFacts> facts) : facts_(std::move(facts)) {}
-    int ReadProgress(const PublishedDatasetRequest& request, const std::string& position,
-                     PublishedDatasetProgress* output) override {
-        *output = {};
-        if (cancelled_ || (facts_->fail_after && ++facts_->reads > facts_->fail_after)) return -1;
-        if (!position.empty() && position != "opaque-" + std::to_string(facts_->generation)) return -1;
-        output->progress = {request.dataset_id, facts_->epoch, "opaque-" + std::to_string(facts_->generation),
-                            facts_->closed};
-        output->first_bucket = facts_->first;
-        return 0;
-    }
-    void Cancel() override { cancelled_ = true; }
-    std::string LastError() const override { return "generic publication lost"; }
-
- private:
-    std::shared_ptr<GenericFacts> facts_;
-    std::atomic<bool> cancelled_{false};
-};
-// A normal business table is accepted only through its producer's explicit publication capability.
-class GenericSource final : public IDatabaseChannel, public IDatabaseSnapshotSource, public IDatabasePublishedSource {
- public:
-    explicit GenericSource(std::shared_ptr<IDatabaseChannel> source) : source_(std::move(source)) {}
-    std::shared_ptr<GenericFacts> facts = std::make_shared<GenericFacts>();
-    const char* Category() override { return source_->Category(); }
-    const char* Name() override { return source_->Name(); }
-    const char* Type() override { return ChannelType::kDatabase; }
-    const char* Schema() override { return ""; }
-    int Open() override { return 0; }
-    int Close() override { return 0; }
-    int Flush() override { return 0; }
-    bool IsOpened() const override { return source_->IsOpened(); }
-    bool IsConnected() override { return source_->IsConnected(); }
-    const char* GetLastError() override { return source_->GetLastError(); }
-    int CreateReader(const char*, IBatchReader**) override { return -1; }
-    int CreateWriter(const char*, IBatchWriter**) override { return -1; }
-    int CreateArrowReader(const char*, IArrowReader**) override { return -1; }
-    int CreateArrowWriter(const char*, IArrowWriter**) override { return -1; }
-    int ExecuteQueryArrow(const char*, std::vector<std::shared_ptr<arrow::RecordBatch>>*) override { return -1; }
-    int WriteArrowBatches(const char*, const std::vector<std::shared_ptr<arrow::RecordBatch>>&) override { return -1; }
-    int ExecuteSql(const char*) override { return -1; }
-    int CreateSnapshotSession(const DatabaseSnapshotOptions& options,
-                              std::shared_ptr<IDatabaseSnapshotSession>* output) override {
-        return dynamic_cast<IDatabaseSnapshotSource*>(source_.get())->CreateSnapshotSession(options, output);
-    }
-    int CreatePublishedProgressReader(const DatabaseSnapshotOptions&,
-                                      std::shared_ptr<IDatabasePublishedProgressReader>* output) override {
-        *output = std::make_shared<GenericProgress>(facts);
-        return 0;
-    }
-
- private:
-    std::shared_ptr<IDatabaseChannel> source_;
-};
 std::string Configuration(const std::string& source, const std::string& table, bool poll, const std::string& key) {
     std::string result =
         R"({"schema_version":1,"task_key":")" + key + R"(","source":")" + source + R"(","mode":")" +
@@ -184,7 +125,7 @@ std::string Configuration(const std::string& source, const std::string& table, b
     if (poll) {
         const std::string selection = ",\"consistency\":\"immutable_range\"";
         auto value = result.find(selection);
-        result.erase(value, selection.size());
+        result.replace(value, selection.size(), R"(,"contract":"fixture","producer_scope":"A")");
     }
     return result;
 }
@@ -577,6 +518,50 @@ void FaultRecovery(std::shared_ptr<IDatabaseChannel> target) {
     CleanupTask(target.get(), c.config.task_key);
 }
 
+void FailedWindows(const std::shared_ptr<Loaded>& owner, const std::shared_ptr<IDatabaseChannel>& source,
+                   IDatabaseChannel* target, const std::string& facts) {
+    auto run = [&](const std::string& sql) {
+        if (source->ExecuteSql(sql.c_str()) < 0) Check(false, source->GetLastError());
+    };
+    for (const std::string failure : {"outside", "missing", "revoke", "empty", "cancel"}) {
+        const auto table = facts + "_" + failure;
+        const auto cuts = table + "_published";
+        run("CREATE TABLE " + table + " AS SELECT * FROM " + facts + " WHERE t=0 AND part='A'");
+        run("CREATE TABLE " + cuts + "(stamp INTEGER,part TEXT,epoch TEXT,lo INTEGER,hi INTEGER)");
+        run("INSERT INTO " + cuts + " VALUES(1,'A','generic-epoch',0,0)");
+        auto json = Configuration("sqlite.t2sqlite", table, true, table);
+        if (failure == "revoke" || failure == "empty") json.replace(json.find("fixture"), 7, "revoke");
+        ConfigSnapshot c;
+        Check(ParseConfig(json, &c).ok(), "failed window config");
+        {
+            Session initial(owner, c, source, target);
+            initial.Finish();
+        }
+        const auto before = ReadModel(c, target);
+        assert(before.generation > 0 && before.progress.datasets.at(0).committed_position == "cut/1");
+        run("INSERT INTO " + cuts + " VALUES(2,'A','generic-epoch',0,1)");
+        if (failure == "outside") run("UPDATE " + table + " SET origin='B'");
+        if (failure == "empty") run("DELETE FROM " + table);
+        {
+            Session attempt(owner, c, source, target);
+            if (failure == "missing") {
+                run("DROP TABLE " + table);
+                run("CREATE TABLE " + table + " AS SELECT id,g,t,v,n,den,x,part FROM " + facts + " WHERE t=0");
+            }
+            if (failure == "cancel") attempt.input->Cancel();
+            const auto event = attempt.input->PollBlock(5);
+            assert(event.kind == (failure == "cancel" ? BlockPollEvent::kCancelled : BlockPollEvent::kError));
+        }
+        const auto after = ReadModel(c, target);
+        assert(after.generation == before.generation && after.checkpoint == before.checkpoint);
+        assert(after.progress.datasets.at(0).committed_position == "cut/1" &&
+               after.progress.datasets.at(0).closed_before_bucket == 0);
+        CleanupTask(target, c.config.task_key);
+        run("DROP TABLE " + cuts);
+        run("DROP TABLE " + table);
+    }
+}
+
 void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, Querier& querier,
             const std::string& source_type, const std::string& target_type, bool poll, bool history = false) {
     auto source = db.AcquireChannel(source_type.c_str(), ("t2" + source_type).c_str());
@@ -591,20 +576,38 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     auto f = source_type == "clickhouse" ? "Float64" : "DOUBLE PRECISION";
     auto i = source_type == "clickhouse" ? "Int64" : "BIGINT";
     auto ddl = std::string("CREATE TABLE ") + table + "(id " + u + ",g " + u + ",t " + i + ",v " + f + ",n " + f +
-               ",den " + f + ",x " + f + ")" +
-               (source_type == "clickhouse" ? " ENGINE=MergeTree ORDER BY(t,id,g)" : "");
+               ",den " + f + ",x " + f +
+               (poll ? (source_type == "clickhouse" ? ",part String,origin String" : ",part TEXT,origin TEXT") : "") +
+               ")" + (source_type == "clickhouse" ? " ENGINE=MergeTree ORDER BY(t,id,g)" : "");
     Check(source->ExecuteSql(ddl.c_str()) >= 0, source->GetLastError());
     std::string sql = "INSERT INTO " + table + " VALUES ";
     for (int64_t t = 0; t < 40; ++t)
         for (int g = 1; g <= 3; ++g) {
             if (t || g != 1) sql += ",";
             sql += "('1','" + std::to_string(g) + "'," + std::to_string(t) + ",100,800,1000," +
-                   std::to_string(g * 100 + t) + ")";
+                   std::to_string(g * 100 + t) + (poll ? ",'A','A')" : ")");
         }
     Check(source->ExecuteSql(sql.c_str()) >= 0, source->GetLastError());
-    std::shared_ptr<IDatabaseChannel> effective = source;
-    if (poll) effective = std::make_shared<GenericSource>(source);
+    const auto cuts = table + "_published";
+    auto run = [&](const std::string& command) {
+        Check(source->ExecuteSql(command.c_str()) >= 0, source->GetLastError());
+    };
+    int stamp = 0;
+    auto publish = [&](int first, const std::string& epoch) {
+        run("INSERT INTO " + cuts + " VALUES(" + std::to_string(++stamp) + ",'A','" + epoch + "'," +
+            std::to_string(first) + ",40)");
+    };
+    if (poll) {
+        run("CREATE TABLE " + cuts +
+            (source_type == "clickhouse"
+                 ? "(stamp Int64,part String,epoch String,lo Int64,hi Int64) ENGINE=MergeTree ORDER BY stamp"
+                 : "(stamp BIGINT,part TEXT,epoch TEXT,lo BIGINT,hi BIGINT)"));
+        publish(0, "generic-epoch");
+        run("INSERT INTO " + table + " VALUES('1','1',0,900,900,1000,900,'B','B')");
+    }
     ConfigSnapshot c;
+    if (poll && !history && source_type == "sqlite" && target_type == "sqlite")
+        FailedWindows(owner, source, target.get(), table);
     auto config_json = Configuration(source_type + ".t2" + source_type, table, poll, "recover-" + unique);
     if (history) {
         auto at = config_json.find("\"forecast\"");
@@ -637,7 +640,7 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     };
     if (poll) {
         PollInput input;
-        Check(input.Initialize(c, effective, c.config.source) == 0, input.LastError());
+        Check(input.Initialize(c, source, c.config.source) == 0, input.LastError());
         for (int k = 0; k < 5000; ++k) {
             auto event = input.PollBlock(5);
             if (event.kind == BlockPollEvent::kTimeout) break;
@@ -649,7 +652,7 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
         SnapshotInput input;
         auto snapshot = c;
         snapshot.sha256_hex = RestoreCompatibilityHash(c);
-        Check(input.Initialize(snapshot, effective, c.config.source) == 0, input.LastError());
+        Check(input.Initialize(snapshot, source, c.config.source) == 0, input.LastError());
         for (;;) {
             auto event = input.PollBlock();
             if (event.kind == BlockPollEvent::kEof) break;
@@ -665,13 +668,13 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     Check(inspector, "checkpoint recovery capability");
     CheckpointRecovery recovery;
     auto inspect = [&] {
-        return inspector->InspectCheckpoint(With(c.original_json).c_str(), c.config.source.c_str(), effective,
+        return inspector->InspectCheckpoint(With(c.original_json).c_str(), c.config.source.c_str(), source,
                                             target.get(), &recovery);
     };
     if (poll) Check(inspect() != 0, "missing checkpoint cannot start cold");
     // Crash midway through the input window, before released window progress is durable.
     {
-        Session initial(owner, c, effective, target.get());
+        Session initial(owner, c, source, target.get());
         for (int k = 0; k < 15; ++k) Check(initial.Step(), "initial partial window");
         if (poll) {
             rapidjson::Document report;
@@ -694,27 +697,35 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
         recovery.run_id = "unrelated-writer";
         Check(inspect() != 0, "foreign owner");
         recovery = actual;
-        auto generic = std::static_pointer_cast<GenericSource>(effective);
-        generic->facts->first = 1;
+        publish(1, "generic-epoch");
         Check(inspect() != 0, "retention gap");
-        generic->facts->first = 0;
-        generic->facts->epoch = "changed";
+        RejectRestoredSource(owner, c, source, target.get());
+        publish(0, "changed");
         Check(inspect() != 0, "source epoch changed");
-        generic->facts->epoch = "generic-epoch";
-        generic->facts->first = 1;
-        RejectRestoredSource(owner, c, effective, target.get());
-        generic->facts->first = 0;
-        generic->facts->epoch = "changed";
-        RejectRestoredSource(owner, c, effective, target.get());
-        generic->facts->epoch = "generic-epoch";
+        RejectRestoredSource(owner, c, source, target.get());
+        publish(0, "generic-epoch");
     }
     {
-        Session restarted(owner, c, effective, target.get());
+        Session restarted(owner, c, source, target.get());
         restarted.Finish();
     }
     auto saved = ReadModel(c, target.get());
     rapidjson::Document task_checkpoint;
     task_checkpoint.Parse(saved.checkpoint.c_str());
+    if (poll) {
+        const auto& cursor = task_checkpoint["poll_cursors"][0];
+        assert(cursor["binding"].GetStringLength() == 64 && cursor["next_bucket"].GetInt64() == 40);
+        assert(saved.progress.datasets.at(0).committed_position == cursor["position"].GetString());
+        if (source_type == "sqlite") {
+            run("DELETE FROM " + cuts + " WHERE stamp=" + std::to_string(stamp));
+            publish(0, "generic-epoch");
+            RejectRestoredSource(owner, c, source, target.get());
+            const auto after = ReadModel(c, target.get());
+            assert(after.generation == saved.generation && after.progress.datasets.at(0).committed_position ==
+                                                               saved.progress.datasets.at(0).committed_position);
+            run("INSERT INTO " + cuts + " VALUES(" + std::to_string(stamp - 1) + ",'A','generic-epoch',0,40)");
+        }
+    }
     Check(!task_checkpoint.HasParseError() && task_checkpoint.HasMember("engine"), "task checkpoint");
     Check(std::string(task_checkpoint["engine"].GetString(), task_checkpoint["engine"].GetStringLength()) ==
               expected_checkpoint,
@@ -787,7 +798,7 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     inspection->Close();
     // A second restart after publication adds no evaluation or forecast rows.
     {
-        Session restart_after_commit(owner, c, effective, target.get());
+        Session restart_after_commit(owner, c, source, target.get());
         restart_after_commit.Finish();
     }
     assert(dynamic_cast<IDatabaseAtomicTarget*>(target.get())->AcquireAtomicSession({}, &inspection).ok());
@@ -798,9 +809,10 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
     inspection->Close();
     {
         auto require = WithRestore(c, "require");
-        Session restarted_with_require(owner, require, effective, target.get());
+        Session restarted_with_require(owner, require, source, target.get());
         restarted_with_require.Finish();
     }
+    if (poll) run("DROP TABLE " + cuts);
     Check(source->ExecuteSql(("DROP TABLE " + table).c_str()) >= 0, source->GetLastError());
     CleanupTask(target.get(), c.config.task_key);
     std::cout << "PASS recovery " << source_type << " -> " << target_type << (poll ? " poll" : " snapshot")
@@ -810,6 +822,12 @@ void Matrix(database::DatabasePlugin& db, const std::shared_ptr<Loaded>& owner, 
 int main() {
     std::ostringstream options;
     options << flowsql::test::BaselinerOptions();
+    auto* loader = PluginLoader::Single();
+    const char* libraries[] = {PUBLISHED_FIXTURE_PATH};
+    Check(loader->Load(libraries, 1) == 0 && loader->StartAll() == 0, "publication plugin");
+    struct Owner {
+        ~Owner() { PluginLoader::Single()->Unload(); }
+    } owner_plugins;
     database::DatabasePlugin db;
     int saved = dup(STDOUT_FILENO);
     FILE* quiet = fopen("/dev/null", "w");
@@ -819,7 +837,7 @@ int main() {
     dup2(saved, STDOUT_FILENO);
     close(saved);
     fclose(quiet);
-    assert(rc == 0 && db.Load(nullptr) == 0 && db.Start() == 0);
+    assert(rc == 0 && db.Load(loader) == 0 && db.Start() == 0);
     {
         Querier q;
         auto owner = std::make_shared<Loaded>(q);

@@ -7,7 +7,8 @@
 
 namespace flowsql::baseliner {
 int SnapshotInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChannel> source,
-                              std::string_view exact_source, std::function<int(const SnapshotPage&)> page_guard) {
+                              std::string_view exact_source, std::function<int(SnapshotPage&)> page_guard,
+                              std::shared_ptr<IDatabaseSnapshotSession> published) {
     if (opened_ || reader_ || cancelled_) {
         error_ = "input already initialized/cancelled";
         return -1;
@@ -15,7 +16,7 @@ int SnapshotInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseCh
     auto reader = std::make_shared<SnapshotReader>();
     std::atomic_store(&reader_, reader);
     if (cancelled_) reader->Cancel();
-    if (reader->Open(std::move(config.config), std::move(source), exact_source) != 0) {
+    if (reader->Open(std::move(config.config), std::move(source), exact_source, std::move(published)) != 0) {
         error_ = reader->LastError();
         std::atomic_store(&reader_, std::shared_ptr<SnapshotReader>{});
         return -1;
@@ -109,6 +110,7 @@ BlockPollEvent SnapshotInput::PollBlock(int) {
             error_ = "source publication/page validation failed";
             break;
         }
+        if (!page.eof && !page.batch->num_rows()) continue;
         if (dataframe_reader_ && page.batch && page.batch->num_rows()) {
             const auto& config = dataframe_reader_->Config();
             const auto& dataset = config.datasets.front();

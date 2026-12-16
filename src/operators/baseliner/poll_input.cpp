@@ -5,10 +5,57 @@
 #include <cerrno>
 
 namespace flowsql::baseliner {
+namespace {
+PublishedProjection Projection(const Dataset& d) {
+    PublishedProjection result;
+    result.time_column = d.bucket_column;
+    result.time_unit_ns = d.unit == TimeUnit::kBucketId ? 0
+                          : d.unit == TimeUnit::kNs     ? 1
+                          : d.unit == TimeUnit::kUs     ? 1000
+                          : d.unit == TimeUnit::kMs     ? 1000000
+                                                        : 1000000000;
+    result.identity = d.deduplicate_keys;
+    auto add = [&](const Expression& expr) {
+        if (expr.aggregate != Aggregate::kCount && !expr.column.empty()) result.measures.push_back(expr.column);
+    };
+    for (const auto& metric : d.metrics) {
+        add(metric.value);
+        add(metric.numerator);
+        add(metric.denominator);
+        if (metric.sample_count) add(*metric.sample_count);
+        for (const auto& child : metric.relation_metrics) add(child.value);
+    }
+    return result;
+}
+void ApplyProof(const PublishedDatasetProgress& proof, Dataset& d) {
+    d.schema = proof.schema;
+    for (const auto& field : proof.required->fields()) {
+        const auto types = {LogicalType::kBoolean, LogicalType::kInt64, LogicalType::kUInt64, LogicalType::kFloat64,
+                            LogicalType::kUtf8};
+        auto type =
+            std::find_if(types.begin(), types.end(), [&](auto t) { return field->type()->Equals(ArrowType(t)); });
+        if (type == types.end() || field->name().empty()) throw std::runtime_error("unsupported publication column");
+        if (d.fields.emplace(field->name(), *type).first->second != *type)
+            throw std::runtime_error("publication field type mismatch: " + field->name());
+    }
+    for (const auto& filter : proof.constraints) {
+        if (!d.fields.count(filter.column) || static_cast<size_t>(d.fields.at(filter.column)) != filter.value.index())
+            throw std::runtime_error("publication constraint type mismatch: " + filter.column);
+        d.filter.push_back({filter.column, filter.op, filter.value});
+    }
+}
+int64_t SelectedEnd(const Dataset& d, int64_t closed) { return std::min(closed, d.scope.end_bucket.value_or(closed)); }
+bool SameSelection(const PublishedDatasetProgress& a, const PublishedDatasetProgress& b) {
+    return a.required->Equals(*b.required) &&
+           std::equal(
+               a.constraints.begin(), a.constraints.end(), b.constraints.begin(), b.constraints.end(),
+               [](const auto& l, const auto& r) { return l.column == r.column && l.op == r.op && l.value == r.value; });
+}
+}  // namespace
+
 int PollInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChannel> source,
                           std::string_view exact_source, const BlockInputProgress& restore,
-                          const std::map<std::string, int64_t>& pending_starts,
-                          const std::map<std::string, std::string>& source_epochs) {
+                          const PollCursors& cursors) {
     if (opened_ || source_ || cancelled_ || !source || config.config.mode != Mode::kPoll ||
         !config.config.database_source || config.config.source != exact_source ||
         !MatchesDatabaseSource(config.config, source.get())) {
@@ -17,7 +64,8 @@ int PollInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChanne
     }
     std::vector<std::string> ids;
     for (const auto& d : config.config.datasets) ids.push_back(d.id);
-    if (ids.empty() || !ValidateProgress(restore, ids).ok()) {
+    if (ids.empty() || !ValidateProgress(restore, ids).ok() ||
+        ((!cursors.empty() || !restore.datasets.empty()) && cursors.size() != ids.size())) {
         error_ = "invalid poll restore envelope";
         return -1;
     }
@@ -45,71 +93,80 @@ int PollInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChanne
         const int64_t width = BucketWidth(config_.config, TimeUnit::kNs);
         for (size_t i = 0; i < config_.config.datasets.size(); ++i) {
             const auto& d = config_.config.datasets[i];
-            if (d.scope.run_ids.size() > 1) {
-                error_ = "poll dataset requires one source epoch";
-                return -1;
-            }
             DatasetState state;
-            state.request = {d.id,    d.schema,
-                             d.table, d.scope.run_ids.empty() ? "" : d.scope.run_ids[0],
-                             width,   d.row_semantics == "npm_period_increment"};
+            state.request = {d.id, d.schema, d.table, d.scope.producer_scope, width, d.scope.contract, Projection(d)};
             PublishedDatasetProgress latest;
             if (progress_->ReadProgress(state.request, "", &latest) != 0) {
                 error_ = progress_->LastError();
                 return -1;
             }
             if (!ValidateProgress({1, {latest.progress}}, {d.id}).ok() ||
-                latest.progress.closed_before_bucket < latest.first_bucket ||
-                (state.request.npm_period_increment &&
-                 (latest.source_period_ns <= 0 || width % latest.source_period_ns))) {
+                latest.progress.closed_before_bucket < latest.first_bucket || !latest.required || !latest.verify ||
+                !latest.session || latest.binding.empty()) {
                 error_ = "invalid source publication contract";
                 return -1;
             }
-            auto pending = pending_starts.find(d.id);
-            if (pending != pending_starts.end() && pending->second < latest.first_bucket) {
-                error_ = "poll pending retention gap";
+            auto reject = [&](const std::string& detail) {
+                error_ = d.id + ": " + detail;
                 return -1;
+            };
+            const auto& head = latest.progress;
+            const auto begin = d.scope.begin_bucket.value_or(latest.first_bucket);
+            state.cursor = {
+                latest.binding,         head.epoch, head.committed_position, begin, head.closed_before_bucket,
+                latest.source_period_ns};
+            if (!cursors.empty()) {
+                const auto it = cursors.find(d.id);
+                if (it == cursors.end()) return reject("missing publication binding");
+                const auto& saved = it->second;
+                if (saved.binding != latest.binding)
+                    return reject("publication source, relation, contract, adapter, scope or bucket width changed");
+                if (saved.epoch != head.epoch) return reject("publication epoch changed");
+                if (saved.next_bucket < latest.first_bucket) return reject("publication retention gap");
+                if (saved.next_bucket < begin || head.closed_before_bucket < saved.closed_before_bucket ||
+                    saved.source_period_ns != latest.source_period_ns)
+                    return reject("publication prefix regressed or period changed");
+                auto verify = [&](const std::string& position, int64_t closed, bool confirmed) {
+                    PublishedDatasetProgress record;
+                    if (progress_->ReadProgress(state.request, position, &record))
+                        return reject(progress_->LastError());
+                    const auto& p = record.progress;
+                    if (record.binding != saved.binding || p.epoch != saved.epoch || p.committed_position != position ||
+                        record.source_period_ns != saved.source_period_ns || record.first_bucket > saved.next_bucket ||
+                        p.closed_before_bucket > head.closed_before_bucket ||
+                        (confirmed ? SelectedEnd(d, p.closed_before_bucket) : p.closed_before_bucket) != closed)
+                        return reject("saved publication position no longer covers requested range");
+                    return 0;
+                };
+                if (verify(saved.position, saved.closed_before_bucket, false)) return -1;
+                auto old = std::find_if(restore.datasets.begin(), restore.datasets.end(),
+                                        [&](const auto& p) { return p.dataset_id == d.id; });
+                if (old != restore.datasets.end()) {
+                    if (old->epoch != saved.epoch || saved.next_bucket != std::max(begin, old->closed_before_bucket))
+                        return reject("confirmed epoch or consumption boundary changed");
+                    if (old->committed_position == saved.position) {
+                        if (SelectedEnd(d, saved.closed_before_bucket) != old->closed_before_bucket)
+                            return reject("confirmed publication boundary mismatch");
+                    } else if (verify(old->committed_position, old->closed_before_bucket, true))
+                        return -1;
+                    state.confirmed = *old;
+                } else if (saved.next_bucket != begin)
+                    return reject("unconfirmed consumption boundary");
+                state.cursor.next_bucket = saved.next_bucket;
             }
-            auto epoch = source_epochs.find(d.id);
-            if (epoch != source_epochs.end() && epoch->second != latest.progress.epoch) {
-                error_ = "poll pending source epoch mismatch";
-                return -1;
-            }
-            state.epoch = latest.progress.epoch;
-            state.source_period_ns = latest.source_period_ns;
-            state.next_bucket = std::max(latest.first_bucket, d.scope.begin_bucket.value_or(latest.first_bucket));
-            auto old = std::find_if(restore.datasets.begin(), restore.datasets.end(),
-                                    [&](const auto& p) { return p.dataset_id == d.id; });
-            if (old != restore.datasets.end()) {
-                PublishedDatasetProgress saved;
-                if (progress_->ReadProgress(state.request, old->committed_position, &saved) != 0) {
-                    error_ = progress_->LastError();
-                    return -1;
-                }
-                if (old->epoch != state.epoch || old->epoch != saved.progress.epoch ||
-                    old->closed_before_bucket != saved.progress.closed_before_bucket ||
-                    saved.source_period_ns != state.source_period_ns ||
-                    old->closed_before_bucket < latest.first_bucket ||
-                    latest.progress.closed_before_bucket < old->closed_before_bucket) {
-                    error_ = "poll restore epoch/position/retention mismatch";
-                    return -1;
-                }
-                state.confirmed = *old;
-                state.next_bucket = std::max(state.next_bucket, old->closed_before_bucket);
-            }
-            if (pending != pending_starts.end() && old == restore.datasets.end()) state.next_bucket = pending->second;
+            if (state.cursor.next_bucket < latest.first_bucket) return reject("publication retention gap");
             states_.push_back(std::move(state));
             // Explicit selections are validated even when no target bucket is closed yet.
             auto probe = config_.config;
             probe.mode = Mode::kSnapshot;
             probe.datasets = {d};
-            probe.datasets[0].scope.consistency = "immutable_range";
+            ApplyProof(latest, probe.datasets[0]);
             probe.datasets[0].scope.begin_bucket = 0;
             probe.datasets[0].scope.end_bucket = 1;
             auto selection = std::make_shared<SnapshotReader>();
             std::atomic_store(&selection_, selection);
             if (cancelled_) selection->Cancel();
-            const int selection_rc = selection->Open(std::move(probe), source_, exact_source);
+            const int selection_rc = selection->Open(std::move(probe), source_, exact_source, latest.session);
             std::atomic_store(&selection_, std::shared_ptr<SnapshotReader>{});
             if (selection_rc != 0 || cancelled_) {
                 error_ = selection->LastError();
@@ -123,31 +180,36 @@ int PollInput::Initialize(ConfigSnapshot config, std::shared_ptr<IDatabaseChanne
     opened_ = true;
     return 0;
 }
-std::map<std::string, int64_t> PollInput::PendingStarts() const {
-    std::map<std::string, int64_t> output;
-    for (const auto& state : states_) output.emplace(state.request.dataset_id, state.next_bucket);
-    return output;
-}
-std::map<std::string, std::string> PollInput::SourceEpochs() const {
-    std::map<std::string, std::string> result;
-    for (const auto& state : states_) result.emplace(state.request.dataset_id, state.epoch);
+PollCursors PollInput::Cursors() const {
+    PollCursors result;
+    for (const auto& state : states_) result.emplace(state.request.dataset_id, state.cursor);
     return result;
 }
 int PollInput::Validate(size_t dataset, const std::string& position, PublishedDatasetProgress* output) {
-    if (progress_->ReadProgress(states_[dataset].request, position, output) != 0) {
+    const auto& state = states_[dataset];
+    const auto& cursor = state.cursor;
+    if (progress_->ReadProgress(state.request, position, output)) {
         error_ = progress_->LastError();
         return -1;
     }
-    const auto& state = states_[dataset];
-    if (output->progress.dataset_id != state.request.dataset_id || output->progress.epoch != state.epoch ||
-        output->progress.committed_position.empty() || output->source_period_ns != state.source_period_ns ||
-        state.next_bucket < output->first_bucket ||
-        (!state.confirmed.committed_position.empty() &&
-         output->progress.closed_before_bucket < state.confirmed.closed_before_bucket)) {
-        error_ = "poll epoch/period/retention/regression mismatch";
-        return -1;
-    }
-    return 0;
+    const auto& p = output->progress;
+    if (output->binding != cursor.binding || p.dataset_id != state.request.dataset_id)
+        error_ = "publication binding changed";
+    else if (p.epoch != cursor.epoch)
+        error_ = "publication epoch changed";
+    else if (output->source_period_ns != cursor.source_period_ns)
+        error_ = "publication period changed";
+    else if (cursor.next_bucket < output->first_bucket)
+        error_ = "publication retention gap";
+    else if (p.closed_before_bucket < cursor.closed_before_bucket)
+        error_ = "publication prefix regressed";
+    else if (p.committed_position == cursor.position && p.closed_before_bucket != cursor.closed_before_bucket)
+        error_ = "publication record revised";
+    else if (!position.empty() && (p.committed_position != position || !SameSelection(frozen_, *output)))
+        error_ = "frozen publication selection changed";
+    else
+        return 0;
+    return -1;
 }
 BlockPollEvent PollInput::Fail(std::string error) {
     error_ = std::move(error);
@@ -174,9 +236,12 @@ BlockPollEvent PollInput::PollBlock(int timeout_ms) {
                 auto& state = states_[dataset_];
                 if (Validate(dataset_, "", &frozen_) != 0) return Fail(error_);
                 if (frozen_.progress.committed_position != state.confirmed.committed_position) {
+                    state.cursor.position = frozen_.progress.committed_position;
+                    state.cursor.closed_before_bucket = frozen_.progress.closed_before_bucket;
                     changed = true;
                     break;
                 }
+                frozen_ = {};
                 dataset_ = (dataset_ + 1) % states_.size();
             }
             if (!changed) {
@@ -188,39 +253,26 @@ BlockPollEvent PollInput::PollBlock(int timeout_ms) {
                                   : BlockPollEvent{BlockPollEvent::kTimeout, nullptr, 0};
             }
             const auto& d = config_.config.datasets[dataset_];
-            const auto end = std::min(frozen_.progress.closed_before_bucket,
-                                      d.scope.end_bucket.value_or(frozen_.progress.closed_before_bucket));
-            if (states_[dataset_].next_bucket < end) {
+            const auto end = SelectedEnd(d, frozen_.progress.closed_before_bucket);
+            if (states_[dataset_].cursor.next_bucket < end) {
                 auto window = config_;
                 window.config.mode = Mode::kSnapshot;
                 window.config.datasets = {d};
-                window.config.datasets[0].scope.consistency = "immutable_range";
-                window.config.datasets[0].scope.begin_bucket = states_[dataset_].next_bucket;
+                ApplyProof(frozen_, window.config.datasets[0]);
+                window.config.datasets[0].scope.begin_bucket = states_[dataset_].cursor.next_bucket;
                 window.config.datasets[0].scope.end_bucket = end;
-                window.sha256_hex = states_[dataset_].epoch;
+                window.sha256_hex = states_[dataset_].cursor.epoch;
                 auto created = std::make_shared<SnapshotInput>();
-                auto guard = [this](const SnapshotPage& page) {
+                auto guard = [this, end](SnapshotPage& page) {
                     PublishedDatasetProgress valid;
-                    if (Validate(dataset_, frozen_.progress.committed_position, &valid) != 0 ||
-                        valid.progress.closed_before_bucket != frozen_.progress.closed_before_bucket)
-                        return -1;
-                    if (!states_[dataset_].request.npm_period_increment || page.eof) return 0;
-                    auto starts =
-                        std::static_pointer_cast<arrow::Int64Array>(page.batch->GetColumnByName("period_start_ns"));
-                    auto ends =
-                        std::static_pointer_cast<arrow::Int64Array>(page.batch->GetColumnByName("period_end_ns"));
-                    for (int64_t row = 0; row < page.batch->num_rows(); ++row) {
-                        if (starts->IsNull(row) || ends->IsNull(row) ||
-                            static_cast<__int128>(ends->Value(row)) - starts->Value(row) != valid.source_period_ns) {
-                            error_ = "source period differs from frozen publication";
-                            return -1;
-                        }
-                    }
-                    return 0;
+                    if (Validate(dataset_, frozen_.progress.committed_position, &valid) != 0) return -1;
+                    if (page.eof) return 0;
+                    return frozen_.verify(states_[dataset_].cursor.next_bucket, end, &page.batch, &error_);
                 };
                 std::atomic_store(&cycle_, created);
                 if (cancelled_) created->Cancel();
-                if (created->Initialize(std::move(window), source_, config_.config.source, std::move(guard)) != 0)
+                if (created->Initialize(std::move(window), source_, config_.config.source, std::move(guard),
+                                        frozen_.session) != 0)
                     return Fail(created->LastError());
                 if (cancelled_) {
                     cycle_->Cancel();
@@ -239,10 +291,10 @@ BlockPollEvent PollInput::PollBlock(int timeout_ms) {
                                                             : event;
             std::atomic_store(&cycle_, std::shared_ptr<SnapshotInput>{});
         }
+        frozen_.session.reset();
         PublishedDatasetProgress boundary;
-        if (Validate(dataset_, frozen_.progress.committed_position, &boundary) != 0 ||
-            boundary.progress.closed_before_bucket != frozen_.progress.closed_before_bucket)
-            return Fail(error_.empty() ? "frozen publication changed before confirmation" : error_);
+        if (Validate(dataset_, frozen_.progress.committed_position, &boundary) != 0) return Fail(error_);
+        if (cancelled_) return {BlockPollEvent::kCancelled, nullptr, ECANCELED};
         auto empty = arrow::RecordBatch::MakeEmpty(InputSchema());
         if (!empty.ok()) return Fail(empty.status().ToString());
         outstanding_ = *empty;
@@ -256,10 +308,16 @@ int PollInput::ReleaseBlock(const std::shared_ptr<arrow::RecordBatch>& block) {
     // Stop wakes PollBlock through Cancel; an already leased batch must still be returned.
     if (!outstanding_ || block != outstanding_) return -1;
     if (outstanding_boundary_) {
-        auto& state = states_[dataset_];
-        state.confirmed = frozen_.progress;
-        state.next_bucket = std::max(state.next_bucket, frozen_.progress.closed_before_bucket);
-        dataset_ = (dataset_ + 1) % states_.size();
+        std::lock_guard<std::mutex> lock(wait_mutex_);
+        if (!cancelled_) {
+            auto& state = states_[dataset_];
+            state.confirmed = frozen_.progress;
+            state.confirmed.closed_before_bucket =
+                SelectedEnd(config_.config.datasets[dataset_], state.confirmed.closed_before_bucket);
+            state.cursor.next_bucket = std::max(state.cursor.next_bucket, state.confirmed.closed_before_bucket);
+            dataset_ = (dataset_ + 1) % states_.size();
+        }
+        frozen_ = {};
         outstanding_boundary_ = false;
     } else if (!cycle_ || cycle_->ReleaseBlock(block) != 0)
         return -1;
@@ -292,11 +350,11 @@ int PollInput::Close() {
     Cancel();
     outstanding_.reset();
     std::atomic_store(&cycle_, std::shared_ptr<SnapshotInput>{});
+    frozen_ = {};
     std::atomic_store(&progress_, std::shared_ptr<IDatabasePublishedProgressReader>{});
     std::atomic_store(&selection_, std::shared_ptr<SnapshotReader>{});
     source_.reset();
     states_.clear();
-    frozen_ = {};
     outstanding_boundary_ = progress_readable_ = false;
     dataset_ = 0;
     opened_ = false;

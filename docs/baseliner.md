@@ -34,10 +34,10 @@ INTO dataframe.predictions;
 | 设置 | 怎么选 |
 | --- | --- |
 | `clock` 与 `bucket` | `bucket_seconds` 定义桶宽，`timezone` 定义日历时区。时间列要求 `int64`，单位为 `bucket_id`、`s`、`ms`、`us` 或 `ns`。桶编号已经分桶，不能当成 Unix 秒 |
-| `scope` | `begin_bucket` 和 `end_bucket` 成对给出，左闭右开。DataFrame 默认分析整个快照。数据库快照用已完成运行 `npm_completed`、一致快照 `consistent_snapshot` 或不可变范围 `immutable_range`，须限定运行或范围 |
+| `scope` | `begin_bucket` 和 `end_bucket` 成对给出，左闭右开。DataFrame 默认分析整个快照。数据库快照用已完成运行 `npm_completed`、一致快照 `consistent_snapshot` 或不可变范围 `immutable_range`，须限定运行或范围。[持续轮询](#何时可以持续轮询)用 `contract` 和 `producer_scope` 指定发布范围 |
 | `series_keys` | 决定分别建模的对象，例如每条链路一个模型。多个事实可以属于同一对象的同一桶 |
 | `deduplicate.keys` | 标识一条输入事实。`on_duplicate=require_equal` 要求相同身份的重复事实内容一致。仅按链路去重会把不同时段的数据混在一起 |
-| `row_semantics` | 默认 `immutable`。同一事实会修订时使用 `latest_revision` 并声明 `uint64` 的 `revision_column`。NPM 周期增量使用 `npm_period_increment`，把运行、会话和修订都纳入去重键 |
+| `row_semantics` | 默认 `immutable`。轮询只接受不可变事实。有限快照中，同一事实会修订时使用 `latest_revision` 并声明 `uint64` 的 `revision_column`。NPM 有限快照的周期增量使用 `npm_period_increment`，把运行、会话和修订都纳入去重键 |
 
 字段类型要与源表相符。`read_policy.page_rows` 限制每页行数，`max_pending_bytes` 约束排序、转换和待输出数据的内存使用。减小页大小不能消除 DataFrame 整份快照排序的开销。
 
@@ -121,10 +121,24 @@ INTO mysql.baseline;
 
 `mode=snapshot` 读完约定范围后结束。`mode=poll` 通过[异步 Batch](sql-workflow.md#任务类型与结束方式)运行，需要两段托管出口。每个数据集必须能提供同一代来源身份、已提交位置、已关闭时间桶和仍可读取的历史范围。仅有时间戳列、不断插入新行或读到一次空结果，都无法证明前面时段的数据已经到齐。
 
-恢复时保留原 `task_key`，核对 `persistence.restore`、来源身份和配置。已提交位置不再可读、数据代次变更或保留范围出现缺口时恢复会失败。不要靠更换 `task_key` 掩盖缺口，新身份会从头建立模型。没有新事实时，本次确认写入行数可以为零，已发布的历史结果仍在。
+当前内置的 `npm.basic` 发布契约支持 SQLite、MySQL、PostgreSQL 和 ClickHouse 中有发布记录的 IPv4、IPv6 历史关系。执行进程需加载 `libflowsql_npm_metadata.so`。输入无需登记为托管数据集。仅有普通表或窗口写入成功记录时，请使用有限快照。
+
+将[上面的网络指标示例](#从网络指标建立基线)用于持续轮询时，按以下步骤调整配置。
+
+1. 为持续任务指定独立的 `task_key`，设置 `"mode": "poll"`。把数据集的整个 `scope` 换成下面的对象，填入一个实际发布进度的运行 ID。轮询不接受快照的 `run_ids` 和 `consistency`。
+2. 删除 `row_semantics` 以使用默认值 `immutable`。保留以纳秒表示的 `period_start_ns`、运行与会话及修订组成的去重键，以及 `interval_` 增量指标。
+3. 发布配置并在 SQL 中引用新修订。按异步 Batch 提交，继续使用两段数据库目标。
+
+```json
+{"contract": "npm.basic", "producer_scope": "your-run-id"}
+```
+
+每次轮询只读取尚未消费、仍保留且已完整发布的桶。可在 `scope` 中同时添加 `begin_bucket` 和 `end_bucket`，只处理指定的左闭右开区间。用户筛选只能进一步缩小范围。以 15 秒周期汇总 60 秒桶时，前三个周期完成后仍需等待第四个周期。整个桶已发布但没有匹配行时，复核发布记录后可以确认该桶。
+
+恢复时保留原 `task_key` 和来源实例标识 `dataset_instance_id`。持久化数据库通道会保存此标识。发布位置由生产者解释，任务会核对来源、实际关系、契约、适配器、范围和桶宽，再核验原代次及精确位置。更换绑定、历史被清理或发布记录失效时任务会报错。先核对数据保留情况和原配置，更换 `task_key` 会从头建立模型。
 
 - `persistence.checkpoint_every_buckets` 和 `checkpoint_interval_ms` 控制发布频率。检查点保存模型与消费进度，单独导出的模型参数无法替代检查点。
-- 空轮询会继续等待。正常停止会唤醒读取并提交尾批，立即取消或执行失败不保证交付尾批。重新启动[长期任务](durable-tasks.md)时，新运行记录和基线模型的恢复身份相互独立。
+- 没有新发布时继续等待。正常停止会唤醒读取并提交尾批。核验失败或取消时，未确认的范围不会推进消费位置，已发布的结果仍保留。重新启动[长期任务](durable-tasks.md)时，新运行记录和基线模型的恢复身份相互独立。
 - 结果、模型与来源不能指向同一实际对象。`staged` 表示暂存，`committed` 才计入 `rows_written`。托管结果已经发布后，即使另行导出模型失败，也应先按已发布代次核对，避免误判为全部失败。
 
 ## 数据库输入表的索引建议

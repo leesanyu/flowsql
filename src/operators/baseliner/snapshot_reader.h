@@ -19,7 +19,8 @@ struct SnapshotPage {
 // Open validates all configured selections before Next; Cancel may run concurrently.
 class SnapshotReader {
  public:
-    int Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source);
+    int Open(TaskConfig config, std::shared_ptr<IDatabaseChannel> source, std::string_view exact_source,
+             std::shared_ptr<IDatabaseSnapshotSession> published = {});
     int Next(SnapshotPage* output);
     void Cancel();
     const std::string& LastError() const { return error_; }
