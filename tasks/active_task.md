@@ -1,4 +1,37 @@
-# 即时工作台 · 忽略本地视频目录
+# 即时工作台 · SQLite 查询结果类型保真
+
+2026-12-16，[本特性](archive/feat-sqlite-result-types.md)已通过验收并归档，WIP = 0。保留聚合路由、其他驱动的类型映射和 DataFrame 整表物化。未提交，未启动后续需求。
+
+### 已完成 · 整体验收与归档（10 分钟）
+
+T1、T2、T3 全部完成。只移动本特性规格文件，更新本工作台、需求池对应行与剩余数、`tasks/specs/feat-database-aggregate-routing.md` 的前置链接。核对任务状态、链接、非空行数、`git diff --check`、`git diff --name-only`、未跟踪文件和改动前摘要，保留原工作区增量。
+
+### 已完成 · T3 原生复验（25 分钟）
+
+运行 `20261216T065847Z-eb4ab26c` 的 12 个测试与 8 个环境检查全部通过，零跳过、零漏执行。源码与产物前后摘要一致。证据缓存在 `OUT=evidence/sqlite-result-types/implementation`，未入库。见 `final-rebuilt-build.log`、`final-doctor-test.log`、`final-test.log`、`final-summary-check.log`、`final-static.log` 和 `final-specific.log`。
+
+- 构建入口为 `cmake -B build src`。各切片重建数据库、NPM、调度及 SQLite 测试，补建 `cmake --build build --target test_baseliner_production/fast test_operator_contract_host/fast test_visualization_connectors_fixture/fast test_database/fast test_scheduler_e2e/fast test_kafka_sink_scheduler/fast test_task_result_execution/fast test_operator_contract_execution/fast -j8`。基线测试调用方按当前接口强制重编。目录、配置插件两项测试依赖按相同目标追加 `-O1 -g0` 重建以满足既有激活超时，摘要见 `deps.sha256`。
+- 原生专用测试项目 `flowsql_sqlite_types_1216` 从统一配置派生，只改项目标识和相对路径基准。使用同一配置的受管三库、临时 SQLite、回环端口、共享目录与清单资源锁。测试覆盖数据库驱动、语义、基线、调度、任务快照、算子、模拟发布、说明及探索。无真实 Kafka 或页面修改。
+- `export FLOWSQL_TEST_CONFIG="$PWD/$OUT/environment.json"; tools/test.sh doctor --location native --filter '^(test_database|test_semantic_queries|test_baseliner_production)$' --jobs 1` 检查 driver 和 production 两类连接，读写及建表权限由夹具验证。
+- `export FLOWSQL_TEST_CONFIG="$PWD/$OUT/environment.json"; taskset -c 0-3 tools/test.sh all --location native --filter '^(test_sqlite|test_npm_result_sqlite|test_database|test_semantic_queries|test_baseliner_production|test_sql_workflow_docs|test_sql_workflow_finite|test_visualization_dataframe_native|test_scheduler_e2e|test_kafka_sink_scheduler|test_task_result_execution|test_operator_contract_execution)$' --jobs 1` 执行所选清单。首轮 19/20，唯一失败在基线测试夹具。按栈修正其结构读取、私有目录和异步编号，单独 CTest 默认容器复验与最终原生复验均覆盖 43 个场景及重启恢复。
+
+### 已完成 · 分项证据
+
+- T1 单游标探测、零采样绑定、表结构共用与托管结果。原始读取器先留存并核对摘要，原测试 1/1。新增断言复现类型失真后完成读取和调用链绑定，见 `t1-count-test.log`、`t1-npm-test.log`。
+- T2 行数与数据量边界、取消、SQLite 错误、类型冲突及原目标保留。见 `t2-boundary-test.log`、`t2-workflow-test.log`。
+- T3 三路径 AVG → SUM、数值算子、同一探索快照与外部确认计数。见 `t3-typed-test.log`、`t3-sink-test.log`。真实读取器的对照程序、构建选项、各轮样本和摘要均留存在本地证据目录，结果见归档。
+
+### 上次已完成 · 刷新读取性能规格（15 分钟）
+
+2026-12-16，WIP = 0。仅对[本特性](archive/feat-sqlite-result-types.md)的 T1～T3 补充单次读取、探测资源和性能验收边界。保留 P1 待办及三个未勾选任务，不进入实施，不调整聚合路由、其他驱动或整表传输，不提交。
+
+允许修改 `tasks/active_task.md` 和 `tasks/specs/feat-sqlite-result-types.md`。仓库根目录原生执行，仅读取现有源码、需求池、相关规格和本地分析记录。无构建、外部服务或账号依赖。每次补丁后执行 `git diff --name-only`，核对未跟踪规格和既有改动摘要。
+
+用 `python3 -B` 核对状态、任务、契约、预算边界、性能对照、相对链接及未跟踪文件空白，执行 `awk '/^## 完成证据/{exit} NF{n++} END{print n+0}' tasks/specs/feat-sqlite-result-types.md` 和 `git diff --check -- tasks/active_task.md`。只审查本轮增量，验证失败留在本切片处理，全部通过后记录并停止。
+
+规格检查通过。51 个非空行，三个任务均待办，4 处链接、需求池和聚合路由的反向引用、预算及性能条款、空白和修改范围均已核对。原分析样本位于 `evidence/sqlite-result-types/reader-analysis/`（本地未入库），仅用于设计对照。实施前需保存未修改的真实读取器作为基线。本轮未构建、未执行产品测试或性能验收，未提交。
+
+## 上次已完成 · 忽略本地视频目录
 
 2026-12-15，独立配置切片已完成，WIP = 0，时间盒 10 分钟。仅改根目录 `.gitignore` 和本工作台，保留原片及 README。仓库根目录 `git check-ignore -v --no-index` 验证 `/docs/videos/` 匹配原片和子目录，未匹配相邻路径或其他同名目录。`git ls-files` 确认目录中无已跟踪文件，`git status --short --ignored` 显示 `!! docs/videos/`。每次补丁核对 `git diff --name-only`，`git diff --check -- .gitignore tasks/active_task.md` 通过，未提交。
 

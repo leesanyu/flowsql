@@ -27,7 +27,7 @@ static std::vector<Field> SchemaToFields(const std::shared_ptr<arrow::Schema>& s
 }
 
 int ChannelAdapter::ReadToDataFrame(IDatabaseChannel* db, const char* query, IDataFrameChannel* df_out,
-                                    std::string* error) {
+                                    std::string* error, const std::vector<DatabaseResultColumn>& columns) {
     if (!db || !df_out) return -1;
 
     // ClickHouse exposes the columnar query contract; execute it once without a row-reader retry.
@@ -62,8 +62,9 @@ int ChannelAdapter::ReadToDataFrame(IDatabaseChannel* db, const char* query, IDa
     const uint8_t* buf = nullptr;
     size_t len = 0;
 
-    if (reader->GetSchema(&buf, &len) != 0) {
-        if (error) *error = reader->GetLastError();
+    auto binding = BindResultColumns(reader, columns);
+    if (!binding.ok() || reader->GetSchema(&buf, &len) != 0) {
+        if (error) *error = binding.ok() ? reader->GetLastError() : binding.ToString();
         reader->Close();
         reader->Release();
         return -1;

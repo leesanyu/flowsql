@@ -93,6 +93,26 @@ INTO dataframe.store_5min;
 
 统一聚合可在数据库执行，也可读取必要列后在本地计算。「计算与执行依据」显示计算位置、来源、过滤、分组、字段单位和窗口规则。原生函数和 `HAVING` 等数据库扩展遵循源库语义。固定窗口不能和 `USING`、`THEN` 或原生扩展混用，有限输入不接受 `WATERMARK DELAY`。
 
+### SQLite 查询结果的类型
+
+使用 [E02 的示例数据](#e02sqlite-整数求和与跨来源窗口对照)，以下两条语句可以依次执行。第一条在 SQLite 计算均值，第二条在 DataFrame 上求和，两次结果都是浮点数 `15.0`。
+
+```sql
+SELECT app, AVG(ms) AS latency FROM sqlite.work.requests
+WHERE ms >= 10 GROUP BY app HAVING COUNT(*) > 0 INTO dataframe.source_mean;
+SELECT SUM(latency) AS total FROM dataframe.source_mean;
+```
+
+已有声明、托管结构或已绑定的计算列在零行时仍保留类型。例如，已绑定的 `COUNT` 是非空整数，`AVG` 是可空浮点数。其他表达式按首个非 NULL 值确定类型。整数保留 64 位精度，实数使用双精度，文本 `'001'` 保留前导零，二进制保留原始字节。超出浏览器安全整数范围的值可在任务明细核对，不能用于定量绘图。
+
+如果报错，按提示中的列序号（从 1 开始）和列名检查查询。
+
+| 读取提示 | 处理方式 |
+| --- | --- |
+| `empty result` 或 `all NULL` | 未知类型的表达式没有返回行或没有非空值。检查筛选条件和空值，或改为读取有明确声明的字段。 |
+| `probe limit exceeded` | 在前 4096 行、累计 4 MiB 的探测范围内无法确定所有列。已知列也计入字节数，可先缩小投影或调整行序。 |
+| `storage type conflict` | 同一列出现与已确定类型不符的值。检查源数据，必要时在 SQLite 表达式中显式统一非空值的类型。 |
+
 ## 任务类型与结束方式
 
 先用 [SQL 任务能力矩阵](../README.md#sql-任务能力矩阵)确认来源、持续性和长期任务资格。工作台自动选择入口。程序通过 Web 发送 JSON，以下接口均用 `POST`。

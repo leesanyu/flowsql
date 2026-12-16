@@ -30,7 +30,7 @@ set_target_properties(test_connection_pool PROPERTIES
 )
 
 # SQLite 驱动独立测试（每个测试自建自清，不依赖其他测试）
-add_executable(test_sqlite test_sqlite.cpp)
+add_executable(test_sqlite test_sqlite.cpp test_sqlite_result.cpp)
 target_include_directories(test_sqlite PUBLIC ${CMAKE_SOURCE_DIR})
 add_thirddepen(test_sqlite arrow rapidjson)
 add_dependencies(test_sqlite flowsql_common flowsql_database)

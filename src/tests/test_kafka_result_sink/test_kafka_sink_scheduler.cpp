@@ -251,6 +251,24 @@ int main() {
         result = execute("SELECT id, revision FROM sqlite.local.results WHERE value > 100 INTO kafka.alerts");
         assert(result["rows"].GetUint64() == 0 && factory.session->messages.empty() && factory.session->drains == 1);
         factory.Reset();
+        result = execute("SELECT id+1 AS id, revision FROM sqlite.local.results WHERE 0 INTO kafka.alerts",
+                         error::INTERNAL_ERROR);
+        assert(result["status"] == "failed" && factory.session->messages.empty());
+        assert(std::string(result["error"].GetString()).find("column 1 (id): unknown type: empty result") !=
+               std::string::npos);
+        assert(database->ExecuteSql("CREATE TABLE mixed(id INTEGER,revision INTEGER,v)") >= 0);
+        assert(database->ExecuteSql("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024) "
+                                    "INSERT INTO mixed SELECT i,1,i FROM n") >= 0);
+        assert(database->ExecuteSql("INSERT INTO mixed VALUES(1025,1,'001')") >= 0);
+        factory.Reset();
+        result = execute("SELECT id,revision,v FROM sqlite.local.mixed ORDER BY id INTO kafka.alerts",
+                         error::INTERNAL_ERROR);
+        assert(result["status"] == "failed" && result["error_code"] == "SINK_UPSTREAM_FAILED");
+        assert(std::string(result["error"].GetString()).find("column 3 (v): storage type conflict") !=
+               std::string::npos);
+        assert(result["result"]["publication"]["confirmed_rows"].GetUint64() == 1024 &&
+               factory.session->messages.size() == 1024);
+        factory.Reset();
         source.Reset(factory.session);
         result = execute("SELECT * FROM fixture.input USING fixture.echo INTO kafka.alerts");
         assert(result["rows"].GetUint64() == 3 && source.acks == 1 && source.releases == 1 &&

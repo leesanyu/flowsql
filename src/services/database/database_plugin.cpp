@@ -5,6 +5,7 @@
 
 #include <common/error_code.h>
 #include <common/log.h>
+#include <framework/core/sqlite_table_info.h>
 #include <unistd.h>
 #include <cerrno>
 #include <common/channel_dataset.hpp>
@@ -802,33 +803,40 @@ int32_t DatabasePlugin::HandleQuery(const std::string&, const std::string& req, 
 
 // 将 IBatchReader 读取的所有行转为 JSON
 // 格式：{"columns":[...],"types":[...],"data":[[...],...],"rows":N}
-static std::string BatchReaderToJson(IBatchReader* reader) {
+static int32_t BatchReaderToJson(IBatchReader* reader, std::string& rsp,
+                                 const std::vector<DatabaseResultColumn>& columns = {}) {
+    auto fail = [&](const std::string& message) {
+        rapidjson::Document doc(rapidjson::kObjectType);
+        dataset::Set(doc, "error", message, doc.GetAllocator());
+        rsp = dataset::Encode(doc);
+        return error::INTERNAL_ERROR;
+    };
+    auto binding = BindResultColumns(reader, columns);
+    if (!binding.ok()) return fail(binding.ToString());
     // 通过 IPC 反序列化收集所有 RecordBatch
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches;
-    std::shared_ptr<arrow::Schema> schema;
     const uint8_t* buf = nullptr;
     size_t len = 0;
-
+    if (reader->GetSchema(&buf, &len)) return fail(reader->GetLastError());
+    auto open = [&] {
+        auto owned = arrow::Buffer::FromString(std::string(reinterpret_cast<const char*>(buf), len));
+        return arrow::ipc::RecordBatchStreamReader::Open(std::make_shared<arrow::io::BufferReader>(owned));
+    };
+    auto description = open();
+    if (!description.ok()) return fail(description.status().ToString());
+    auto schema = (*description)->schema();
     while (true) {
         int rc = reader->Next(&buf, &len);
-        if (rc == 1) break;   // 已读完
-        if (rc < 0) break;    // 错误
-
-        auto arrow_buf = arrow::Buffer::Wrap(buf, static_cast<int64_t>(len));
-        auto input = std::make_shared<arrow::io::BufferReader>(arrow_buf);
-        auto stream_result = arrow::ipc::RecordBatchStreamReader::Open(input);
-        if (!stream_result.ok()) break;
-        auto stream_reader = *stream_result;
-        if (!schema) schema = stream_reader->schema();
-
-        std::shared_ptr<arrow::RecordBatch> batch;
-        while (stream_reader->ReadNext(&batch).ok() && batch) {
-            batches.push_back(batch);
+        if (rc == 1) break;
+        if (rc < 0) return fail(reader->GetLastError());
+        auto stream = open();
+        if (!stream.ok()) return fail(stream.status().ToString());
+        while (true) {
+            auto batch = (*stream)->Next();
+            if (!batch.ok()) return fail(batch.status().ToString());
+            if (!*batch) break;
+            batches.push_back(*batch);
         }
-    }
-
-    if (batches.empty() || !schema) {
-        return R"({"columns":[],"types":[],"data":[],"rows":0})";
     }
 
     rapidjson::StringBuffer buf_json;
@@ -892,7 +900,8 @@ static std::string BatchReaderToJson(IBatchReader* reader) {
 
     w.Key("rows"); w.Int64(total_rows);
     w.EndObject();
-    return buf_json.GetString();
+    rsp = buf_json.GetString();
+    return error::OK;
 }
 
 // 按数据库类型对表名加引号转义（防止 SQL 注入）
@@ -1162,7 +1171,8 @@ int32_t DatabasePlugin::HandleDescribe(const std::string&, const std::string& re
         }
         std::unique_ptr<IBatchReader, std::function<void(IBatchReader*)>> guard(
             reader, [](IBatchReader* r) { r->Close(); r->Release(); });
-        rsp = BatchReaderToJson(reader);
+        if (type == "sqlite") return BatchReaderToJson(reader, rsp, SqliteTableInfoColumns());
+        return BatchReaderToJson(reader, rsp);
     }
     return error::OK;
 }
@@ -1202,7 +1212,7 @@ int32_t DatabasePlugin::HandlePreview(const std::string&, const std::string& req
         }
         std::unique_ptr<IBatchReader, std::function<void(IBatchReader*)>> guard(
             reader, [](IBatchReader* r) { r->Close(); r->Release(); });
-        rsp = BatchReaderToJson(reader);
+        return BatchReaderToJson(reader, rsp);
     }
     return error::OK;
 }

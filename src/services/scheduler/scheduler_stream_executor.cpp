@@ -1920,6 +1920,20 @@ static std::string ExtractTableName(const std::string& dest_name) {
     return dest_name;
 }
 
+// Bind only complete aggregate calls in the parsed projection, never aliases or returned column names.
+static std::vector<DatabaseResultColumn> ResultColumns(IDatabaseChannel* source, const SqlStatement& stmt) {
+    std::vector<DatabaseResultColumn> columns;
+    if (std::string_view(source->Category()) != "sqlite") return columns;
+    static const std::regex aggregate(R"((count|avg)\(\s*(\*|[a-z_]\w*)\s*\))", std::regex::icase);
+    for (size_t i = 0; i < stmt.columns.size(); ++i) {
+        std::smatch match;
+        if (!std::regex_match(stmt.columns[i], match, aggregate)) continue;
+        const bool average = ToLowerAscii(match[1].str()) == "avg";
+        columns.push_back({static_cast<int>(i), average ? arrow::float64() : arrow::int64(), average});
+    }
+    return columns;
+}
+
 // BuildQuery: 构建数据库查询语句
 // 将 sql_part 中的第一个 FROM 子句替换为实际表名（支持多段式表名规范化）
 // 子查询中的 FROM 保持原样，不做替换
@@ -2009,6 +2023,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         return json + "}";
     };
     ResultSinkReport fallback;
+    std::string sqlite_read_error;
     fallback.state = "failed";
     fallback.code = "SINK_RESOLVE_FAILED";
     fallback.stage = "sink_resolve";
@@ -2044,7 +2059,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         w.RawValue(result.data(), result.size(), rapidjson::kObjectType);
         if (rc) {
             w.Key("error");
-            w.String(report.code.c_str());
+            w.String(sqlite_read_error.empty() ? report.code.c_str() : sqlite_read_error.c_str());
             w.Key("error_code");
             w.String(report.code.c_str());
             w.Key("error_stage");
@@ -2247,10 +2262,18 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             });
             if (!rc && !reader) rc = EIO;
             if (!rc) {
+                auto binding = BindResultColumns(reader.get(), ResultColumns(database, stmt));
+                if (!binding.ok()) {
+                    sqlite_read_error = binding.ToString();
+                    rc = EINVAL;
+                }
+            }
+            if (!rc) {
                 bind_writer(reader.get());
                 const uint8_t* bytes = nullptr;
                 size_t size = 0;
                 rc = reader->GetSchema(&bytes, &size);
+                if (rc && category == "sqlite") sqlite_read_error = reader->GetLastError();
                 auto decode = [](const uint8_t* data, size_t n) {
                     auto owned = arrow::Buffer::FromString(std::string(reinterpret_cast<const char*>(data), n));
                     return arrow::ipc::RecordBatchStreamReader::Open(std::make_shared<arrow::io::BufferReader>(owned));
@@ -2272,6 +2295,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                     int next = reader->Next(&bytes, &size);
                     if (next == 1) break;
                     if (next) {
+                        if (category == "sqlite") sqlite_read_error = reader->GetLastError();
                         rc = EIO;
                         break;
                     }
@@ -2491,7 +2515,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         auto* dst = dynamic_cast<IDataFrameChannel*>(sink);
         if (!src || !dst) return -1;
         std::string query = BuildQuery(stmt.sources.front(), stmt);
-        return ChannelAdapter::ReadToDataFrame(src, query.c_str(), dst, error);
+        return ChannelAdapter::ReadToDataFrame(src, query.c_str(), dst, error, ResultColumns(src, stmt));
     }
 
     if (source_type == ChannelType::kDatabase && sink_type == ChannelType::kDatabase) {
@@ -2503,7 +2527,7 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         tmp->Open();
 
         std::string query = BuildQuery(stmt.sources.front(), stmt);
-        int rc = ChannelAdapter::ReadToDataFrame(src, query.c_str(), tmp.get(), error);
+        int rc = ChannelAdapter::ReadToDataFrame(src, query.c_str(), tmp.get(), error, ResultColumns(src, stmt));
         if (rc != 0) return rc;
 
         std::string table = ExtractTableName(stmt.dest);
@@ -2583,7 +2607,8 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             tmp_in->Open();
 
             std::string query = BuildQuery(stmt.sources.front(), stmt);
-            int rc = ChannelAdapter::ReadToDataFrame(db_src, query.c_str(), tmp_in.get(), error);
+            int rc = ChannelAdapter::ReadToDataFrame(db_src, query.c_str(), tmp_in.get(), error,
+                                                     ResultColumns(db_src, stmt));
             if (rc != 0) return rc;
 
             stage_input_holder.clear();

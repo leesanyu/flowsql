@@ -9,6 +9,7 @@
 #include <framework/core/filter_expression.h>
 #include <framework/core/sql_parser.h>
 #include <framework/interfaces/idatabase_channel.h>
+#include <framework/interfaces/idatabase_result_binding.h>
 #include <charconv>
 #include <set>
 
@@ -26,7 +27,8 @@ arrow::Result<Stream> OpenStream(const uint8_t* data, size_t size) {
 
 class DatabaseInput {
  public:
-    arrow::Status Open(IDatabaseChannel* source, const std::string& sql) {
+    arrow::Status Open(IDatabaseChannel* source, const std::string& sql,
+                       const std::vector<DatabaseResultColumn>& columns = {}) {
         if (std::string(source->Category()) == "clickhouse") {
             if (source->ExecuteQueryArrow(sql.c_str(), &batches_) || batches_.empty())
                 return arrow::Status::IOError("aggregate_read: ", source->GetLastError());
@@ -37,6 +39,7 @@ class DatabaseInput {
         if (source->CreateReader(sql.c_str(), &raw))
             return arrow::Status::IOError("aggregate_read: ", source->GetLastError());
         reader_.reset(raw);
+        ARROW_RETURN_NOT_OK(BindResultColumns(raw, columns));
         const uint8_t* data;
         size_t size;
         if (raw->GetSchema(&data, &size)) return arrow::Status::IOError("aggregate_read: ", raw->GetLastError());
@@ -62,6 +65,8 @@ class DatabaseInput {
             if (rc == 1) return nullptr;
             if (rc) {
                 std::string issue = reader_->GetLastError();
+                if (issue.find("storage type conflict") != std::string::npos)
+                    return arrow::Status::Invalid("aggregate_bind: ", issue);
                 if (issue == "integer overflow") return arrow::Status::Invalid("aggregate_overflow: ", issue);
                 return arrow::Status::IOError("aggregate_read: ", issue);
             }
@@ -114,12 +119,13 @@ AggregateBatch ReadScalar(DatabaseInput* input, const AggregatePlan& plan, uint6
     ARROW_ASSIGN_OR_RAISE(auto batch, input->Next());
     if (!batch || batch->num_rows() != 1) return arrow::Status::IOError("aggregate_read: missing aggregate row");
     arrow::Int64Builder builder;
-    // SQLite expressions can arrive as text. Only the two proven integral source operations use this conversion.
     if (batch->num_columns() == 2 && !batch->column(1)->IsNull(0))
         return arrow::Status::Invalid("aggregate_bind: SQLite value does not match integer declaration");
     if (batch->column(0)->IsNull(0)) {
         if (!plan.output->field(0)->nullable()) return arrow::Status::Invalid("aggregate_read: unexpected null count");
         ARROW_RETURN_NOT_OK(builder.AppendNull());
+    } else if (batch->column(0)->type_id() == arrow::Type::INT64) {
+        ARROW_RETURN_NOT_OK(builder.Append(static_cast<const arrow::Int64Array&>(*batch->column(0)).Value(0)));
     } else {
         ARROW_ASSIGN_OR_RAISE(auto scalar, batch->column(0)->GetScalar(0));
         auto text = scalar->ToString();
@@ -184,6 +190,7 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
     if (query.filter) CollectFields(*query.filter, &fields);
     auto& plan = execution->plan;
     auto& sql = execution->source_sql;
+    std::vector<DatabaseResultColumn> columns;
     std::string projection;
     for (const auto& field : fields) {
         if (!projection.empty()) projection += ", ";
@@ -192,11 +199,13 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
     if (query.columns.size() == 1 && fields.empty() && !query.filter) {
         ARROW_RETURN_NOT_OK(Bind(stmt, arrow::schema({}), &plan));
         sql = "SELECT COUNT(*)" + from;
+        if (dialect == "sqlite") columns.push_back({0, arrow::int64(), false});
     } else if (dialect == "sqlite" && NonnegativeSum(query)) {
         DatabaseInput metadata;
         ARROW_RETURN_NOT_OK(metadata.Open(source, "SELECT " + projection + from + " LIMIT 0"));
         ARROW_RETURN_NOT_OK(Bind(stmt, metadata.schema, &plan));
         if (plan.input->field(0)->type()->id() == arrow::Type::INT64) {
+            columns = {{0, arrow::int64(), true}, {1, arrow::int64(), true}};
             sql = "SELECT SUM(" + projection + "), MAX(CASE WHEN typeof(" + projection + ") <> 'integer' THEN 1 END)" +
                   from + " WHERE " + projection + " >= " + query.filter->operands[1]->literal.text;
         }
@@ -204,11 +213,15 @@ AggregateBatch ComputeDatabaseAggregation(IDatabaseChannel* source, const SqlSta
     execution->source_computed = !sql.empty();
     const bool check_storage = dialect == "sqlite" && !execution->source_computed && !fields.empty();
     if (check_storage) {
-        for (const auto& field : fields) projection += ", typeof(" + quote(field) + ")";
+        int index = static_cast<int>(fields.size());
+        for (const auto& field : fields) {
+            projection += ", typeof(" + quote(field) + ")";
+            columns.push_back({index++, arrow::utf8(), false});
+        }
     }
     if (!execution->source_computed) sql = "SELECT " + (projection.empty() ? "1" : projection) + from;
     DatabaseInput input;
-    ARROW_RETURN_NOT_OK(input.Open(source, sql));
+    ARROW_RETURN_NOT_OK(input.Open(source, sql, columns));
     if (execution->source_computed) return ReadScalar(&input, plan, budget_bytes);
     ARROW_RETURN_NOT_OK(Bind(stmt, input.schema, &plan));
     auto next = [&]() -> AggregateBatch {

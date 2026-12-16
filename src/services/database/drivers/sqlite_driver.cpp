@@ -4,6 +4,7 @@
 #include "sqlite_driver.h"
 
 #include "../relation_adapters.h"
+#include "sqlite_batch_reader.h"
 
 #include <arrow/api.h>
 #include <arrow/io/memory.h>
@@ -333,7 +334,7 @@ IResultSet* SqliteSession::CreateResultSet(sqlite3_stmt* stmt, std::function<voi
 }
 
 IBatchReader* SqliteSession::CreateBatchReader(IResultSet* result, std::shared_ptr<arrow::Schema> schema) {
-    return new RelationBatchReader(shared_from_this(), result, schema);
+    return new SqliteBatchReader(shared_from_this(), result, static_cast<SqliteResultSet*>(result)->GetStmt(), schema);
 }
 
 // ==================== SqliteBatchWriter 实现 ====================
@@ -474,14 +475,8 @@ std::shared_ptr<arrow::Schema> SqliteSession::InferSchema(IResultSet* result, st
                 type = arrow::utf8();  // SQLite 无原生日期类型，以字符串存储
             // CHAR/VARCHAR/TEXT/CLOB 等均映射为 utf8（默认值）
         } else {
-            // 无声明类型（如表达式列），根据运行时类型推断
-            int runtime_type = sqlite3_column_type(stmt, i);
-            if (runtime_type == SQLITE_INTEGER)
-                type = arrow::int64();
-            else if (runtime_type == SQLITE_FLOAT)
-                type = arrow::float64();
-            else if (runtime_type == SQLITE_BLOB)
-                type = arrow::binary();
+            // Keep unresolved until managed and bound fields are applied, before the first step.
+            type = arrow::null();
         }
         fields.push_back(arrow::field(name ? name : "", type, true,
                                       decimal ? arrow::key_value_metadata({"native_type"}, {"decimal"}) : nullptr));

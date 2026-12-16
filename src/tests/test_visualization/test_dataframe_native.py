@@ -97,6 +97,33 @@ def count_rows(visual, source_id, snapshot):
     return result['rows'][0]['rows']
 
 
+def check_sqlite_types(source, visual):
+    sql = ("SELECT AVG(value) AS latency,'001' AS code,9007199254740993 AS exact "
+           "FROM sqlite.local.samples HAVING COUNT(*) > 0 INTO dataframe.typed")
+    status, executed = call(source, '/scheduler/batch/execute', dict(sql=sql))
+    assert status == 200, executed
+    status, frame = call(source, '/channels/dataframe/preview', dict(name='typed'))
+    assert status == 200 and frame['data'] == [[1.5, '001', 9007199254740993]], frame
+    source_id = dataframe_source(visual, 'dataframe.typed')
+    snapshot = acquire(visual, source_id)
+    assert [field['type'] for field in snapshot['fields']] == ['number', 'string', 'number'], snapshot
+
+    def compute(query):
+        return call(visual, '/api/visualization/compute',
+                    dict(request_id=str(uuid.uuid4()), source_id=source_id, snapshot_id=snapshot['snapshot_id'],
+                         schema_revision=snapshot['schema_revision'], workflow_version='graphic-walker-0.5.3',
+                         workflow=dict(workflow=[dict(type='view', query=[query])]), detail_mode='complete'))
+
+    status, result = compute(dict(op='raw', fields=['f0', 'f1']))
+    assert status == 200 and result['rows'] == [{'f0': 1.5, 'f1': '001'}], result
+    status, result = compute(dict(op='aggregate', groupBy=['f1'], measures=[
+        dict(field='f0', agg='mean', asFieldKey='average')]))
+    assert status == 200 and result['rows'] == [{'f1': '001', 'average': 1.5}], result
+    status, result = compute(dict(op='raw', fields=['f2']))
+    assert status >= 400 and result['code'] == 'UNSUPPORTED_TYPE', result
+    passed('SQLite mean, text codes and unsafe chart integer in one DataFrame snapshot')
+
+
 def main():
     # Default source artifacts and configurations must already describe the data plane.
     for artifact in ('flowsql', 'libflowsql_catalog.so', 'libflowsql_visualization.so', 'exploration/manifest.json'):
@@ -221,6 +248,7 @@ def main():
                              detail_mode='complete'))
             assert rows[0] == 200 and [row['f0'] for row in rows[1]['rows']] == ['alpha', 'beta'], rows
             passed('SQL named output to exploration with raw detail')
+            check_sqlite_types(source_url, visual_url)
 
             # The source process leaving does not invalidate a snapshot already bound to the page.
             status, bound = call(visual_url, '/api/visualization/snapshots/renew',

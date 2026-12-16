@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "npm_basic_result_consumer.h"
+#include <framework/core/sqlite_table_info.h>
 #include <framework/interfaces/idatabase_arrow_write.h>
 #include "npm_result_progress.h"
 #include "npm_result_schema.h"
@@ -530,6 +531,11 @@ int ReadSqliteTableColumns(IDatabaseChannel* channel, std::string_view table, st
         reader->Release();
     };
     std::unique_ptr<IBatchReader, decltype(release)> reader(raw_reader, release);
+    auto binding = BindResultColumns(reader.get(), SqliteTableInfoColumns());
+    if (!binding.ok()) {
+        *error = binding.ToString();
+        return EIO;
+    }
     const uint8_t* data = nullptr;
     size_t size = 0;
     while (true) {
@@ -556,8 +562,8 @@ int ReadSqliteTableColumns(IDatabaseChannel* channel, std::string_view table, st
             if (!batch) break;
             const auto names = std::dynamic_pointer_cast<arrow::StringArray>(batch->GetColumnByName("name"));
             const auto types = std::dynamic_pointer_cast<arrow::StringArray>(batch->GetColumnByName("type"));
-            const auto not_nulls = std::dynamic_pointer_cast<arrow::StringArray>(batch->GetColumnByName("notnull"));
-            const auto primary_keys = std::dynamic_pointer_cast<arrow::StringArray>(batch->GetColumnByName("pk"));
+            const auto not_nulls = std::dynamic_pointer_cast<arrow::Int64Array>(batch->GetColumnByName("notnull"));
+            const auto primary_keys = std::dynamic_pointer_cast<arrow::Int64Array>(batch->GetColumnByName("pk"));
             if (!names || !types || !not_nulls || !primary_keys) {
                 *error = "unexpected SQLite table_info result schema";
                 return EIO;
@@ -572,13 +578,8 @@ int ReadSqliteTableColumns(IDatabaseChannel* channel, std::string_view table, st
                 column.type = types->GetString(row);
                 std::transform(column.type.begin(), column.type.end(), column.type.begin(),
                                [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
-                try {
-                    column.not_null = std::stoi(not_nulls->GetString(row)) != 0;
-                    column.primary_key_position = std::stoi(primary_keys->GetString(row));
-                } catch (const std::exception&) {
-                    *error = "invalid SQLite table_info integer";
-                    return EIO;
-                }
+                column.not_null = not_nulls->Value(row) != 0;
+                column.primary_key_position = static_cast<int>(primary_keys->Value(row));
                 columns->push_back(std::move(column));
             }
         }
@@ -1284,8 +1285,11 @@ class NpmDatabaseResultConsumerFactory final : public INpmResultConsumerFactory 
     int PurgeOneBatch(IDatabasePreparedCommand* commands) {
         StringRows runs;
         std::string error;
+        const std::string cursor_sql =
+            backend_ == DatabaseBackend::kSqlite ? "purge_cursor" : "coalesce(purge_cursor,'')";
         const std::string eligible =
-            "SELECT run_id,status,coalesce(purge_cursor,'') FROM npm_result_runs WHERE status='purging' OR "
+            "SELECT run_id,status," + cursor_sql +
+            " FROM npm_result_runs WHERE status='purging' OR "
             "(status IN ('completed','incomplete') AND expires_at_ns IS NOT NULL AND expires_at_ns<=" +
             NowExpression(backend_) + ") ORDER BY started_at_ns,run_id LIMIT 1";
         if (ReadStringRows(channel_, backend_, eligible, 3, &runs, &error) != 0) return EIO;

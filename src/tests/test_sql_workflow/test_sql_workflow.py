@@ -268,8 +268,120 @@ def discovery(rt):
     print('PASS G1/G2: real directories, lazy metadata, activation and execution entry contracts', flush=True)
 
 
+def check_sqlite_metadata(rt):
+    source = dict(type='sqlite', name='work', table='requests')
+    info = rt.ok('/api/channels/database/describe', source)
+    assert [row[1] for row in info['data']] == ['ts', 'app', 'ms'], info
+    assert all(row[4] is None for row in info['data']), info
+    with sqlite3.connect(rt.root / 'work.db') as db:
+        db.execute('CREATE TABLE typed_empty(id INTEGER, value REAL)')
+        db.execute('CREATE VIEW unknown_value AS SELECT NULL AS missing')
+    empty = rt.ok('/api/channels/database/preview', dict(source, table='typed_empty'))
+    assert empty['rows'] == 0 and empty['types'] == ['int64', 'double'], empty
+    status, error = call(rt.web, '/api/channels/database/preview', dict(source, table='unknown_value'))
+    assert status >= 400 and 'missing' in str(error) and 'all NULL' in str(error), (status, error)
+    print('PASS: SQLite metadata, empty typed relation and unresolved preview', flush=True)
+
+
+def typed_result(rt, sql, mode, location):
+    result = rt.ok('/api/tasks/batch/execute', dict(mode='sync', sql_text=sql))
+    assert result['status'] == 'completed', (sql, result)
+    identity = dict(task_id=result['task_id'], result_id=result['results'][0]['result_id'])
+    manifest = rt.ok('/api/tasks/results/describe', identity)
+    basis = manifest['basis']
+    assert (basis['query_mode'], basis['execution_location']) == (mode, location), basis
+    fields = manifest['datasets'][0]['fields']
+    page = rt.ok('/api/tasks/results/read', dict(identity, dataset_id='primary'))
+    rows = [[cell['value'] if cell is not None else None for cell in row] for row in page['rows']]
+    return fields, rows
+
+
+def check_sqlite_binding(rt):
+    fields, rows = typed_result(rt, 'SELECT COUNT(*) AS n, AVG(ms) AS latency FROM sqlite.work.requests '
+                               'WHERE ms > 100 GROUP BY app HAVING COUNT(*) > 0', 'native_sql', 'source')
+    assert rows == [] and [(f['arrow_type'], f['nullable']) for f in fields] == [
+        ('int64', False), ('double', True)], fields
+    fields, rows = typed_result(rt, 'SELECT SUM(value) FROM sqlite.work.samples WHERE value >= 7',
+                                'finite_aggregation', 'source')
+    assert rows == [[None]] and fields[0]['arrow_type'] == 'int64', (fields, rows)
+    print('PASS: bound native COUNT/AVG and nullable source SUM with an empty input', flush=True)
+
+
+def check_sqlite_failures(rt):
+    with sqlite3.connect(rt.root / 'work.db') as db:
+        db.execute('CREATE TABLE mixed(v)')
+        db.executemany('INSERT INTO mixed VALUES(?)', [(i,) for i in range(1024)] + [('001',)])
+        db.execute('CREATE TABLE invalid_integer(v INTEGER)')
+        db.execute("INSERT INTO invalid_integer VALUES(1),('bad')")
+    target = ' INTO dataframe.keep_value'
+    initial = rt.ok('/api/tasks/batch/execute', dict(mode='sync',
+                    sql_text='SELECT ms FROM sqlite.work.requests WHERE ms = 10' + target))
+    assert initial['status'] == 'completed', initial
+    for query, reason in [
+        ('SELECT ms+1 AS next_ms FROM sqlite.work.requests WHERE 0', 'column 1 (next_ms): unknown type: empty result'),
+        ('SELECT NULL AS missing FROM sqlite.work.requests', 'column 1 (missing): unknown type: all NULL'),
+        ('SELECT v FROM sqlite.work.mixed ORDER BY rowid', 'column 1 (v): storage type conflict'),
+        ('SELECT SUM(v) FROM sqlite.work.invalid_integer WHERE v >= 0', 'aggregate_bind'),
+        ('SELECT SUM(v) FROM sqlite.work.invalid_integer', 'aggregate_bind'),
+    ]:
+        failed = rt.ok('/api/tasks/batch/execute', dict(mode='sync', sql_text=query + target))
+        saved = rt.ok('/api/tasks/result', dict(task_id=failed['task_id']))
+        for response in (failed, saved):
+            assert response['status'] == 'failed' and reason in response['error'], (query, response)
+            assert not response.get('results'), response
+        assert preview(rt, 'keep_value') == [{'ms': 10}]
+    print('PASS: SQLite read failures preserve the previous target and report the conflicting column', flush=True)
+
+
+def check_sqlite_calculations(rt):
+    typed_result(rt, 'SELECT * FROM sqlite.work.requests INTO dataframe.details', 'native_sql', 'source')
+    for source, having, mode, location, name in [
+        ('sqlite.work.requests', '', 'finite_aggregation', 'local', 'local_mean'),
+        ('sqlite.work.requests', ' HAVING COUNT(*) > 0', 'native_sql', 'source', 'source_mean'),
+        ('dataframe.details', '', 'finite_aggregation', 'local', 'frame_mean'),
+    ]:
+        sql = (f'SELECT app, AVG(ms) AS latency FROM {source} WHERE ms >= 10 GROUP BY app'
+               f'{having} INTO dataframe.{name}')
+        fields, rows = typed_result(rt, sql, mode, location)
+        assert fields[1]['arrow_type'] == 'double' and rows == [['a', '15']], (fields, rows)
+        assert preview(rt, name) == [{'app': 'a', 'latency': 15.0}]
+        fields, rows = typed_result(rt, f'SELECT SUM(latency) AS total FROM dataframe.{name}',
+                                    'finite_aggregation', 'local')
+        assert fields[0]['arrow_type'] == 'double' and rows == [['15']], (fields, rows)
+    fields, rows = typed_result(rt, "SELECT ms+1 AS next_ms, '001' AS code, 9007199254740993 AS exact "
+                                "FROM sqlite.work.requests WHERE ms = 10", 'native_sql', 'source')
+    assert [f['arrow_type'] for f in fields] == ['int64', 'string', 'int64'], fields
+    assert rows == [['11', '001', '9007199254740993']], rows
+    print('PASS: source, local and explicit DataFrame averages feed SUM and preserve typed details', flush=True)
+
+
+def check_sqlite_baseliner(rt):
+    with sqlite3.connect(rt.root / 'work.db') as db:
+        db.execute('CREATE TABLE measurements(id INTEGER, t INTEGER, ms INTEGER)')
+        db.executemany('INSERT INTO measurements VALUES(1,?,?)',
+                       [(t, ms + t % 3) for t in range(40) for ms in (10, 20)])
+    fields, rows = typed_result(rt, 'SELECT id,t,AVG(ms) AS v FROM sqlite.work.measurements GROUP BY id,t '
+                                'HAVING COUNT(*) > 0 INTO dataframe.means', 'native_sql', 'source')
+    assert len(rows) == 40 and fields[2]['arrow_type'] == 'double', fields
+    sql = json.loads(block('E04'))['body']['sql_text']
+    sql = (sql.replace('dataframe.series', 'dataframe.means').replace('"id":"uint64"', '"id":"int64"')
+           .replace('workflow-baseline', 'means-baseline').replace('workflow_models', 'mean_models')
+           .replace('workflow_baseline', 'mean_baseline'))
+    result = rt.ok('/api/tasks/batch/execute', dict(sql_text=sql, mode='sync'))
+    assert result['status'] == 'completed', result
+    with sqlite3.connect(rt.root / 'work.db') as db:
+        observed = db.execute("SELECT target_bucket,observed FROM mean_baseline "
+                              "WHERE result_kind='evaluation' ORDER BY target_bucket").fetchall()
+    assert observed == [(t, 15.0 + t % 3) for t in range(40)], observed
+    print('PASS: numeric baseliner consumes all 40 SQLite averages', flush=True)
+
+
 def finite(rt):
     rt.ok('/api/operators/activate', {'name': 'builtin.passthrough'})
+    check_sqlite_metadata(rt)
+    check_sqlite_binding(rt)
+    check_sqlite_failures(rt)
+    check_sqlite_calculations(rt)
     rt.upload('libflowsql_npm_basic.so')
     rt.upload('libflowsql_baseliner.so')
     request(rt, 'E01')
@@ -297,7 +409,8 @@ def finite(rt):
     session = preview(rt, 'dns_session')
     assert len(session) == 1, session
     assert session[0]['packets_ab'] == session[0]['packets_ba'] == 1, session
-    request(rt, 'E03-DNS', LABEL_REF=published['exact_reference'])
+    dns = request(rt, 'E03-DNS', LABEL_REF=published['exact_reference'])
+    assert dns['status'] == 'completed', dns
     request(rt, 'E03-RUN')
     runs = preview(rt, 'dns_runs')
     assert len(runs) == 1 and runs[0]['status'] == 'completed', runs
@@ -324,6 +437,7 @@ def finite(rt):
     assert max(r['target_bucket'] for r in forecasts) == 41
     models = preview(rt, 'workflow_models')
     assert models and all(row['config_hash'] for row in models), models
+    check_sqlite_baseliner(rt)
     print('PASS G3: E01-E04 document requests and deterministic output contracts', flush=True)
 
 

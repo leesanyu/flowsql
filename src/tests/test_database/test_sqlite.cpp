@@ -1,10 +1,5 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 // test_sqlite.cpp — SQLite 驱动独立测试套件
 //
@@ -736,6 +731,8 @@ void test_quote_identifier_injection() {
 // ============================================================
 // main
 // ============================================================
+void TestSqliteResults();
+
 int main() {
     printf("=== FlowSQL SQLite Driver Tests ===\n\n");
 
@@ -746,6 +743,7 @@ int main() {
     test_transaction_commit();
     test_transaction_rollback();
     test_batch_reader();
+    TestSqliteResults();
     test_batch_writer();
     test_batch_writer_append();
     test_connection_pool_reuse();

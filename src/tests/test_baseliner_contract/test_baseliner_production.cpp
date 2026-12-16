@@ -25,6 +25,7 @@
 #include <services/database/database_plugin.h>
 #include <tests/common/test_environment.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #pragma GCC diagnostic push
@@ -393,6 +394,10 @@ void QueryOwnership() {
      public:
         Reader() {
             auto schema = arrow::schema({arrow::field("s", arrow::utf8()), arrow::field("v", arrow::int64())});
+            auto description = arrow::io::BufferOutputStream::Create().ValueOrDie();
+            auto schema_writer = arrow::ipc::MakeStreamWriter(description, schema).ValueOrDie();
+            assert(schema_writer->Close().ok());
+            schema_ipc = description->Finish().ValueOrDie();
             for (int i = 0; i < 2; ++i) {
                 arrow::StringBuilder s;
                 arrow::Int64Builder v;
@@ -406,7 +411,11 @@ void QueryOwnership() {
                 buffers.emplace_back(b->data(), b->data() + b->size());
             }
         }
-        int GetSchema(const uint8_t**, size_t*) override { return -1; }
+        int GetSchema(const uint8_t** data, size_t* size) override {
+            *data = schema_ipc->data();
+            *size = schema_ipc->size();
+            return 0;
+        }
         int Next(const uint8_t** data, size_t* size) override {
             if (index) std::fill(buffers[index - 1].begin(), buffers[index - 1].end(), 0);
             if (index == buffers.size()) return 1;
@@ -420,6 +429,7 @@ void QueryOwnership() {
         }
         const char* GetLastError() override { return ""; }
         void Release() override { delete this; }
+        std::shared_ptr<arrow::Buffer> schema_ipc;
         std::vector<std::vector<uint8_t>> buffers;
         size_t index = 0;
     };
@@ -478,9 +488,11 @@ struct Environment {
         std::string pcap = "db_path=" + root + "/pcap.db",
                     stream = "config_file=" + root + "/stream.yml;db_path=" + root + "/stream.db";
         std::string config = "db_path=" + root + "/config.db";
+        const std::string scheduler = "result_dir=" + root + "/task-results";
         const std::string host_options = "operator_db_path=" + root + "/operators.db;upload_dir=" + root + "/plugins";
-        const char* opts[] = {options.c_str(), nullptr, catalog.c_str(), npi.c_str(),    pcap.c_str(),        nullptr,
-                              stream.c_str(),  nullptr, nullptr,         config.c_str(), host_options.c_str()};
+        const char* opts[] = {options.c_str(), nullptr,           catalog.c_str(),     npi.c_str(),
+                              pcap.c_str(),    scheduler.c_str(), stream.c_str(),      nullptr,
+                              nullptr,         config.c_str(),    host_options.c_str()};
         // Database Option logs its options; suppress configuration values in test output.
         int saved = dup(STDOUT_FILENO);
         FILE* quiet = fopen("/dev/null", "w");
@@ -573,7 +585,8 @@ void Run(const Case& c, bool restarted) {
               "committed row count");
         return;
     }
-    const auto id = c.key + (restarted ? "-restart" : "-first");
+    auto id = c.key + (restarted ? "-restart" : "-first");
+    std::replace(id.begin(), id.end(), '.', '_');
     Call("/scheduler/batch/submit", Json({{"runtime_task_id", id}, {"sql_text", sql}}));
     const auto body = Json({{"runtime_task_id", id}});
     bool ready = false;
