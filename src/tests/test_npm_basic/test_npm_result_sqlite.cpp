@@ -5,9 +5,11 @@
 #include <arrow/array/concatenate.h>
 #include <arrow/io/memory.h>
 #include <arrow/ipc/reader.h>
+#include <framework/interfaces/imanaged_dataset.h>
 #include <rapidjson/document.h>
 #include <sqlite3.h>
 #include <unistd.h>
+#include <common/loader.hpp>
 
 #include <cassert>
 #include <cerrno>
@@ -34,6 +36,8 @@
 #include <operators/npm_basic/output/npm_basic_result_encoder.h>
 #include <operators/npm_basic/output/npm_result_router.h>
 #include <services/database/database_plugin.h>
+
+#include "managed_readback.h"
 
 namespace {
 int PublishForRun(flowsql::npm::INpmFamilyProgressConsumer* publisher, const flowsql::npm::NpmResultContext& context,
@@ -137,8 +141,15 @@ std::shared_ptr<arrow::RecordBatch> HttpRows(bool save, std::string_view query) 
 }
 
 // Simulate a lost acknowledgement after the real commit. The writer must not retry or publish position 2.
-class LostPublicationAck final : public IDatabaseChannel, public IDatabasePreparedCommand {
+class LostPublicationAck final : public flowsql::IManagedDatasetRegistry,
+                                 public IDatabaseChannel,
+                                 public IDatabasePreparedCommand {
  public:
+    int DeclareManaged(const std::string& producer, const std::vector<std::string>& relations,
+                       flowsql::DataSemanticsError* error) override {
+        return dynamic_cast<flowsql::IManagedDatasetRegistry*>(channel_)->DeclareManaged(producer, relations, error);
+    }
+
     explicit LostPublicationAck(IDatabaseChannel* channel)
         : channel_(channel), commands_(dynamic_cast<IDatabasePreparedCommand*>(channel)) {}
     const char* Category() override { return channel_->Category(); }
@@ -410,10 +421,10 @@ std::vector<std::pair<NpmEntityDescriptor, std::shared_ptr<arrow::RecordBatch>>>
 }
 
 void AssertTypedReadback(const std::vector<std::shared_ptr<arrow::RecordBatch>>& actual,
-                         const arrow::RecordBatch& expected) {
+                         const arrow::RecordBatch& expected, const std::string& entity) {
     int64_t offset = 0;
     for (const auto& batch : actual) {
-        assert(batch->schema()->metadata()->Equals(*expected.schema()->metadata()));
+        flowsql::test::AssertHistoryMetadata(*batch->schema(), *expected.schema(), entity);
         for (int column = 0; column < expected.num_columns(); ++column) {
             const auto& field = expected.schema()->field(column);
             const int index = batch->schema()->GetFieldIndex(field->name());
@@ -442,9 +453,15 @@ int main(int argc, char** argv) {
     const std::string path = "/tmp/flowsql_npm_result_sqlite_" + std::to_string(getpid()) + ".db";
     RemoveSqliteFiles(path);
 
+    auto* loader = flowsql::PluginLoader::Single();
+    const char* libraries[] = {NPM_METADATA_PATH};
+    assert(!loader->Load(libraries, 1) && !loader->StartAll());
+    struct Owner {
+        ~Owner() { flowsql::PluginLoader::Single()->Unload(); }
+    } owner;
     DatabasePlugin plugin;
     assert(plugin.Option(("type=sqlite;name=result;path=" + path).c_str()) == 0);
-    assert(plugin.Load(nullptr) == 0);
+    assert(plugin.Load(loader) == 0);
     assert(plugin.Start() == 0);
     auto channel = plugin.AcquireChannel("sqlite", "result");
     assert(channel && channel->IsOpened() && channel->IsConnected());
@@ -547,7 +564,7 @@ int main(int argc, char** argv) {
                 assert(index >= 0 && actual->schema()->field(index)->Equals(*entity.schema->field(i), true));
                 assert(actual->column(index)->Equals(expected->column(i)));
             }
-            assert(actual->schema()->metadata()->Equals(*entity.schema->metadata()));
+            flowsql::test::AssertHistoryMetadata(*actual->schema(), *entity.schema, entity.entity_id);
             const auto address = entity.schema->GetFieldByName("a_ip") ? "a_ip" : "src_ip";
             const auto type = entity.schema->GetFieldByName(address)->type()->id();
             const auto table = "npm_" + entity.entity_id + "_data";
@@ -590,7 +607,7 @@ int main(int argc, char** argv) {
                 auto stream = arrow::ipc::RecordBatchStreamReader::Open(input).ValueOrDie();
                 while (auto batch = stream->Next().ValueOrDie()) actual.push_back(std::move(batch));
             }
-            AssertTypedReadback(actual, *rows);
+            AssertTypedReadback(actual, *rows, entity.entity_id);
         }
         assert(budget->Usage().pending_output_bytes == 0);
     }

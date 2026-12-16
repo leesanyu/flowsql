@@ -3,6 +3,7 @@
 
 #include "database_channel.h"
 #include "atomic_target.h"
+#include "managed_dataset.h"
 #include "published_source.h"
 
 #include "arrow_adapters.h"
@@ -154,6 +155,16 @@ int DatabaseChannel::CreateSnapshotSession(const DatabaseSnapshotOptions& option
     }
     *output = std::make_shared<SnapshotLease>(std::move(session));
     return 0;
+}
+
+int DatabaseChannel::DeclareManaged(const std::string& producer, const std::vector<std::string>& relations,
+                                    DataSemanticsError* error) {
+    auto session = session_factory_();
+    if (!session) {
+        *error = {"SOURCE_UNAVAILABLE", "cannot open managed registration session", ""};
+        return -1;
+    }
+    return session->managed_source->Declare(*session, producer, relations, error);
 }
 
 int DatabaseChannel::CreatePublishedProgressReader(const DatabaseSnapshotOptions& options,

@@ -121,7 +121,7 @@ target_compile_definitions(test_native_deploy_config PRIVATE
     FLOWSQL_NPI_PROTOCOLS_OUTPUT_PATH="${CMAKE_BINARY_DIR}/output/config/protocols.yml"
 )
 target_compile_options(test_native_deploy_config PRIVATE -UNDEBUG)
-add_dependencies(test_native_deploy_config flowsql flowsql_npm_basic flowsql_config_channel)
+add_dependencies(test_native_deploy_config flowsql flowsql_npm_metadata flowsql_npm_basic flowsql_config_channel)
 if(TARGET flowsql_flow_labeling)
     add_dependencies(test_native_deploy_config flowsql_flow_labeling)
     target_compile_definitions(test_native_deploy_config PRIVATE FLOWSQL_FLOW_LABELING_BUILT=1)
@@ -153,6 +153,7 @@ add_dependencies(test_docker_deploy_config
     flowsql_catalog
     flowsql_binaddon
     flowsql_database
+    flowsql_npm_metadata
     flowsql_npi
     flowsql_npm_basic
     flowsql_pcapfile

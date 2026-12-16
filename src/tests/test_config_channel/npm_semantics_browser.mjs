@@ -39,10 +39,23 @@ async function seedCompleteDictionary(locator, before, edits, name) {
   })
 }
 
+const activeDialog = "[...document.querySelectorAll('.ui-detail-dialog')].find(e => e.getBoundingClientRect().width > 0)"
+async function openDetails(trigger) {
+  assert.equal(await ev(`(${trigger}).getAttribute('aria-expanded')`), 'false')
+  await mouse(trigger)
+  await wait(() => ev(`(${trigger}).getAttribute('aria-expanded') === "true" && !!(${activeDialog})`), 'open details')
+}
+async function closeDetails() {
+  await mouse(`(${activeDialog}).querySelector('.el-dialog__headerbtn')`)
+  await wait(() => ev(`!(${activeDialog})`), 'close details')
+}
+
 async function checkEditors(document) {
-  await ev('document.querySelector("[data-testid=object-semantics]").open=true')
+  await openDetails("document.querySelector('[data-testid=object-semantics] button')")
   for (const key of ['identity_fields','revision_field','time_fields','limitations'])
     assert.equal(await ev('document.querySelector('+JSON.stringify('[data-entity-semantic="'+key+'"] .semantic-value')+').dataset.semanticState'),document.entity[key].state)
+  assert.ok(await ev(`(${activeDialog}).querySelector('[data-entity-semantic="limitations"]').innerText.includes('采集截断')`))
+  await closeDetails()
   assert.equal(await ev('document.querySelectorAll("[data-field-semantics]").length'),document.fields.length)
   const groups = await ev(`(()=>{const p=document.querySelector('[data-testid=channel-description]');return [...p.querySelectorAll('.description-editor')].map(e=>{const r=e.getBoundingClientRect();return {label:e.querySelector('textarea').getAttribute('aria-label'),notes:[...e.querySelectorAll('.supplement')].map(n=>n.textContent),bordered:parseFloat(getComputedStyle(e).borderTopWidth)>0&&parseFloat(getComputedStyle(e).borderBottomWidth)>0,contained:[...e.querySelectorAll('textarea,.supplement')].every(n=>{const b=n.getBoundingClientRect();return b.x>=r.x&&b.right<=r.right+1&&b.y>=r.y&&b.bottom<=r.bottom+1})}})})()`)
   const expected = [
@@ -104,7 +117,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   assert.equal(await ev(`document.querySelector('[aria-label="observed_at 字段说明"]').closest('.description-editor').querySelector('.supplement')?.textContent?.startsWith('时间含义：') || false`), false, 'time meaning already in field body is not repeated')
   const page = await body()
-  for (const value of ['NULL', 'run_id', 'RCODE', '采集截断']) assert.ok(page.includes(value), value)
+  for (const value of ['NULL', 'run_id', 'RCODE']) assert.ok(page.includes(value), value)
   assert.equal(await ev('document.documentElement.scrollWidth>innerWidth+1'), false)
   const reads = await ev('window.__requests')
   assert.equal(reads.filter(r => /database\/preview|batch\/execute|stream\/execute/.test(r.url)).length, 0)
@@ -126,12 +139,12 @@ try {
   await checkKnownTimes(['observed_at', 'query_at_ns'])
   assert.equal(await ev(`!!document.querySelector('[aria-label="response_at_ns 时间类型"],[aria-label="response_at_ns 单位"],[aria-label="response_at_ns 时间单位"]')`), false)
   assert.equal(await ev(`document.querySelector('[data-description-field="response_at_ns"] .field-time').innerText`), '当前时间定义暂不支持编辑')
-  assert.equal(await ev(`document.querySelector('[data-description-field="response_at_ns"]').nextElementSibling.querySelector('details').open`), false)
-  await mouse(`document.querySelector('[data-description-field="response_at_ns"]').nextElementSibling.querySelector('summary')`)
-  assert.equal(await ev(`document.querySelector('[data-description-field="response_at_ns"]').nextElementSibling.querySelector('details p').textContent`), '时间点；单位：minute；基准：custom epoch；时区：UTC')
+  await openDetails(`document.querySelector('[data-description-field="response_at_ns"]').nextElementSibling.querySelector('button[aria-label="查看时间定义"]')`)
+  assert.equal(await ev(`(${activeDialog}).querySelector('.ui-detail-body p').textContent`), '时间点；单位：minute；基准：custom epoch；时区：UTC')
   if (fresh.basis.dictionary_ref)
     assert.deepEqual((await api('resolve', { exact_reference: fresh.basis.dictionary_ref })).document, fresh.description.document, 'original precise dictionary remains unchanged')
   await writeFile(evidence + '/browser-imported-time.png', Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await closeDetails()
   const listBefore=await api('list',{})
   await set('对象说明','不应进入下载的未保存草稿')
   const file=await download(()=>click('下载 JSON'))

@@ -7,6 +7,7 @@ services:
     # The directory must be 0700 on a POSIX filesystem; 9p/DrvFs mounts (e.g. /mnt/d) cannot be.
     option: '{"host":"127.0.0.1","port":18910,"static_dir":"exploration","semantics_upstream":"http://127.0.0.1:18803","dataframe_upstream":"http://127.0.0.1:18803","dataframe_shared_dir":"/var/tmp/flowsql/exploration-shared"}'
     plugins:
+      - name: libflowsql_npm_metadata.so
       - name: libflowsql_database.so
         option: "config_file=config/flowsql.yml"
       - name: libflowsql_visualization.so

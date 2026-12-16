@@ -11,6 +11,7 @@
 #include "drivers/mysql_driver.h"
 #include "drivers/postgres_driver.h"
 #include "drivers/sqlite_driver.h"
+#include "managed_dataset.h"
 #include "metadata_deadline.h"
 
 namespace flowsql::database {
@@ -60,6 +61,83 @@ void Gap(Value& gaps, const std::string& path, Alloc& a) {
     gaps.PushBack(gap, a);
 }
 }  // namespace
+int InspectPhysical(PhysicalRelation* physical, const std::string& path, const ManagedCatalogQuery& run,
+                    DataSemanticsError* error) {
+    auto& relation = physical->relation;
+    const auto& type = relation.dialect;
+    const auto& database = relation.database;
+    const auto& schema = relation.schema;
+    const auto& table = relation.name;
+    auto& native_identity = relation.identity;
+    auto& columns = physical->columns;
+    auto& identity_known = physical->identity_known;
+    if (type == "sqlite") {
+        ExplorationResult object;
+        if (run("SELECT rootpage,sql,name FROM main.sqlite_schema WHERE type IN ('table','view') AND name=? COLLATE "
+                "NOCASE",
+                {table}, &object))
+            return -1;
+        if (object.rows.empty()) return Fail(error, "NOT_FOUND", "table not found");
+        relation.name = Cell(object.rows[0][2]);
+        struct stat st {};
+        if (stat(path.c_str(), &st) == 0)
+            native_identity = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":";
+        native_identity += Cell(object.rows[0][0]) + ":" + Cell(object.rows[0][1]);
+        if (run("SELECT name,type,CASE WHEN \"notnull\"=1 THEN 'NO' ELSE 'YES' END,pk FROM pragma_table_xinfo(?, "
+                "'main') ORDER BY cid",
+                {table}, &columns))
+            return -1;
+        ExplorationResult primary;
+        if (run("SELECT wr,strict,(SELECT count(*) FROM pragma_index_list(?, 'main') WHERE origin='pk') FROM "
+                "pragma_table_list WHERE schema='main' AND name=?",
+                {table, table}, &primary))
+            return -1;
+        if (primary.rows.size() != 1) return Fail(error, "SOURCE_UNAVAILABLE", "table metadata unavailable");
+        const bool strict_primary = Cell(primary.rows[0][0]) == "1" || Cell(primary.rows[0][1]) == "1";
+        const bool rowid_alias = Cell(primary.rows[0][2]) == "0";
+        for (auto& row : columns.rows)
+            if (Cell(row[3]) != "0" && (strict_primary || rowid_alias)) row[2] = std::string("NO");
+    } else if (type == "mysql") {
+        if (run("SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? "
+                "AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
+                {database, table}, &columns))
+            return -1;
+    } else if (type == "postgres") {
+        if (run("SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),CASE WHEN a.attnotnull OR "
+                "t.typnotnull THEN 'NO' ELSE 'YES' END,d.oid::text||':'||c.oid::text "
+                "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON a.attrelid=c.oid JOIN "
+                "pg_catalog.pg_namespace n ON c.relnamespace=n.oid JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
+                "JOIN pg_catalog.pg_database d ON d.datname=current_database() WHERE n.nspname=? AND c.relname=? "
+                "AND c.relkind IN ('r','p','v') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
+                {schema, table}, &columns))
+            return -1;
+        if (!columns.rows.empty()) {
+            native_identity = Cell(columns.rows[0][3]);
+            identity_known = true;
+        }
+    } else {
+        ExplorationResult object;
+        if (run("SELECT toString(uuid) FROM system.tables WHERE database=? AND name=?", {database, table}, &object))
+            return -1;
+        if (object.rows.empty()) return Fail(error, "NOT_FOUND", "table not found");
+        native_identity = Cell(object.rows[0][0]);
+        identity_known = native_identity != "00000000-0000-0000-0000-000000000000";
+        if (run("SELECT name,type,if(startsWith(type,'Nullable(') OR "
+                "startsWith(type,'LowCardinality(Nullable('),'YES','NO') FROM system.columns WHERE database=? AND "
+                "table=? ORDER BY position",
+                {database, table}, &columns))
+            return -1;
+    }
+    if (columns.rows.empty()) return Fail(error, "NOT_FOUND", "table not found or catalog access denied");
+    std::string shape = native_identity;
+    for (const auto& row : columns.rows) {
+        relation.fields.push_back({Cell(row.at(0)), Cell(row.at(1))});
+        shape += '\0' + Cell(row.at(0)) + '\0' + Cell(row.at(1)) + '\0' + Cell(row.at(2));
+    }
+    physical->signature = dataset::Hash(shape);
+    return 0;
+}
+
 int DatabasePlugin::Describe(const ChannelDatasetRequest& request, ChannelDatasetSnapshot* out,
                              DataSemanticsError* error) {
     using namespace dataset;
@@ -111,96 +189,20 @@ int DatabasePlugin::Describe(const ChannelDatasetRequest& request, ChannelDatase
         auto* factory = dynamic_cast<IDbSessionFactoryProvider*>(driver.get());
         auto session = factory ? factory->CreateSession() : nullptr;
         auto query = std::dynamic_pointer_cast<IDatabaseExplorationSession>(session);
-        auto* snapshot = dynamic_cast<IDbSnapshotSession*>(session.get());
-        if (!query || !snapshot || MetadataIoNow() >= deadline)
-            return Fail(error, MetadataIoNow() >= deadline ? "SOURCE_TIMEOUT" : "SOURCE_UNAVAILABLE",
-                        "metadata session unavailable");
-        DatabaseSnapshotOptions options;
-        options.consistent_transaction = type != "clickhouse";
-        options.operation_timeout_ms = static_cast<uint32_t>(deadline - MetadataIoNow());
-        if (snapshot->BeginSnapshot(options))
-            return Fail(error, MetadataIoNow() >= deadline ? "SOURCE_TIMEOUT" : "SOURCE_UNAVAILABLE",
-                        "read-only metadata session failed");
+        if (!query || MetadataIoNow() >= deadline)
+            return Fail(error, "SOURCE_UNAVAILABLE", "metadata session unavailable");
         QueryBudget budget(query, deadline);
-        auto run = [&](const std::string& sql, const std::vector<std::string>& values, ExplorationResult* result) {
-            std::vector<DatabaseParameter> params;
-            for (const auto& value : values) {
-                DatabaseParameter p;
-                p.kind = DatabaseParameterKind::kString;
-                p.data = value.data();
-                p.size = value.size();
-                params.push_back(p);
-            }
-            if (MetadataIoNow() >= deadline ||
-                query->Query(sql.c_str(), params.data(), params.size(), 65536, 8 * 1024 * 1024, result)) {
-                const auto e = query->QueryError();
-                return Fail(error,
-                            MetadataIoNow() >= deadline || e == "TIMEOUT" ? "SOURCE_TIMEOUT"
-                            : e == "RESULT_LIMIT"                         ? "LIMIT_EXCEEDED"
-                                                                          : "SOURCE_UNAVAILABLE",
-                            "metadata catalog query failed");
-            }
-            return 0;
-        };
-        ExplorationResult columns;
-        std::string native_identity;
-        bool identity_known = false;
-        if (type == "sqlite") {
-            ExplorationResult object;
-            if (run("SELECT rootpage,sql FROM main.sqlite_schema WHERE type IN ('table','view') AND name=?", {table},
-                    &object))
-                return -1;
-            if (object.rows.empty()) return Fail(error, "NOT_FOUND", "table not found");
-            struct stat st {};
-            if (stat(Param(config, "path").c_str(), &st) == 0)
-                native_identity = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":";
-            native_identity += Cell(object.rows[0][0]) + ":" + Cell(object.rows[0][1]);
-            if (run("SELECT name,type,CASE WHEN \"notnull\"=1 THEN 'NO' ELSE 'YES' END,pk FROM pragma_table_xinfo(?, "
-                    "'main') ORDER BY cid",
-                    {table}, &columns))
-                return -1;
-            ExplorationResult primary;
-            if (run("SELECT wr,strict,(SELECT count(*) FROM pragma_index_list(?, 'main') WHERE origin='pk') FROM "
-                    "pragma_table_list WHERE schema='main' AND name=?",
-                    {table, table}, &primary))
-                return -1;
-            if (primary.rows.size() != 1) return Fail(error, "SOURCE_UNAVAILABLE", "table metadata unavailable");
-            const bool strict_primary = Cell(primary.rows[0][0]) == "1" || Cell(primary.rows[0][1]) == "1";
-            const bool rowid_alias = Cell(primary.rows[0][2]) == "0";
-            for (auto& row : columns.rows)
-                if (Cell(row[3]) != "0" && (strict_primary || rowid_alias)) row[2] = std::string("NO");
-        } else if (type == "mysql") {
-            if (run("SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? "
-                    "AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
-                    {database, table}, &columns))
-                return -1;
-        } else if (type == "postgres") {
-            if (run("SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),CASE WHEN a.attnotnull OR "
-                    "t.typnotnull THEN 'NO' ELSE 'YES' END,d.oid::text||':'||c.oid::text "
-                    "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON a.attrelid=c.oid JOIN "
-                    "pg_catalog.pg_namespace n ON c.relnamespace=n.oid JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
-                    "JOIN pg_catalog.pg_database d ON d.datname=current_database() WHERE n.nspname=? AND c.relname=? "
-                    "AND c.relkind IN ('r','p','v') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
-                    {schema, table}, &columns))
-                return -1;
-            if (!columns.rows.empty()) {
-                native_identity = Cell(columns.rows[0][3]);
-                identity_known = true;
-            }
-        } else {
-            ExplorationResult object;
-            if (run("SELECT toString(uuid) FROM system.tables WHERE database=? AND name=?", {database, table}, &object))
-                return -1;
-            if (object.rows.empty()) return Fail(error, "NOT_FOUND", "table not found");
-            native_identity = Cell(object.rows[0][0]);
-            identity_known = native_identity != "00000000-0000-0000-0000-000000000000";
-            if (run("SELECT name,type,if(startsWith(type,'Nullable(') OR "
-                    "startsWith(type,'LowCardinality(Nullable('),'YES','NO') FROM system.columns WHERE database=? AND "
-                    "table=? ORDER BY position",
-                    {database, table}, &columns))
-                return -1;
-        }
-        if (columns.rows.empty()) return Fail(error, "NOT_FOUND", "table not found or catalog access denied");
+        ManagedSource source(config, config_file_, querier_);
+        PhysicalRelation object;
+        object.relation = source.base;
+        object.relation.database = database;
+        object.relation.schema = schema;
+        object.relation.name = table;
+        ManagedDatasetMetadata info;
+        if (source.Resolve(*session, &object, &info, error, deadline, true)) return -1;
+        auto& columns = object.columns;
+        const auto& native_identity = object.relation.identity;
+        const bool identity_known = object.identity_known;
         Json fields(rapidjson::kArrayType), metadata(rapidjson::kObjectType), gaps(rapidjson::kArrayType);
         auto& fa = fields.GetAllocator();
         std::set<std::string> names;
@@ -220,73 +222,15 @@ int DatabasePlugin::Describe(const ChannelDatasetRequest& request, ChannelDatase
             }
             fields.PushBack(field, fa);
         }
-        // A relation name only narrows the catalog lookup. Ownership is proved
-        // by an exact entry in the producer's managed entity directory.
-        if (table.rfind("npm_", 0) == 0) {
-            ExplorationResult catalog;
-            std::string catalog_sql;
-            std::vector<std::string> catalog_values;
-            if (type == "sqlite") {
-                catalog_sql = "SELECT name FROM main.sqlite_schema WHERE type='table' AND name='npm_result_entities'";
-            } else if (type == "clickhouse") {
-                catalog_sql = "SELECT name FROM system.tables WHERE database=? AND name='npm_result_entities'";
-                catalog_values = {database};
-            } else {
-                catalog_sql =
-                    "SELECT table_name FROM information_schema.tables WHERE table_schema=? AND "
-                    "table_name='npm_result_entities'";
-                catalog_values = {schema};
-            }
-            if (run(catalog_sql, catalog_values, &catalog)) return -1;
-            if (!catalog.rows.empty()) {
-                const auto quote = [&](const std::string& value) {
-                    const char delimiter = type == "mysql" || type == "clickhouse" ? '`' : '"';
-                    std::string quoted(1, delimiter);
-                    for (const char c : value) {
-                        quoted += c;
-                        if (c == delimiter) quoted += c;
-                    }
-                    return quoted + delimiter;
-                };
-                std::string resource, canonical;
-                if (table == "npm_result_runs" || table == "npm_result_entities") {
-                    resource = table == "npm_result_runs" ? "runs" : "entities";
-                } else {
-                    ExplorationResult entry;
-                    const auto sql =
-                        "SELECT "
-                        "entity_id,schema_version,schema_canonical,data_table,history_relation,latest_relation,final_"
-                        "relation FROM " +
-                        quote(schema) + "." + quote("npm_result_entities") + (type == "clickhouse" ? " FINAL" : "") +
-                        " WHERE data_table=? OR history_relation=? OR latest_relation=? OR final_relation=?";
-                    if (run(sql, {table, table, table, table}, &entry)) return -1;
-                    if (entry.rows.size() > 1)
-                        return Fail(error, "SOURCE_CHANGED", "ambiguous producer relation catalog");
-                    if (!entry.rows.empty()) {
-                        const auto& row = entry.rows.front();
-                        const auto entity = Cell(row[0]), version = Cell(row[1]);
-                        if (entity.empty() ||
-                            !std::all_of(entity.begin(), entity.end(),
-                                         [](unsigned char c) { return std::isalnum(c) || c == '_'; }) ||
-                            version.empty() || !std::all_of(version.begin(), version.end(), [](unsigned char c) {
-                                return std::isdigit(c);
-                            }))
-                            return Fail(error, "SOURCE_CHANGED", "invalid producer entity identity");
-                        const char* views[]{"data", "history", "latest", "final"};
-                        for (size_t i = 0; i < 4; ++i)
-                            if (Cell(row[i + 3]) == table) resource = entity + "_" + views[i];
-                        canonical = Cell(row[2]);
-                    }
-                }
-                if (!resource.empty()) {
-                    auto& ma = metadata.GetAllocator();
-                    Value origin(rapidjson::kObjectType);
-                    Set(origin, "operator", "npm.basic", ma);
-                    Set(origin, "resource", "/resources/managed_dictionaries/" + resource, ma);
-                    Set(origin, "schema_canonical", canonical, ma);
-                    Set(metadata, "dictionary_source", std::move(origin), ma);
-                }
-            }
+        if (!info.producer.empty()) {
+            auto& ma = metadata.GetAllocator();
+            Value origin(rapidjson::kObjectType);
+            Set(origin, "operator", info.producer, ma);
+            Set(origin, "resource", info.resource, ma);
+            Set(origin, "schema_canonical", info.schema_canonical, ma);
+            Set(metadata, "dictionary_source", std::move(origin), ma);
+            Set(metadata, "entity", info.entity, ma);
+            Set(metadata, "role", info.role, ma);
         }
         Set(metadata, "dialect", type, metadata.GetAllocator());
         Set(metadata, "identity_observation", identity_known ? "native_object_id" : "external_recreation_unobservable",

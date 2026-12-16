@@ -135,6 +135,16 @@ Apache Arrow 用列式数据和 Schema 表达一批记录。进程内的块通�
 | 使用 Kafka 连接 | [IKafkaConnectionService](../src/framework/interfaces/ikafka_connection_service.h) 管理连接与客户会话，通道负责具体的消费或发布。 |
 | 匹配流量标签、计算基线 | [IFlowLabelingProvider](../src/framework/interfaces/iflow_labeling.h) 提供匹配器，[IBaselineService](../src/framework/interfaces/ibaseline_service.h) 提供不同模型的任务实例。 |
 
+### 为数据库中的托管结果提供元数据
+
+生产者创建或更新输出后，通过数据库通道的 [IManagedDatasetRegistry](../src/framework/interfaces/imanaged_dataset.h) 一次提交生产者标识和已创建的关系名。登记按通道实例和物理目标隔离。文件位置和多进程配置见 [NPM 历史结果](npm.md#停止采集后查看历史结果)。
+
+查询进程只需加载数据库插件和对应的只读元数据插件。后者按 `IID_MANAGED_DATASET_PROVIDER` 注册，`Producer()` 返回与登记一致的标识。每个标识只加载一次。插件、通道和结果遵循同一生命周期，先释放查询结果和结构，再卸载动态库。
+
+例如，[零售报表测试插件](../src/tests/test_database/fixture_order_metadata.cpp) 用 `Candidate` 筛选候选表，再在 `Inspect` 中通过本次请求的只读查询回调查找销售目录。回调仅在核验期间有效。目录证明归属后，插件给出实体、关系角色、字典资源和可用的规范结构。未命中返回空说明，读取失败返回具体错误。已有声明无人核实、多个插件认领同一关系或结构已变更时，发现和单表查询都会报错。
+
+字段字典沿用 `producer_metadata.dictionary_source` 指向已登记的作者契约。发现结果保留数据库原生类型和可空性。单表查询在 Arrow 结构的 `flowsql.producer`、`flowsql.entity`、`flowsql.role` 和 `flowsql.dictionary_resource` 中记录来源。只有能追溯到原字段的投影使用规范结构，连接和集合运算不推断单一来源。
+
 ### C++ 算子
 
 从[可编译示例](../samples/cpp_operator/README.md)开始。`sample.row_count` 实现 [IOperator](../src/framework/interfaces/ioperator.h)，接收有限表并输出行列数。需要跨批次维护状态时，可以参考 [NPM](../src/operators/npm_basic/npm_basic_operator.h) 如何用 [IBlockTransformOperator](../src/framework/interfaces/iblock_transform_operator.h) 为每个任务创建独立的处理实例。

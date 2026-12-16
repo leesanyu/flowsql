@@ -334,6 +334,11 @@ int ClickHouseSession::ExecutePreparedBatch(const char* sql, const DatabaseParam
 
 int ClickHouseSession::ExecuteQueryArrow(const char* sql, std::vector<std::shared_ptr<arrow::RecordBatch>>* batches) {
     last_error_.clear();
+    auto projection = ResolveProjection(*this, sql);
+    if (!projection.ok()) {
+        last_error_ = projection.status().ToString();
+        return -1;
+    }
     std::string full_sql = std::string(sql) + "\nFORMAT ArrowStream";
 
     httplib::Client client(host_, port_);
@@ -352,7 +357,7 @@ int ClickHouseSession::ExecuteQueryArrow(const char* sql, std::vector<std::share
 
     if (ParseArrowStream(res->body, batches) != 0) return -1;
     for (auto& batch : *batches) {
-        auto managed = ManagedQuerySchema(this, "clickhouse", sql, batch->schema());
+        auto managed = projection->Bind(batch->schema());
         if (!managed.ok()) {
             last_error_ = managed.status().ToString();
             return -1;

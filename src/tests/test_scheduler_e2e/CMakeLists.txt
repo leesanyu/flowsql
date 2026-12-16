@@ -58,6 +58,7 @@ add_dependencies(${PROJECT_NAME}
     flowsql_task
     flowsql_database
     flowsql_npi
+    flowsql_npm_metadata
     flowsql_npm_basic
     flowsql_pcapfile
     flowsql_stream
@@ -157,7 +158,7 @@ add_thirddepen(test_netadapter_web_e2e arrow httplib rapidjson sqlite)
 target_compile_definitions(test_netadapter_web_e2e PRIVATE
     FLOWSQL_NPI_PROTOCOLS_PATH="${CMAKE_SOURCE_DIR}/plugins/npi/conf/protocols.yml"
     FLOWSQL_NPM_BASIC_PLUGIN_PATH="$<TARGET_FILE:flowsql_npm_basic>")
-add_dependencies(test_netadapter_web_e2e flowsql_database flowsql_binaddon flowsql_npm_basic flowsql_npi)
+add_dependencies(test_netadapter_web_e2e flowsql_npm_metadata flowsql_database flowsql_binaddon flowsql_npm_basic flowsql_npi)
 add_dependencies(test_netadapter_web_e2e flowsql_task flowsql_common flowsql_netadapter flowsql_builtin flowsql_scheduler flowsql_web flowsql_config_channel flowsql_catalog)
 target_link_libraries(test_netadapter_web_e2e flowsql_common)
 target_compile_options(test_netadapter_web_e2e PRIVATE -UNDEBUG)
@@ -191,7 +192,7 @@ if(TARGET flowsql_flow_labeling)
         -Wno-unused-parameter -Wno-type-limits -Wno-pessimizing-move)
     add_thirddepen(test_scheduler_http1 arrow rapidjson)
     target_link_libraries(test_scheduler_http1 flowsql_common OpenSSL::Crypto)
-    foreach(component IN ITEMS config_channel database builtin catalog npi pcapfile scheduler binaddon flow_labeling npm_basic)
+    foreach(component IN ITEMS config_channel database builtin catalog npi pcapfile scheduler binaddon flow_labeling npm_basic npm_metadata)
         string(TOUPPER ${component} upper)
         if(component STREQUAL "config_channel")
             set(upper CONFIG)
@@ -214,7 +215,7 @@ if(TARGET flowsql_flow_labeling)
         -Wno-unused-parameter -Wno-type-limits -Wno-pessimizing-move)
     add_thirddepen(test_scheduler_tls arrow rapidjson)
     target_link_libraries(test_scheduler_tls flowsql_common OpenSSL::Crypto)
-    foreach(component IN ITEMS config_channel database builtin catalog npi pcapfile scheduler binaddon flow_labeling npm_basic)
+    foreach(component IN ITEMS config_channel database builtin catalog npi pcapfile scheduler binaddon flow_labeling npm_basic npm_metadata)
         string(TOUPPER ${component} upper)
         if(component STREQUAL "config_channel")
             set(upper CONFIG)

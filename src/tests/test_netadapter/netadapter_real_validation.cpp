@@ -295,7 +295,8 @@ int main(int argc, char** argv) {
                           "libflowsql_capture_af_xdp.so",
                           FLOWSQL_VALIDATION_PROBE_PATH,
                           "libflowsql_scheduler.so",
-                          "libflowsql_binaddon.so"};
+                          "libflowsql_binaddon.so",
+                          "libflowsql_npm_metadata.so"};
     std::string db_option = "type=sqlite;name=results;path=" + (root / "results.db").string();
     std::string catalog_option =
         "data_dir=" + (root / "data").string() + ";operator_db_path=" + (root / "operators.db").string();
@@ -317,8 +318,9 @@ int main(int argc, char** argv) {
                              nullptr,
                              nullptr,
                              nullptr,
-                             addon_option.c_str()};
-    assert(loader->Load(get_absolute_process_path(), libs, options, 12) == 0);
+                             addon_option.c_str(),
+                             nullptr};
+    assert(loader->Load(get_absolute_process_path(), libs, options, std::size(libs)) == 0);
     assert(loader->StartAll() == 0);
     IBlockStreamManager* manager = nullptr;
     IBlockStreamReaderFactory* reader_factory = nullptr;

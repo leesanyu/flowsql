@@ -1,6 +1,7 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
 
+#include <framework/interfaces/imanaged_dataset.h>
 #include <tests/common/packet_family_test_support.h>
 
 #include <arrow/util/byte_size.h>
@@ -400,10 +401,16 @@ std::string QuoteJson(std::string_view text) {
 }
 
 // Optional cost probe forwards the production database API and keeps timing out of frontend runs.
-class DatabaseCostProbe final : public flowsql::IDatabaseChannel,
+class DatabaseCostProbe final : public flowsql::IManagedDatasetRegistry,
+                                public flowsql::IDatabaseChannel,
                                 public flowsql::IDatabasePreparedCommand,
                                 public flowsql::IDatabaseArrowWrite {
  public:
+    int DeclareManaged(const std::string& producer, const std::vector<std::string>& relations,
+                       flowsql::DataSemanticsError* error) override {
+        return dynamic_cast<flowsql::IManagedDatasetRegistry*>(channel_)->DeclareManaged(producer, relations, error);
+    }
+
     explicit DatabaseCostProbe(flowsql::IDatabaseChannel* channel) : channel_(channel) {
         prepared_ = dynamic_cast<flowsql::IDatabasePreparedCommand*>(channel_);
         Require(prepared_ != nullptr, "database prepared command interface missing");
@@ -894,6 +901,8 @@ int main(int argc, char* argv[]) {
             std::ifstream input_options(argv[10]);
             Require(input_options.good(), "database options file unavailable");
             database_options.assign(std::istreambuf_iterator<char>(input_options), {});
+            libraries.push_back(NPM_METADATA_PATH);
+            options.push_back(nullptr);
             libraries.push_back(FLOWSQL_DATABASE_PLUGIN_PATH);
             options.push_back(database_options.c_str());
 #else

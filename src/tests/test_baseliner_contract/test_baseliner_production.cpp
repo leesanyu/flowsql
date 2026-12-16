@@ -211,7 +211,7 @@ std::string Isolate(const std::string& original, const std::string& root, const 
             if (part.find("type=" + std::string(type) + ";") != std::string::npos) config = part;
         Check(!config.empty(), "isolated backend configuration");
         while (!config.empty() && (config.back() == '\n' || config.back() == '\r')) config.pop_back();
-        config += ";name=t73" + std::string(type);
+        config += ";name=t73" + std::string(type) + ";managed_registry=" + root + "/managed.sqlite";
         if (std::string(type) == "sqlite")
             config += ";path=" + root + "/source.db";
         else {
@@ -482,7 +482,7 @@ struct Environment {
                               "libflowsql_pcapfile.so",  "libflowsql_scheduler.so",
                               "libflowsql_stream.so",    "libflowsql_baseline.so",
                               "libflowsql_baseliner.so", "libflowsql_config_channel.so",
-                              "libflowsql_binaddon.so"};
+                              "libflowsql_binaddon.so",  "libflowsql_npm_metadata.so"};
         std::string catalog = "data_dir=" + root + ";operator_db_path=" + root + "/operators.db";
         std::string npi = std::string("{\"ldfile\":\"") + FLOWSQL_NPI_PROTOCOLS_PATH + "\",\"concurrency\":2}";
         std::string pcap = "db_path=" + root + "/pcap.db",
@@ -490,14 +490,14 @@ struct Environment {
         std::string config = "db_path=" + root + "/config.db";
         const std::string scheduler = "result_dir=" + root + "/task-results";
         const std::string host_options = "operator_db_path=" + root + "/operators.db;upload_dir=" + root + "/plugins";
-        const char* opts[] = {options.c_str(), nullptr,           catalog.c_str(),     npi.c_str(),
-                              pcap.c_str(),    scheduler.c_str(), stream.c_str(),      nullptr,
-                              nullptr,         config.c_str(),    host_options.c_str()};
+        const char* opts[] = {options.c_str(), nullptr,           catalog.c_str(),      npi.c_str(),
+                              pcap.c_str(),    scheduler.c_str(), stream.c_str(),       nullptr,
+                              nullptr,         config.c_str(),    host_options.c_str(), nullptr};
         // Database Option logs its options; suppress configuration values in test output.
         int saved = dup(STDOUT_FILENO);
         FILE* quiet = fopen("/dev/null", "w");
         dup2(fileno(quiet), STDOUT_FILENO);
-        int rc = loader->Load(get_absolute_process_path(), libs, opts, 11);
+        int rc = loader->Load(get_absolute_process_path(), libs, opts, std::size(libs));
         fflush(stdout);
         dup2(saved, STDOUT_FILENO);
         close(saved);

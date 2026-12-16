@@ -4,9 +4,11 @@
 #include <arrow/api.h>
 #include <arrow/io/memory.h>
 #include <arrow/ipc/reader.h>
+#include <framework/interfaces/imanaged_dataset.h>
 #include <rapidjson/document.h>
 #include <tests/common/test_environment.h>
 #include <unistd.h>
+#include <common/loader.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -30,6 +32,8 @@
 #include <operators/npm_basic/output/npm_basic_result_collector.h>
 #include <operators/npm_basic/output/npm_basic_result_encoder.h>
 #include <services/database/database_plugin.h>
+
+#include "managed_readback.h"
 
 namespace {
 int PublishForRun(flowsql::npm::INpmFamilyProgressConsumer* publisher, const flowsql::npm::NpmResultContext& context,
@@ -90,10 +94,16 @@ class TestBudget final : public INpmTaskBudget {
     uint64_t peak_ = 0;
 };
 
-class ColumnarProbe final : public IDatabaseChannel,
+class ColumnarProbe final : public flowsql::IManagedDatasetRegistry,
+                            public IDatabaseChannel,
                             public IDatabasePreparedCommand,
                             public flowsql::IDatabaseArrowWrite {
  public:
+    int DeclareManaged(const std::string& producer, const std::vector<std::string>& relations,
+                       flowsql::DataSemanticsError* error) override {
+        return dynamic_cast<flowsql::IManagedDatasetRegistry*>(channel_)->DeclareManaged(producer, relations, error);
+    }
+
     explicit ColumnarProbe(IDatabaseChannel* channel) : channel_(channel) {}
     const char* Category() override { return channel_->Category(); }
     const char* Name() override { return channel_->Name(); }
@@ -755,10 +765,10 @@ std::vector<std::pair<NpmEntityDescriptor, std::shared_ptr<arrow::RecordBatch>>>
 }
 
 void AssertTypedReadback(const std::vector<std::shared_ptr<arrow::RecordBatch>>& actual,
-                         const arrow::RecordBatch& expected) {
+                         const arrow::RecordBatch& expected, const std::string& entity) {
     int64_t offset = 0;
     for (const auto& batch : actual) {
-        assert(batch->schema()->metadata()->Equals(*expected.schema()->metadata()));
+        flowsql::test::AssertHistoryMetadata(*batch->schema(), *expected.schema(), entity);
         for (int column = 0; column < expected.num_columns(); ++column) {
             const auto& field = expected.schema()->field(column);
             const int index = batch->schema()->GetFieldIndex(field->name());
@@ -792,7 +802,7 @@ void TestColumnarConsumer(const Backend& backend, const std::string& prefix) {
     AssertTypedReadback(Query(backend.channel.get(), backend.category,
                               "SELECT * FROM npm_basic_ipv4_history WHERE __npm_run_id='" + probe.context.run_id +
                                   "' ORDER BY revision"),
-                        *rows);
+                        *rows, "basic_ipv4");
 
     for (uint64_t limit : {uint64_t{0}, uint64_t{512}, uint64_t{4096}}) {
         probe.context = {"task-budget", prefix + "-columnar-budget-" + std::to_string(limit)};
@@ -869,12 +879,21 @@ void TestBackend(const Backend& backend) {
         const auto after = Query(backend.channel.get(), backend.category, definition_sql);
         assert(after.size() == before.size());
         for (size_t i = 0; i < before.size(); ++i) assert(before[i]->Equals(*after[i]));
-        assert(RowCount(Query(backend.channel.get(), backend.category, "SELECT run_id FROM npm_result_runs")) == 0);
+        const char* invalid_sql = "SELECT run_id FROM npm_result_runs";
+        if (backend.category == "clickhouse") {
+            std::vector<std::shared_ptr<arrow::RecordBatch>> batches;
+            assert(backend.channel->ExecuteQueryArrow(invalid_sql, &batches) != 0 && batches.empty());
+        } else {
+            flowsql::IBatchReader* reader = nullptr;
+            assert(backend.channel->CreateReader(invalid_sql, &reader) != 0 && !reader);
+        }
+        assert(std::string(backend.channel->GetLastError()).find("invalid NPM catalog structure") != std::string::npos);
         // Explicit isolated fixture preparation; runtime must never perform this ALTER.
         Execute(backend.channel.get(), "ALTER TABLE npm_result_runs ADD COLUMN purge_cursor " +
                                            std::string(backend.category == "mysql"        ? "VARCHAR(128)"
                                                        : backend.category == "clickhouse" ? "Nullable(String)"
                                                                                           : "TEXT"));
+        assert(RowCount(Query(backend.channel.get(), backend.category, "SELECT run_id FROM npm_result_runs")) == 0);
     }
     TestConcurrentOpen(backend, entities, prefix);
     {
@@ -933,7 +952,7 @@ void TestBackend(const Backend& backend) {
                                  actual->column(index)->ToString().c_str(), expected->column(i)->ToString().c_str());
                 assert(actual->column(index)->Equals(expected->column(i)));
             }
-            assert(actual->schema()->metadata()->Equals(*entity.schema->metadata()));
+            flowsql::test::AssertHistoryMetadata(*actual->schema(), *entity.schema, entity.entity_id);
             if (backend.category == "postgres") {
                 const auto address = entity.schema->GetFieldByName("a_ip") ? "a_ip" : "src_ip";
                 const auto invalid = entity.schema->GetFieldByName(address)->type()->id() == arrow::Type::UINT32
@@ -953,7 +972,7 @@ void TestBackend(const Backend& backend) {
             auto actual = Query(backend.channel.get(), backend.category,
                                 "SELECT * FROM npm_" + entity.entity_id + "_history WHERE __npm_run_id='" +
                                     typed_context.run_id + "' ORDER BY session_id");
-            AssertTypedReadback(actual, *rows);
+            AssertTypedReadback(actual, *rows, entity.entity_id);
         }
         assert(budget->Usage().pending_output_bytes == 0);
     }
@@ -970,14 +989,21 @@ void TestBackend(const Backend& backend) {
 }  // namespace
 
 int main() {
+    auto* loader = flowsql::PluginLoader::Single();
+    const char* libraries[] = {NPM_METADATA_PATH};
+    assert(!loader->Load(libraries, 1) && !loader->StartAll());
+    struct Owner {
+        ~Owner() { flowsql::PluginLoader::Single()->Unload(); }
+    } owner;
     DatabasePlugin plugin;
     std::string options;
     for (const char* backend : {"mysql", "postgres", "clickhouse"}) {
         if (!options.empty()) options += '|';
-        options += flowsql::test::DatabaseOptions(backend, std::string("t3") + backend, "npm");
+        options += flowsql::test::DatabaseOptions(backend, std::string("t3") + backend, "npm") +
+                   ";managed_registry=" + flowsql::test::WorkspacePath("managed.sqlite");
     }
     assert(plugin.Option(options.c_str()) == 0);
-    assert(plugin.Load(nullptr) == 0);
+    assert(plugin.Load(loader) == 0);
     assert(plugin.Start() == 0);
 
     std::vector<Backend> backends;

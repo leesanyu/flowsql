@@ -4,7 +4,7 @@
 
 ## Non-Goals
 
-不把普通时间列、自增键、空轮询或 `MAX(timestamp)` 当作完整性证明。不建设通用变更捕获系统，不改 NPM 周期计算、Baseliner 算法或通用数据库事务语义。[托管结构和来源说明](feat-managed-dataset-metadata.md)与[非网络生产者接入](feat-published-metrics-poll.md)独立验收。进度提供者可单独使用，不要求数据集属于托管关系。
+不把普通时间列、自增键、空轮询或 `MAX(timestamp)` 当作完整性证明。不建设通用变更捕获系统，不改 NPM 周期计算、Baseliner 算法或通用数据库事务语义。[托管结构和来源说明](../archive/feat-managed-dataset-metadata.md)与[非网络生产者接入](feat-published-metrics-poll.md)独立验收。进度提供者可单独使用，不要求数据集属于托管关系。
 
 ## 业务意图
 

@@ -78,6 +78,7 @@ bool ExpectSchedulerRuntime(const flowsql::gateway::ServiceConfig& service, cons
                     deployment + " pcapfile must persist in the runtime meta database") &&
              ok;
     }
+    ok = Expect(FindPlugin(service, "libflowsql_npm_metadata.so") != nullptr, deployment + " needs NPM metadata") && ok;
     const std::string* config_channel = FindPlugin(service, kConfigChannelPlugin);
     ok = Expect(config_channel != nullptr, deployment + " Scheduler process must load the Config Channel provider") &&
          ok;

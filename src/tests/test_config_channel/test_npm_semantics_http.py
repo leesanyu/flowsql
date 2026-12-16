@@ -17,6 +17,16 @@ from test_npm_semantics_pipeline import (describe, host_process, publish_labels,
                                          write_dns_capture, write_protocol_capture)
 
 
+def check_entity_widths(call, entities):
+    # Same per-family contract as test_npm_family_result_contract, plus run identifiers and status.
+    widths = {'basic': 31, 'session': 49, 'dns_transaction': 25, 'http1_transaction': 86,
+              'tls_handshake': 52, 'icmp_event': 27}
+    expected = {f'{kind}_ipv{ip}': width for kind, width in widths.items() for ip in (4, 6)}
+    actual = {name: len(describe(call, item['relations'][0]['locator'])['description']['document']['fields']) - 3
+              for name, item in entities.items()}
+    assert actual == expected, actual
+
+
 def capture_records(path):
     raw = path.read_bytes()
     offset = 24
@@ -133,8 +143,7 @@ def check_all(call, root, result, mode):
                 count = database.execute('SELECT COUNT(*) FROM "' + table + '" WHERE __npm_run_id=?', (context['run_id'],)).fetchone()[0]
                 assert count > 0, (table, context)
             published[table] = relation
-        assert sum(len(describe(call, item['relations'][0]['locator'])['description']['document']['fields']) - 3
-                   for item in entities.values()) == 358
+        check_entity_widths(call, entities)
     # The existing database browser must expose every public NPM view, using the
     # exact table catalog returned by the data producer rather than naming inference.
     tables = call('/channels/database/tables', dict(type='sqlite', name='example'))['tables']
@@ -246,7 +255,7 @@ def main():
             (evidence / 'pcapng-run.json').write_text(json.dumps(third, ensure_ascii=False, indent=2))
         (evidence / 'http-restart.log').write_text((root / 'host.log').read_text())
         static_existing_case(executable, root, 'sqlite', evidence, sys.argv[2])
-    print('PASS: 12 entities/358 fields/37 objects, HTTP/IID/Chromium, manual preservation, exact history, PCAPNG and restart')
+    print('PASS: 12 entities/540 fields/37 objects, HTTP/IID/Chromium, manual preservation, exact history, PCAPNG and restart')
 
 
 if __name__ == '__main__':

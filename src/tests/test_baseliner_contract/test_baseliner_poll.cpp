@@ -5,6 +5,10 @@
 #include <operators/npm_basic/npm_result_progress.h>
 #include <operators/npm_basic/output/npm_basic_result_encoder.h>
 #include <services/database/database_plugin.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#include <common/loader.hpp>
+#pragma GCC diagnostic pop
 #include <tests/common/test_environment.h>
 #include <unistd.h>
 #include <cassert>
@@ -361,9 +365,13 @@ void Test(database::DatabasePlugin& plugin, const std::string& category, const s
 }
 }  // namespace
 int main() {
-    std::ostringstream options;
-    options << flowsql::test::BaselinerOptions();
-    std::string isolated_options = options.str();
+    std::istringstream options(flowsql::test::BaselinerOptions());
+    std::string isolated_options, connection;
+    const auto registry = flowsql::test::WorkspacePath("managed.sqlite");
+    while (std::getline(options, connection, '|')) {
+        if (!isolated_options.empty()) isolated_options += '|';
+        isolated_options += connection + ";managed_registry=" + registry;
+    }
     const auto sqlite = isolated_options.find("type=sqlite");
     const auto path_field = isolated_options.find("path=", sqlite);
     Check(sqlite != std::string::npos && path_field != std::string::npos, "sqlite test path required");
@@ -371,6 +379,12 @@ int main() {
     isolated_options.replace(path_field, path_end - path_field,
                              "path=" + flowsql::test::WorkspacePath("poll-") +
                                  std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".db");
+    auto* loader = flowsql::PluginLoader::Single();
+    const char* libraries[] = {NPM_METADATA_PATH};
+    Check(!loader->Load(libraries, 1) && !loader->StartAll(), "load metadata provider");
+    struct Owner {
+        ~Owner() { flowsql::PluginLoader::Single()->Unload(); }
+    } owner;
     database::DatabasePlugin plugin;
     const int saved = dup(STDOUT_FILENO);
     FILE* quiet = std::fopen("/dev/null", "w");
@@ -380,7 +394,7 @@ int main() {
     dup2(saved, STDOUT_FILENO);
     close(saved);
     std::fclose(quiet);
-    Check(rc == 0 && plugin.Load(nullptr) == 0 && plugin.Start() == 0, "database initialization");
+    Check(rc == 0 && plugin.Load(loader) == 0 && plugin.Start() == 0, "database initialization");
     TestGeneric(plugin);
     Test(plugin, "sqlite", "t2sqlite");
     Test(plugin, "mysql", "t2mysql");

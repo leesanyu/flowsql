@@ -8,6 +8,7 @@
 #include <operators/npm_basic/npm_basic_result_consumer.h>
 #include <operators/npm_basic/npm_family_result_contract.h>
 #include <services/database/database_plugin.h>
+#include <common/loader.hpp>
 
 #include <chrono>
 #include <cstdio>
@@ -167,6 +168,12 @@ int main(int argc, char** argv) {
         Require(family == "ipv4" || family == "ipv6" || family == "mixed", "invalid family");
         std::ifstream input(argv[1]);
         std::string options((std::istreambuf_iterator<char>(input)), {});
+        auto* loader = flowsql::PluginLoader::Single();
+        const char* libraries[] = {NPM_METADATA_PATH};
+        Require(!loader->Load(libraries, 1) && !loader->StartAll(), "load metadata provider");
+        struct Owner {
+            ~Owner() { flowsql::PluginLoader::Single()->Unload(); }
+        } owner;
         flowsql::database::DatabasePlugin plugin;
         const int saved = dup(STDOUT_FILENO);
         FILE* quiet = fopen("/dev/null", "w");
@@ -176,7 +183,7 @@ int main(int argc, char** argv) {
         dup2(saved, STDOUT_FILENO);
         close(saved);
         fclose(quiet);
-        Require(rc == 0 && plugin.Load(nullptr) == 0 && plugin.Start() == 0, "database plugin initialization");
+        Require(rc == 0 && plugin.Load(loader) == 0 && plugin.Start() == 0, "database plugin initialization");
         auto channel = plugin.AcquireChannel(category.c_str(), ("t2" + category).c_str());
         Require(channel && channel->IsConnected(), "measurement backend unavailable");
         std::vector<NpmEntityDescriptor> entities;

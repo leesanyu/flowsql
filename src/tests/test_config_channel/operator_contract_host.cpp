@@ -112,11 +112,13 @@ int main(int argc, char** argv) {
     options.push_back(dataset::Encode(npi));
     options.push_back("db_path=" + root + "/pcapfiles.db");
     options.push_back("");
-    const char* libraries[]{"libflowsql_gateway.so",   "libflowsql_router.so",   "libflowsql_config_channel.so",
-                            "libflowsql_builtin.so",   "libflowsql_catalog.so",  "libflowsql_binaddon.so",
-                            "libflowsql_bridge.so",    "libflowsql_database.so", "libflowsql_baseline.so",
-                            "libflowsql_scheduler.so", "libflowsql_task.so",     "libflowsql_web.so",
-                            "libflowsql_npi.so",       "libflowsql_pcapfile.so", "libflowsql_flow_labeling.so"};
+    options.push_back("");
+    const char* libraries[]{"libflowsql_gateway.so",     "libflowsql_router.so",   "libflowsql_config_channel.so",
+                            "libflowsql_builtin.so",     "libflowsql_catalog.so",  "libflowsql_binaddon.so",
+                            "libflowsql_bridge.so",      "libflowsql_database.so", "libflowsql_baseline.so",
+                            "libflowsql_scheduler.so",   "libflowsql_task.so",     "libflowsql_web.so",
+                            "libflowsql_npi.so",         "libflowsql_pcapfile.so", "libflowsql_flow_labeling.so",
+                            "libflowsql_npm_metadata.so"};
     std::vector<const char*> selected, pointers;
     for (size_t i = 0; i < options.size(); ++i) {
         if ((!provider && (i == 2 || i == 12)) || (local && (i < 2 || i == 6 || i == 10 || i == 11)) ||

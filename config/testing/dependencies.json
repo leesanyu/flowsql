@@ -228,6 +228,18 @@
         "visualization_browser"
       ]
     },
+    "test_managed_dataset": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
+    "test_managed_orders": {
+      "services": [],
+      "role": "source",
+      "location": "native",
+      "resources": []
+    },
     "test_mysql": {
       "services": [
         "mysql"

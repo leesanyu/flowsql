@@ -2042,10 +2042,10 @@ int main() {
     loader->Regist(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, static_cast<IBlockStreamChannelDescriptor*>(&capture_fixture));
     loader->Regist(IID_FLOW_LABELING_PROVIDER, static_cast<IFlowLabelingProvider*>(&http1_labeling));
     const char* libs[] = {
-        "libflowsql_config_channel.so", "libflowsql_database.so", "libflowsql_builtin.so",
-        "libflowsql_catalog.so",        "libflowsql_npi.so",      "libflowsql_pcapfile.so",
-        "libflowsql_scheduler.so",      "libflowsql_binaddon.so", "libflowsql_stream.so",
-        "libflowsql_task.so",
+        "libflowsql_config_channel.so", "libflowsql_database.so",     "libflowsql_builtin.so",
+        "libflowsql_catalog.so",        "libflowsql_npi.so",          "libflowsql_pcapfile.so",
+        "libflowsql_scheduler.so",      "libflowsql_binaddon.so",     "libflowsql_stream.so",
+        "libflowsql_task.so",           "libflowsql_npm_metadata.so",
     };
     std::string db_opt = "type=sqlite;name=local;path=" + db_path.string();
     std::string catalog_opt = "data_dir=" + data_dir.string() + ";operator_db_path=" + operator_db_path.string();
@@ -2056,11 +2056,18 @@ int main() {
     std::string config_opt = "db_path=" + (data_dir / "contract_config.db").string();
     std::string scheduler_opt = "result_dir=" + (data_dir / "results").string();
     std::string task_opt = "db_path=" + (data_dir / "tasks.db").string();
-    const char* opts[] = {config_opt.c_str(),    db_opt.c_str(),       nullptr,
-                          catalog_opt.c_str(),   npi_opt.c_str(),      nullptr,
-                          scheduler_opt.c_str(), binaddon_opt.c_str(), stream_opt.c_str(),
-                          task_opt.c_str()};
-    ASSERT_EQ(loader->Load(get_absolute_process_path(), libs, opts, 10), 0);
+    const char* opts[] = {config_opt.c_str(),
+                          db_opt.c_str(),
+                          nullptr,
+                          catalog_opt.c_str(),
+                          npi_opt.c_str(),
+                          nullptr,
+                          scheduler_opt.c_str(),
+                          binaddon_opt.c_str(),
+                          stream_opt.c_str(),
+                          task_opt.c_str(),
+                          nullptr};
+    ASSERT_EQ(loader->Load(get_absolute_process_path(), libs, opts, std::size(libs)), 0);
     std::puts("[INFO] plugins loaded");
 
     IProtocol* npi_protocol = nullptr;

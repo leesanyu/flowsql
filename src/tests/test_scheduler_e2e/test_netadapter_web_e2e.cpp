@@ -167,6 +167,7 @@ class Runtime {
         add("libflowsql_config_channel.so", semantics_option.c_str());
         if (mode != Mode::kCapture) {
             add("libflowsql_database.so", database.c_str());
+            add("libflowsql_npm_metadata.so");
             add("libflowsql_npi.so", npi.c_str());
         }
         add("libflowsql_netadapter.so", netadapter.c_str());

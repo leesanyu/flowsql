@@ -777,3 +777,8 @@ target_compile_options(benchmark_npm_tls PRIVATE -O3 -DNDEBUG -Wall -Wextra -Wer
 add_thirddepen(benchmark_npm_tls arrow rapidjson)
 target_link_libraries(benchmark_npm_tls OpenSSL::Crypto)
 set_target_properties(benchmark_npm_tls PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+
+foreach(result_target IN ITEMS test_npm_result_sqlite test_npm_result_backends benchmark_npm_throughput_managed benchmark_npm_family_storage)
+    add_dependencies(${result_target} flowsql_npm_metadata)
+    target_compile_definitions(${result_target} PRIVATE NPM_METADATA_PATH="$<TARGET_FILE:flowsql_npm_metadata>")
+endforeach()

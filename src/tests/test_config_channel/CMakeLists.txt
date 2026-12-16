@@ -392,3 +392,9 @@ set_tests_properties(test_consumption_browser PROPERTIES TIMEOUT 210 RESOURCE_LO
 add_test(NAME test_consumption_npm COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_consumption_npm.py $<TARGET_FILE:test_operator_contract_host> ${FLOWSQL_SEMANTICS_NODE})
 set_tests_properties(test_consumption_npm PROPERTIES TIMEOUT 240 RESOURCE_LOCK "semantics_http;visualization_browser")
+
+add_dependencies(test_operator_contract_host flowsql_npm_metadata)
+add_dependencies(test_npm_result_semantics flowsql_npm_metadata test_managed_dataset)
+target_compile_definitions(test_npm_result_semantics PRIVATE
+    METADATA_PLUGIN_PATH="$<TARGET_FILE:flowsql_npm_metadata>"
+    METADATA_READER_PATH="$<TARGET_FILE:test_managed_dataset>")

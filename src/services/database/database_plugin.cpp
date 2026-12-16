@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "database_plugin.h"
+#include "managed_dataset.h"
 
 #include <common/error_code.h>
 #include <common/log.h>
@@ -214,8 +215,11 @@ std::shared_ptr<DatabaseChannel> DatabasePlugin::GetSharedLocked(const char* typ
         last_error_ = "driver does not provide session factory: " + std::string(type);
         return nullptr;
     }
-    auto session_factory = [provider]() -> std::shared_ptr<IDbSession> {
-        return provider->CreateSession();
+    auto source = std::make_shared<ManagedSource>(cfg_it->second, config_file_, querier_);
+    auto session_factory = [provider, source]() -> std::shared_ptr<IDbSession> {
+        auto session = provider->CreateSession();
+        if (session) session->managed_source = source;
+        return session;
     };
 
     // 5. 创建通道并打开连接

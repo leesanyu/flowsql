@@ -122,17 +122,18 @@ int main() {
     Capture(root + "/http.pcap");
     PluginOwner owner;
     auto* loader = owner.loader;
-    const char* libraries[]{CONFIG_PLUGIN_PATH,    DATABASE_PLUGIN_PATH, BUILTIN_PLUGIN_PATH,
-                            CATALOG_PLUGIN_PATH,   NPI_PLUGIN_PATH,      PCAPFILE_PLUGIN_PATH,
-                            SCHEDULER_PLUGIN_PATH, BINADDON_PLUGIN_PATH, FLOW_LABELING_PLUGIN_PATH};
+    const char* libraries[]{CONFIG_PLUGIN_PATH,      DATABASE_PLUGIN_PATH, BUILTIN_PLUGIN_PATH,
+                            CATALOG_PLUGIN_PATH,     NPI_PLUGIN_PATH,      PCAPFILE_PLUGIN_PATH,
+                            SCHEDULER_PLUGIN_PATH,   BINADDON_PLUGIN_PATH, FLOW_LABELING_PLUGIN_PATH,
+                            NPM_METADATA_PLUGIN_PATH};
     const auto config = "db_path=" + root + "/config.db";
     const auto database = "type=sqlite;name=local;path=" + root + "/results.db";
     const auto catalog = "data_dir=" + root + "/frames;operator_db_path=" + root + "/catalog.db";
     const auto npi = std::string("{\"ldfile\":\"") + FLOWSQL_NPI_PROTOCOLS_PATH + "\",\"concurrency\":2}";
     const auto binaddon = "operator_db_path=" + root + "/catalog.db;upload_dir=" + root + "/uploads";
     const char* options[]{config.c_str(), database.c_str(), nullptr,          catalog.c_str(), npi.c_str(),
-                          nullptr,        nullptr,          binaddon.c_str(), nullptr};
-    assert(loader->Load(".", libraries, options, 9) == 0);
+                          nullptr,        nullptr,          binaddon.c_str(), nullptr,         nullptr};
+    assert(loader->Load(".", libraries, options, std::size(libraries)) == 0);
     assert(loader->StartAll() == 0);
     auto* host = static_cast<IBinAddonHost*>(loader->First(IID_BINADDON_HOST));
     auto* registry = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));

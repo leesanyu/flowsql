@@ -21,6 +21,7 @@ class Schema;
 
 namespace flowsql {
 namespace database {
+struct ManagedSource;
 
 /**
  * @brief 查询结果集接口，提供行迭代与字段访问能力。
@@ -118,6 +119,7 @@ interface IResultSet {
 class IDbSession : public std::enable_shared_from_this<IDbSession> {
 public:
     virtual ~IDbSession() = default;
+    std::shared_ptr<const ManagedSource> managed_source;
 
     /**
      * @brief 获取最近一次错误信息。

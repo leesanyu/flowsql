@@ -11,8 +11,10 @@
 #include <operators/npm_basic/npm_result_semantics.h>
 #include <common/loader.hpp>
 #include <common/operator_block_contract.hpp>
-#include <common/operator_contract_control.hpp>
+#include "managed_catalog_fixture.h"
 
+#include <sys/wait.h>
+#include <unistd.h>
 #include <cassert>
 #include <cstring>
 #include <filesystem>
@@ -56,26 +58,9 @@ class ExtensibleDatasetProvider final : public IChannelDatasetDescriptor {
  private:
     PluginLoader* loader_;
 };
-class StaticContractCatalog final : public IOperatorContractCatalog {
- public:
-    OperatorComponentContract component;
-    int Prepare(const std::vector<OperatorContractDeclaration>&, std::vector<PreparedOperatorContract>*,
-                DataSemanticsError*) override {
-        assert(false);
-        return -1;
-    }
-    int Commit(const std::vector<PreparedOperatorContract>&, DataSemanticsError*) override {
-        assert(false);
-        return -1;
-    }
-    int Lookup(const char* category, const char* name, OperatorComponentContract* out,
-               DataSemanticsError* error) override {
-        if (component.category != category || component.name != name)
-            return Fail(error, "NOT_FOUND", "fixture contract not found");
-        *out = component;
-        return 0;
-    }
-};
+using test::Call;
+using test::Describe;
+using test::StaticContractCatalog;
 class ControlledServices final : public IQuerier, public IOperatorDataContract {
  public:
     explicit ControlledServices(IQuerier* base)
@@ -111,23 +96,6 @@ class ControlledServices final : public IQuerier, public IOperatorDataContract {
     IOperatorDataContract* service_;
 };
 
-Json Call(IQuerier* querier, const char* operation, const Value& request) {
-    Json response;
-    DataSemanticsError error;
-    const auto rc = contracts::Control(querier, operation, request, &response, &error);
-    if (rc) std::cerr << operation << ": " << error.code << " " << error.field_path << " " << error.message << '\n';
-    assert(rc == 0);
-    return response;
-}
-Json Describe(IQuerier* querier, const Value& locator) {
-    Json request(rapidjson::kObjectType);
-    auto& a = request.GetAllocator();
-    Value target(rapidjson::kObjectType);
-    Set(target, "kind", "channel", a);
-    target.AddMember("locator", Copy(locator, a), a);
-    request.AddMember("target", target, a);
-    return Call(querier, "describe", request);
-}
 }  // namespace
 
 int main() {
@@ -140,11 +108,12 @@ int main() {
     for (int restart = 0; restart < 2; ++restart) {
         ExtensibleDatasetProvider metadata(loader);
         StaticContractCatalog static_catalog;
-        const char* libraries[]{CONFIG_PLUGIN_PATH, DATABASE_PLUGIN_PATH, NPI_PLUGIN_PATH};
+        const char* libraries[]{CONFIG_PLUGIN_PATH, DATABASE_PLUGIN_PATH, NPI_PLUGIN_PATH, METADATA_PLUGIN_PATH};
         const std::string config = "db_path=" + root + "/config.db";
         const std::string database_config = "config_file=" + root + "/database.yml";
-        const char* options[]{config.c_str(), database_config.c_str(), "{\"ldfile\":\"" NPI_PROTOCOLS_PATH "\"}"};
-        assert(loader->Load(".", libraries, options, 3) == 0);
+        const char* options[]{config.c_str(), database_config.c_str(), "{\"ldfile\":\"" NPI_PROTOCOLS_PATH "\"}",
+                              nullptr};
+        assert(loader->Load(".", libraries, options, 4) == 0);
         // The registry selects the last matching provider. Install the fixture
         // after the real provider so its extension type reaches this adapter.
         loader->Regist(IID_CHANNEL_DATASET_DESCRIPTOR, &metadata);
@@ -211,6 +180,32 @@ int main() {
         const auto static_actual = static_consumer->ResultJson();
         static_consumer.reset();
         Json empty(rapidjson::kObjectType);
+        // The reader process links no producer runtime and starts with a fresh plugin registry.
+        const auto data_path = root + "/static.db";
+        const auto registry_path = root + "/database.yml.managed.sqlite";
+        const auto registry_time = std::filesystem::last_write_time(registry_path);
+        assert(static_database->ExecuteSql("ALTER TABLE npm_result_progress RENAME TO unavailable_progress") >= 0);
+        const auto read_start = std::filesystem::last_write_time(data_path);
+        for (const char* mode : {"missing", "readonly", "unregistered"}) {
+            pid_t child = fork();
+            assert(child >= 0);
+            if (!child) {
+                const auto option =
+                    std::string(mode) == "unregistered"
+                        ? "type=sqlite;name=static;dataset_instance_id=independent;readonly=true;path=" + root +
+                              "/static.db"
+                        : database_config;
+                execl(METADATA_READER_PATH, METADATA_READER_PATH, mode, option.c_str(), CONFIG_PLUGIN_PATH,
+                      config.c_str(), component.contract_ref.c_str(), component.component_revision.c_str(), nullptr);
+                _exit(127);
+            }
+            int status;
+            assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+        assert(read_start == std::filesystem::last_write_time(data_path));
+        assert(registry_time == std::filesystem::last_write_time(registry_path));
+        assert(!std::filesystem::exists(data_path + ".managed.sqlite"));
+        assert(static_database->ExecuteSql("ALTER TABLE unavailable_progress RENAME TO npm_result_progress") >= 0);
         const auto metadata_before = Call(loader, "list", empty);
         size_t static_count = 0;
         Json static_locator;

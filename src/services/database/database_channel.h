@@ -10,6 +10,7 @@
 #include <framework/interfaces/idatabase_exploration.h>
 #include <framework/interfaces/idatabase_published_source.h>
 #include <framework/interfaces/idatabase_snapshot_source.h>
+#include <framework/interfaces/imanaged_dataset.h>
 
 #include <functional>
 #include <memory>
@@ -29,6 +30,7 @@ class DatabaseChannel : public IDatabaseChannel,
                         public IDatabaseArrowWrite,
                         public IDatabaseSnapshotSource,
                         public IDatabasePublishedSource,
+                        public IManagedDatasetRegistry,
                         public IDatabaseAtomicTarget,
                         public IDatabaseExplorationSource {
  public:
@@ -74,6 +76,8 @@ class DatabaseChannel : public IDatabaseChannel,
                               std::shared_ptr<IDatabaseSnapshotSession>* output) override;
     int CreateExplorationSession(const DatabaseSnapshotOptions& options,
                                  std::shared_ptr<IDatabaseExplorationSession>* output) override;
+    int DeclareManaged(const std::string& producer, const std::vector<std::string>& relations,
+                       DataSemanticsError* error) override;
     int CreatePublishedProgressReader(const DatabaseSnapshotOptions& options,
                                       std::shared_ptr<IDatabasePublishedProgressReader>* output) override;
 

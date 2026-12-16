@@ -243,6 +243,8 @@ bool TestCompose() {
     const std::string config_channel_option = PluginOption(scheduler_plugins, kConfigChannelPlugin);
     const std::string catalog_option = PluginOption(scheduler_plugins, kCatalogPlugin);
     const std::string binaddon_option = PluginOption(scheduler_plugins, kBinAddonPlugin);
+    ok = Expect(!PluginSpec(scheduler_plugins, "libflowsql_npm_metadata.so").empty(), "Scheduler needs NPM metadata") &&
+         ok;
     const std::string database_option = PluginOption(scheduler_plugins, kDatabasePlugin);
     const std::string stream_option = PluginOption(scheduler_plugins, kStreamPlugin);
 

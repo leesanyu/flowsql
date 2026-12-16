@@ -40,6 +40,7 @@ services:
         option: "data_dir=./dataframes;operator_db_path=./meta/flowsql_meta.db;exploration_shared_dir=/var/tmp/flowsql/exploration-shared"
       - name: libflowsql_binaddon.so
         option: "operator_db_path=./meta/flowsql_meta.db;upload_dir=./uploads/binaddon"
+      - name: libflowsql_npm_metadata.so
       - name: libflowsql_database.so
         option: "config_file=config/flowsql.yml"
       - name: libflowsql_stream.so
@@ -50,6 +51,7 @@ services:
     # use the same dataframe_shared_dir. Without both keys the database path stays available.
     option: '{"host":"127.0.0.1","port":18910,"static_dir":"exploration","semantics_upstream":"http://127.0.0.1:18803","dataframe_upstream":"http://127.0.0.1:18803","dataframe_shared_dir":"/var/tmp/flowsql/exploration-shared"}'
     plugins:
+      - name: libflowsql_npm_metadata.so
       - name: libflowsql_database.so
         option: "config_file=config/flowsql.yml"
       - name: libflowsql_visualization.so

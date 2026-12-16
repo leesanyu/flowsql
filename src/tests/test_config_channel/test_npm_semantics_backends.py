@@ -9,7 +9,7 @@ import tempfile
 
 from test_data_semantics_api import ROOT
 from test_operator_contract_api import running_contract_host
-from test_npm_semantics_http import http_client, run_all, write_all_capture, static_existing_case
+from test_npm_semantics_http import check_entity_widths, http_client, run_all, write_all_capture, static_existing_case
 from test_npm_semantics_pipeline import describe, host_process, publish_labels, resolve, semantic
 
 
@@ -84,7 +84,8 @@ def check(call, backend, result, mode, read_data=True):
                 assert all(r['__npm_run_status'] == 'completed' for r in observed)
                 assert all(r['__npm_run_id'] == context['run_id'] for r in observed)
         published[locator['table']] = relation
-    assert field_count == 358
+    check_entity_widths(call, entities)
+    assert field_count == 540, field_count
     assert semantic(call, 'list', {}) == before, 'description reads must not publish metadata'
     for entity_id, entity in entities.items():
         module, family = entity_id.rsplit('_ipv', 1)
@@ -163,7 +164,7 @@ def backend_case(executable, backend, evidence):
         (evidence / f'{backend}-restart.log').write_text((root / 'host.log').read_text())
         (evidence / f'{backend}-runs.json').write_text(json.dumps([first, second, third], ensure_ascii=False, indent=2))
         static_existing_case(executable, root, backend, evidence)
-    print(f'PASS {backend}: 12 entities, 37 objects, 358 fields, native types/NULL, exact relations, manual/history, HTTP/PCAPNG/restart', flush=True)
+    print(f'PASS {backend}: 12 entities, 37 objects, 540 fields, native types/NULL, exact relations, manual/history, HTTP/PCAPNG/restart', flush=True)
 
 
 if __name__ == '__main__':

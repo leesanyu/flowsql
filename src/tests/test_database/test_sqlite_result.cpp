@@ -8,7 +8,9 @@
 #include <services/database/drivers/sqlite_driver.h>
 
 #include <dlfcn.h>
+#include <services/database/database_plugin.h>
 #include <cassert>
+#include <common/loader.hpp>
 #include <string>
 
 // Count the actual SQLite calls in this executable, without instrumentation in the timed plugin.
@@ -89,7 +91,8 @@ struct Release {
 struct Query {
     std::unique_ptr<IBatchReader, Release> reader;
 
-    Query(IBatchReadable* source, const char* sql, const std::vector<DatabaseResultColumn>& columns = {}) {
+    template <typename Source>
+    Query(Source* source, const char* sql, const std::vector<DatabaseResultColumn>& columns = {}) {
         IBatchReader* raw = nullptr;
         assert(source->CreateReader(sql, &raw) == 0);
         reader.reset(raw);
@@ -219,18 +222,34 @@ void Known(IDbSession* session, IBatchReadable* source) {
     assert(direct.Schema()->field(0)->type()->id() == arrow::Type::INT64);
     SqliteReaderProbe::Check(direct.reader.get(), 0, 0);
     assert(!direct.Next());
-    assert(session->ExecuteSql("CREATE TABLE npm_test_data(x TEXT)") >= 0);
-    assert(session->ExecuteSql("INSERT INTO npm_test_data VALUES ('18446744073709551615')") >= 0);
-    assert(session->ExecuteSql("CREATE TABLE npm_result_entities(schema_canonical TEXT,data_table "
-                               "TEXT,history_relation TEXT,latest_relation TEXT,final_relation TEXT)") >= 0);
-    assert(session->ExecuteSql("INSERT INTO npm_result_entities(schema_canonical,data_table) "
-                               "VALUES('fields=1;1:x;6:uint64;0;0:;schema_metadata=0:','npm_test_data')") >= 0);
-    Query managed(source, "SELECT x AS n FROM npm_test_data");
-    auto field = managed.Schema()->field(0);
-    assert(field->name() == "n" && field->type()->id() == arrow::Type::UINT64 && !field->nullable());
-    SqliteReaderProbe::Check(managed.reader.get(), 0, 0);
-    assert(static_cast<const arrow::UInt64Array&>(*managed.Next()->column(0)).Value(0) == UINT64_MAX);
-    assert(!managed.Next());
+    {
+        struct Provider final : IManagedDatasetProvider {
+            const char* Producer() const override { return "test.integer"; }
+            bool Candidate(const ManagedRelation& r) const override { return r.name == "numbers"; }
+            int Inspect(const ManagedRelation& r, const ManagedCatalogQuery&, ManagedDatasetMetadata* out,
+                        DataSemanticsError*) const override {
+                assert(r.fields.size() == 1 && r.fields[0].name == "x" && r.fields[0].native_type == "TEXT");
+                *out = {Producer(),          "number", "data",
+                        "/resources/number", "",       arrow::schema({arrow::field("x", arrow::uint64(), false)})};
+                return 0;
+            }
+        } provider;
+        auto* loader = PluginLoader::Single();
+        loader->Regist(IID_MANAGED_DATASET_PROVIDER, &provider);
+        DatabasePlugin plugin;
+        assert(plugin.Option("type=sqlite;name=probe;path=:memory:;pool_size=1") == 0);
+        assert(plugin.Load(loader) == 0 && plugin.Start() == 0);
+        auto db = plugin.AcquireChannel("sqlite", "probe");
+        assert(db && db->ExecuteSql("CREATE TABLE numbers(x TEXT)") >= 0);
+        assert(db->ExecuteSql("INSERT INTO numbers VALUES ('18446744073709551615')") >= 0);
+        Query managed(db.get(), "SELECT x AS n FROM numbers");
+        auto field = managed.Schema()->field(0);
+        assert(field->name() == "n" && field->type()->id() == arrow::Type::UINT64 && !field->nullable());
+        SqliteReaderProbe::Check(managed.reader.get(), 0, 0);
+        assert(static_cast<const arrow::UInt64Array&>(*managed.Next()->column(0)).Value(0) == UINT64_MAX);
+        assert(!managed.Next());
+    }
+    PluginLoader::Single()->Unload();
     for (bool empty : {false, true}) {
         Query sum(source,
                   empty ? "SELECT SUM(i),MAX(CASE WHEN i<0 THEN 1 END) FROM t WHERE 0"

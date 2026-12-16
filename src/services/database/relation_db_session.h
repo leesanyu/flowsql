@@ -108,6 +108,11 @@ class RelationDbSessionBase : public IDbSession, public IBatchReadable, public I
     // IBatchReadable 实现
     int CreateReader(const char* query, IBatchReader** reader) override {
         last_error_.clear();
+        auto projection = ResolveProjection(*this, query);
+        if (!projection.ok()) {
+            last_error_ = projection.status().ToString();
+            return -1;
+        }
         IResultSet* raw_result = nullptr;
         if (ExecuteQuery(query, &raw_result) != 0) return -1;
         std::unique_ptr<IResultSet> result(raw_result);
@@ -115,7 +120,7 @@ class RelationDbSessionBase : public IDbSession, public IBatchReadable, public I
         auto schema = InferSchema(result.get(), &last_error_);
         if (!schema) return -1;
 
-        auto managed = ManagedQuerySchema(this, driver_->DriverName(), query, schema);
+        auto managed = projection->Bind(schema);
         if (!managed.ok()) {
             last_error_ = managed.status().ToString();
             return -1;

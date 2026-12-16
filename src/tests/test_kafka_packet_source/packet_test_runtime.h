@@ -56,11 +56,12 @@ class Runtime {
             "libflowsql_config_channel.so", "libflowsql_database.so", "libflowsql_builtin.so",
             "libflowsql_catalog.so",        "libflowsql_npi.so",      "libflowsql_scheduler.so",
             "libflowsql_binaddon.so",       "libflowsql_task.so",     "libflowsql_flow_labeling.so",
-            "libflowsql_kafka.so"};
-        const char* options[] = {config.c_str(), database.c_str(),     nullptr,       catalog.c_str(),
-                                 npi.c_str(),    scheduler.c_str(),    addon.c_str(), task.c_str(),
-                                 nullptr,        kafka_options.c_str()};
-        Check(loader->Load(get_absolute_process_path(), libraries, options, kafka_options.empty() ? 9 : 10) == 0,
+            "libflowsql_npm_metadata.so",   "libflowsql_kafka.so"};
+        const char* options[] = {config.c_str(),       database.c_str(), nullptr,      catalog.c_str(), npi.c_str(),
+                                 scheduler.c_str(),    addon.c_str(),    task.c_str(), nullptr,         nullptr,
+                                 kafka_options.c_str()};
+        Check(loader->Load(get_absolute_process_path(), libraries, options,
+                           std::size(libraries) - kafka_options.empty()) == 0,
               "plugins_load");
         libraries_.active = true;
         Check(loader->StartAll() == 0, "plugins_start");
