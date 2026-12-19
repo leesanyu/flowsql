@@ -1,6 +1,20 @@
 # 即时工作台
 
-2026-12-19 WIP=0，[数据流执行前预览](archive/feat-flow-execution-preview.md) 已完成并归档。T1 至 T3 全部通过。
+2026-12-19 WIP=0，数据库间有界批量传输已完成并归档。
 
-- 原生环境执行筛选后的 11 个用例和 10 项依赖检查，21/21 通过，零跳过。前端执行方式 6/6 通过。已复核明暗主题 1440、390 像素下的预览与交互、C++ 改动格式、响应 Schema、源码及产物摘要。
-- 本地证据见 `evidence/flow-execution-preview/` 和 `evidence/test-environment/20261219T065654Z-c25e03b2/`，未入库。使用临时 SQLite、内存 Kafka 夹具、实际 Python Worker、Web 代理和 Chromium，未验证外部数据库和 Kafka 服务。
+## 完成结果
+
+- 四种数据库均实现逐批读取，直传统一经过源端读取、目标确认和可选快照留存。
+- 必测方向 SQLite→独立 SQLite、SQLite→ClickHouse、MySQL→PostgreSQL、PostgreSQL→MySQL、ClickHouse→SQLite 均通过。
+- 预算默认 128 KiB 单批、4 MiB 总在途。报告包含读取、转换、IPC、目标参数、快照和受管总峰值。
+- 事务目标按提交确认，ClickHouse 按同步 INSERT 响应确认。未知结果停止传输，不自动重试。SQLite 同物理关系拒绝，MySQL 目标限定 InnoDB。
+- Web 结果支持 summary、snapshot、零行和完整快照。快照逐批落地临时 Arrow 文件。配额或存储失败返回 RESULT_CAPTURE_FAILED，并保留已确认交付范围。
+- SQL 工作流文档已补充语法、限制和性能口径。规格已移入 tasks/archive，backlog 已标记完成。
+
+## 验收证据
+
+- route3.test：相关 CTest 6/6 通过。
+- pg.test：数据库传输及环境预检 2/2 通过。
+- matrix-*.jsonl、verify_matrix.log：五方向 20 组，窄宽行各覆盖超过预算 10 倍和 100 倍，20/20 独立连接校验通过。
+- performance.sha256：最终产物摘要。
+- clang-format、git diff --check：通过。

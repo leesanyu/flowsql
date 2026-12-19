@@ -567,6 +567,14 @@ int main() {
             Call(loader, "/tasks/batch/execute",
                  Object({{"sql_text", "SELECT * FROM sqlite.test.input INTO sqlite.test.plain"}, {"mode", "sync"}}));
         assert(Get(plain, "status") == "completed" && plain["results"].Size() == 1);
+        assert(plain["result"]["publication"]["confirmed_rows"].GetUint64() == 3);
+        const auto summary =
+            Call(loader, "/tasks/batch/execute",
+                 Object({{"sql_text", "SELECT * FROM sqlite.test.input INTO sqlite.test.brief WITH result='summary'"},
+                         {"mode", "sync"}}));
+        assert(Get(summary, "status") == "completed" && summary["results"].Empty());
+        assert(summary["result"]["publication"]["fields"].Size() == 2);
+        AssertWritten(db, "brief");
         assert(channels->Unregister("metrics") == 0 && channels->Unregister("output") == 0);
         assert(catalog_service->SetActive("resulttest", "analysis", false) == 0);
         assert(Call(loader, "/tasks/results/read",

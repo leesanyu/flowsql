@@ -17,8 +17,13 @@ namespace flowsql {
 namespace database {
 
 DatabaseChannel::DatabaseChannel(const std::string& type, const std::string& name, IDbDriver* driver,
-                                 SessionFactory session_factory)
-    : type_(type), name_(name), driver_(driver), session_factory_(std::move(session_factory)) {}
+                                 SessionFactory session_factory,
+                                 std::unordered_map<std::string, std::string> parameters)
+    : type_(type),
+      name_(name),
+      driver_(driver),
+      session_factory_(std::move(session_factory)),
+      parameters_(std::move(parameters)) {}
 
 DatabaseChannel::~DatabaseChannel() {
     if (opened_) Close();

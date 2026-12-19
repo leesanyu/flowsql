@@ -744,6 +744,16 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
     if (MatchKeyword("INTO")) {
         stmt.dest = ReadChannelRef(&stmt.error);
         if (stmt.dest.empty()) return fail("expected destination channel name after INTO");
+        std::unordered_map<std::string, std::string> options;
+        if (!parse_with_params(&options, &stmt.error)) return stmt;
+        if (!options.empty()) {
+            if (!db || stmt.HasOperator() || !HasDatabaseReferenceShape(stmt.dest) ||
+                stmt.dest.rfind("dataframe.", 0) == 0 || options.size() != 1 || !options.count("result"))
+                return fail("WITH result requires direct database transfer to a table");
+            const auto& mode = options.at("result");
+            if (mode != "summary" && mode != "snapshot") return fail("expected result='summary' or 'snapshot'");
+            stmt.transfer_summary = mode == "summary";
+        }
         stmt.target = scan.Range(target, pos_);
     }
     SkipWhitespace();

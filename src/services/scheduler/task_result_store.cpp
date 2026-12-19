@@ -6,9 +6,11 @@
 #include <arrow/ipc/api.h>
 #include <fcntl.h>
 #include <framework/interfaces/iaccess_tools.h>
+#include <openssl/evp.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <array>
 #include <cmath>
 #include <common/task_result_contract.hpp>
 #include <filesystem>
@@ -220,7 +222,63 @@ std::shared_ptr<arrow::Table> TaskResultStore::Load(const Value& manifest, const
         throw AccessError("RESULT_UNAVAILABLE", "saved dataset shape failed validation", 503);
     return table;
 }
+StagedResultSnapshot::~StagedResultSnapshot() {
+    if (!path.empty() && stream) unlink(path.c_str());
+}
+std::unique_ptr<StagedResultSnapshot> TaskResultStore::Snapshot() {
+    auto snapshot = std::make_unique<StagedResultSnapshot>();
+    snapshot->path = options_.directory + "/" + Token() + ".pending";
+    snapshot->limit = std::min(options_.task_bytes, options_.total_bytes);
+    return snapshot;
+}
+
+arrow::Status StagedResultSnapshot::Append(const std::shared_ptr<arrow::RecordBatch>& batch) {
+    if (!writer) {
+        const auto fd = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (fd < 0) return arrow::Status::IOError("RESULT_STORAGE_FAILED: create snapshot");
+        ARROW_ASSIGN_OR_RAISE(stream, arrow::io::FileOutputStream::Open(fd));
+        ARROW_ASSIGN_OR_RAISE(writer, arrow::ipc::MakeStreamWriter(stream, batch->schema()));
+    }
+    ARROW_RETURN_NOT_OK(writer->WriteRecordBatch(*batch));
+    ARROW_ASSIGN_OR_RAISE(auto position, stream->Tell());
+    bytes = position;
+    rows += batch->num_rows();
+    if (bytes > limit) return arrow::Status::CapacityError("RESULT_LIMIT: result storage quota exceeded");
+    return arrow::Status::OK();
+}
+
+int TaskResultStore::PublishSnapshot(const TaskResultPublish& request, StagedResultSnapshot& staged,
+                                     std::string* output, std::string* error) {
+    try {
+        Check(staged.writer->Close().ok(), "finish snapshot");
+        staged.bytes = Arrow(staged.stream->Tell());
+        Check(fsync(staged.stream->file_descriptor()) == 0 && staged.stream->Close().ok(), "sync snapshot");
+        std::ifstream file(staged.path, std::ios::binary);
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        Check(hash && EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) == 1, "start snapshot digest");
+        std::array<char, 32768> chunk;
+        uint64_t total = 0;
+        while (file.read(chunk.data(), chunk.size()) || file.gcount()) {
+            total += file.gcount();
+            Check(EVP_DigestUpdate(hash.get(), chunk.data(), file.gcount()) == 1, "update snapshot digest");
+        }
+        unsigned char bytes[EVP_MAX_MD_SIZE];
+        unsigned size;
+        Check(file.eof() && total == staged.bytes && EVP_DigestFinal_ex(hash.get(), bytes, &size) == 1,
+              "snapshot digest");
+        staged.digest = Hex(bytes, size);
+    } catch (const std::exception& e) {
+        *error = e.what();
+        return -1;
+    }
+    return PublishResult(request, &staged, output, error);
+}
+
 int TaskResultStore::Publish(const TaskResultPublish& request, std::string* output, std::string* error) {
+    return PublishResult(request, nullptr, output, error);
+}
+int TaskResultStore::PublishResult(const TaskResultPublish& request, StagedResultSnapshot* staged, std::string* output,
+                                   std::string* error) {
     std::lock_guard<std::mutex> lock(mutex_);
     output->clear();
     error->clear();
@@ -232,8 +290,9 @@ int TaskResultStore::Publish(const TaskResultPublish& request, std::string* outp
         const auto result = Hash(request.execution_id + ":" + std::to_string(request.statement_index) + ":" +
                                  std::to_string(request.stage_index));
         std::map<std::string, std::string> blobs;
-        uint64_t bytes = 0;
+        uint64_t bytes = staged ? staged->bytes : 0;
         for (const auto& [id, table] : tables) {
+            if (staged && id == "primary") continue;
             blobs[id] = Serialize(*table);
             bytes += blobs[id].size();
         }
@@ -254,8 +313,9 @@ int TaskResultStore::Publish(const TaskResultPublish& request, std::string* outp
             Value data(rapidjson::kObjectType), fields(rapidjson::kArrayType);
             Set(data, "dataset_id", id, a);
             Set(data, "role", id == "primary" ? "primary" : "auxiliary", a);
-            Set(data, "content_sha256", Hash(blobs.at(id)), a);
-            data.AddMember("row_count", table->num_rows(), a);
+            const bool streamed = staged && id == "primary";
+            Set(data, "content_sha256", streamed ? staged->digest : Hash(blobs.at(id)), a);
+            data.AddMember("row_count", streamed ? staged->rows : table->num_rows(), a);
             for (int i = 0; i < table->num_columns(); ++i) {
                 const auto field = table->field(i);
                 Value f(rapidjson::kObjectType);
@@ -299,6 +359,12 @@ int TaskResultStore::Publish(const TaskResultPublish& request, std::string* outp
         usage.Next();
         if (bytes + usage.Number(0) > options_.total_bytes || bytes + usage.Number(1) > options_.task_bytes)
             throw AccessError("RESULT_LIMIT", "result storage quota exceeded", 413);
+        if (staged) {
+            auto path = BlobPath(options_, result, "primary");
+            created.push_back(path);
+            Check(rename(staged->path.c_str(), path.c_str()) == 0, "publish snapshot");
+            staged->path.clear();
+        }
         for (const auto& [id, blob] : blobs) {
             const auto path = BlobPath(options_, result, id);
             created.push_back(path);

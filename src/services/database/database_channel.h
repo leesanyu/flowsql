@@ -10,6 +10,7 @@
 #include <framework/interfaces/idatabase_exploration.h>
 #include <framework/interfaces/idatabase_published_source.h>
 #include <framework/interfaces/idatabase_snapshot_source.h>
+#include <framework/interfaces/idatabase_transfer.h>
 #include <framework/interfaces/imanaged_dataset.h>
 
 #include <functional>
@@ -26,6 +27,7 @@ namespace database {
 // DatabaseChannel — 通用数据库通道实现
 // 持有 IDbDriver 弱引用和 Session 工厂，支持连接池复用
 class DatabaseChannel : public IDatabaseChannel,
+                        public IDatabaseTransfer,
                         public IDatabasePreparedCommand,
                         public IDatabaseArrowWrite,
                         public IDatabaseSnapshotSource,
@@ -38,7 +40,11 @@ class DatabaseChannel : public IDatabaseChannel,
 
     DatabaseChannel(const std::string& type, const std::string& name,
                     IDbDriver* driver,  // 弱引用，不持有所有权
-                    SessionFactory session_factory);
+                    SessionFactory session_factory, std::unordered_map<std::string, std::string> parameters);
+    std::unique_ptr<ITransferInsert> OpenTransferInsert() override;
+    arrow::Result<TransferRelation> InspectTransfer(const std::string& table) override;
+    arrow::Status ReadTransfer(const std::string& sql, const TransferLimits& limits, const TransferConsumer& consumer,
+                               TransferReadStats* stats) override;
     ~DatabaseChannel() override;
 
     // IChannel
@@ -89,6 +95,7 @@ class DatabaseChannel : public IDatabaseChannel,
     std::string name_;
     IDbDriver* driver_;  // 弱引用
     SessionFactory session_factory_;
+    std::unordered_map<std::string, std::string> parameters_;
     bool opened_ = false;
     std::string last_error_;
 };

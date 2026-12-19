@@ -4,8 +4,8 @@
 #ifndef _FLOWSQL_SERVICES_DATABASE_DRIVERS_CLICKHOUSE_DRIVER_H_
 #define _FLOWSQL_SERVICES_DATABASE_DRIVERS_CLICKHOUSE_DRIVER_H_
 
-#include <framework/interfaces/idatabase_arrow_write.h>
 #include <framework/interfaces/idatabase_exploration.h>
+#include <framework/interfaces/idatabase_transfer.h>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -68,13 +68,15 @@ class ClickHouseSession : public IDbSession,
                           public IArrowReadable,
                           public IArrowWritable,
                           public IDbSnapshotSession,
-                          public IDatabaseArrowWrite,
+                          public ITransferInsert,
                           public IDatabaseExplorationSession {
  public:
     ClickHouseSession(const std::string& host, int port, const std::string& user, const std::string& password,
                       const std::string& database, std::shared_ptr<ClickHouseWriteTransport> write_transport = nullptr);
     ~ClickHouseSession() override = default;
 
+    void CancelInsert() override;
+    bool InsertSent() const override { return insert_sent_; }
     int BeginSnapshot(const DatabaseSnapshotOptions& options) override;
     int SnapshotPage(const char* sql, const DatabaseParameter* parameters, size_t count,
                      std::shared_ptr<arrow::Schema> expected, uint32_t rows, uint64_t bytes,
@@ -135,6 +137,7 @@ class ClickHouseSession : public IDbSession,
     std::string exploration_query_id_;
     void KillExplorationQuery();
     std::shared_ptr<httplib::Client> snapshot_client_;
+    bool insert_sent_ = false;
     std::shared_ptr<ClickHouseWriteTransport> write_transport_;
     std::string host_;
     int port_;

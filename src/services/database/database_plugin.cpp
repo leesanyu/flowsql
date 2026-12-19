@@ -223,7 +223,7 @@ std::shared_ptr<DatabaseChannel> DatabasePlugin::GetSharedLocked(const char* typ
     };
 
     // 5. 创建通道并打开连接
-    auto channel = std::make_shared<DatabaseChannel>(type, name, driver_ptr, session_factory);
+    auto channel = std::make_shared<DatabaseChannel>(type, name, driver_ptr, session_factory, cfg_it->second);
     if (channel->Open() != 0) {
         last_error_ = "connection failed: " + key;
         return nullptr;

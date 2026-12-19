@@ -2555,23 +2555,6 @@ int SchedulerPlugin::ExecuteTransfer(IChannel* source, IChannel* sink, const std
         return ReadDatabaseSource(src, stmt, dst, error);
     }
 
-    if (source_type == ChannelType::kDatabase && sink_type == ChannelType::kDatabase) {
-        auto* src = dynamic_cast<IDatabaseChannel*>(source);
-        auto* dst = dynamic_cast<IDatabaseChannel*>(sink);
-        if (!src || !dst) return -1;
-
-        auto tmp = std::make_shared<DataFrameChannel>("_adapter", std::to_string(++tmp_channel_seq_));
-        tmp->Open();
-
-        int rc = ReadDatabaseSource(src, stmt, tmp.get(), error);
-        if (rc != 0) return rc;
-
-        std::string table = ExtractTableName(stmt.dest);
-        int64_t rows = ChannelAdapter::WriteFromDataFrame(tmp.get(), dst, table.c_str(), error);
-        if (rows_affected) *rows_affected = rows;
-        return (rows < 0) ? -1 : 0;
-    }
-
     if (error) *error = "unsupported transfer: " + source_type + " → " + sink_type;
     return -1;
 }

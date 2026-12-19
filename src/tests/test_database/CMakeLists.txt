@@ -91,6 +91,16 @@ set_target_properties(test_database_manager PROPERTIES
 )
 
 # Exercise the scheduler with a recording lease around each real database channel.
+add_executable(test_database_transfer test_database_transfer.cpp)
+target_include_directories(test_database_transfer PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_database_transfer arrow rapidjson)
+target_compile_options(test_database_transfer PRIVATE -UNDEBUG)
+target_link_libraries(test_database_transfer flowsql_common OpenSSL::Crypto)
+add_dependencies(test_database_transfer flowsql_database flowsql_scheduler flowsql_catalog flowsql_config_channel flowsql_builtin)
+set_target_properties(test_database_transfer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_database_transfer COMMAND $<TARGET_FILE:test_database_transfer>)
+set_tests_properties(test_database_transfer PROPERTIES WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/output TIMEOUT 240)
+
 add_executable(test_native_query test_native_query.cpp ${CMAKE_SOURCE_DIR}/framework/core/channel_adapter.cpp)
 target_include_directories(test_native_query PRIVATE ${CMAKE_SOURCE_DIR})
 add_thirddepen(test_native_query arrow rapidjson)

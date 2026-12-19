@@ -220,6 +220,17 @@ class Runtime:
 
 
 def discovery(rt):
+    transfer = "SELECT * FROM sqlite.work.requests INTO sqlite.work.copied"
+    for suffix, mode in [("", "完整快照"), (" WITH result='summary'", "仅摘要"), (" WITH result='snapshot'", "完整快照")]:
+        plan = rt.ok('/api/tasks/sql/analyze', dict(sql_text="EXPLAIN " + transfer + suffix))['plans'][0]
+        assert plan['stages'][0]['materialization'] == 'batch', plan
+        sink = plan['stages'][-1]
+        assert sink['materialization'] == 'batch' and mode in sink['reason'] and '事务' in sink['reason'], plan
+    for bad in [transfer + " WITH result='auto'", transfer + " WITH result='summary',result='snapshot'",
+                "SELECT * FROM sqlite.work.requests INTO dataframe.out WITH result='summary'",
+                "SELECT * FROM dataframe.samples INTO sqlite.work.copied WITH result='summary'"]:
+        status, detail = call(rt.web, '/api/tasks/batch/execute', dict(mode='sync', sql_text=bad))
+        assert status == 400, detail
     listing = rt.ok('/api/channels/list')
     rows = listing if isinstance(listing, list) else listing['channels']
     sample = next(row for row in rows if row['name'] == 'samples')

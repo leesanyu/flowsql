@@ -29,7 +29,7 @@
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [ ] | 数据库间有界批量传输 (`database-batch-transfer`) | P2 | 让搬运大表的用户在包括源端驱动在内的内存预算下持续读写，遇到慢目标、取消或失败时能核对已提交、已回滚、未发送和结果未知的范围。 | [规格](specs/feat-database-batch-transfer.md) |
+| [x] | 数据库间有界批量传输 (`database-batch-transfer`) | P2 | 让用户在 SQLite、MySQL、PostgreSQL 和 ClickHouse 之间搬运大表时，按包含两端驱动缓冲的内存预算持续读写，遇到慢目标、取消或失败时能核对已确认、已回滚、未发送和结果未知的范围。 | [归档](archive/feat-database-batch-transfer.md) |
 | [ ] | 有限聚合直连算子 (`finite-aggregate-pipeline`) | P2 | 让分析者在一次提交中将 DataFrame 聚合或有限时间窗口的汇总结果交给相容算子，无需管理中间通道。 | [规格](specs/feat-finite-aggregate-pipeline.md) |
 | [ ] | 实时窗口通用化 (`stream-window-core`) | P2 | 让能提供分区进度的实时来源复用事件时间窗口，无需在解析器、调度器或窗口计算中增加来源专属判断，封窗结果和来源确认可核对。 | [规格](specs/feat-stream-window-core.md) |
 | [ ] | 窗口后算子组合 (`stream-window-pipeline`) | P2 | 让实时指标用户将封窗结果直接交给相容的无状态逐批算子，保留窗口身份和状态，变换与交付失败时可核对未确认范围。 | [规格](specs/feat-stream-window-pipeline.md) |

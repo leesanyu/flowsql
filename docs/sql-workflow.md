@@ -75,6 +75,23 @@ MySQL 收到的查询从 `SELECT` 到 `ORDER BY ms`，其中表名为 `requests`
 - 每条原生查询只下发一次。跨通道、未登记的来源、含糊的来源或残缺的阶段会在下发前报错。源库拒绝列名或表达式时，执行阶段返回错误，不会改成本地计算。算子过滤所用的列要以算子实际输出为准。
 - 入口只接受能绑定到一个已登记数据库的原生 `SELECT`。不支持跨库关联、以 `WITH` 开头的查询、建表或写入脚本。多条查询仍按分号分句，分别执行。
 
+## 数据库间批量传输
+
+当来源和目标都是已登记的 SQLite、MySQL、PostgreSQL 或 ClickHouse 表，且 SQL 没有算子、聚合和连接条件时，可以直接按批传输。
+
+```sql
+SELECT id, value
+FROM postgres.work.orders
+INTO mysql.work.orders_copy
+WITH result='snapshot';
+```
+
+传输绑定一次源表结构和目标表结构。默认批次上限为 128 KiB，总在途预算为 4 MiB。源端驱动缓冲、Arrow 转换、IPC、目标写入参数和快照暂存都计入预算。目标变慢时源端停止取数，超过单行上限会失败。目标是 SQLite、MySQL 或 PostgreSQL 时，每批以事务提交作为确认。ClickHouse 以同步 `INSERT` 响应作为确认，不承诺回滚。
+
+`result='summary'` 只保留结构和交付摘要。 `result='snapshot'` 保留完整明细，快照逐批写入临时文件并受任务结果配额限制。未确认的写入会分别记录为未发送或未知，任务不会自动重投。结果中的 `read_rows` 必须等于 `confirmed_rows`、`rolled_back_rows`、`not_sent_rows` 和 `unknown_rows` 之和。SQLite 同一物理文件的同表写入会拒绝，MySQL 目标表必须使用 InnoDB。无法无损映射的类型也会在绑定阶段拒绝。
+
+性能指标中的驱动峰值、转换峰值、IPC 峰值、目标参数峰值和快照峰值是 FlowSQL 客户端可核算的受管缓冲。数据库服务端内存和进程 RSS 单独测量，不能将历史样本当作容量保证。
+
 ## 各阶段的过滤能力
 
 每个阶段最多写一个 `WHERE`。`FROM` 后过滤原始输入，`USING` 或 `THEN` 后过滤该算子产生的行。条件只能引用该阶段已有的字段。多来源查询不能共用一个来源 `WHERE`。

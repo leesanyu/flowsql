@@ -411,10 +411,13 @@ int ClickHouseSession::WriteArrowBatches(const char* table,
     return WriteArrowBatchesWithPool(table, batches, arrow::default_memory_pool());
 }
 
+void ClickHouseSession::CancelInsert() { write_transport_->client.stop(); }
+
 int ClickHouseSession::WriteArrowBatchesWithPool(const char* table,
                                                  const std::vector<std::shared_ptr<arrow::RecordBatch>>& batches,
                                                  arrow::MemoryPool* pool) {
     last_error_.clear();
+    insert_sent_ = false;
     if (!table || !*table || !pool) {
         last_error_ = "invalid Arrow write table or memory pool";
         return EINVAL;
@@ -432,11 +435,13 @@ int ClickHouseSession::WriteArrowBatchesWithPool(const char* table,
     if (serialized != 0) return serialized;
 
     std::string query = "INSERT INTO " + QuoteIdentifier(table) + " FORMAT ArrowStream";
-    std::string path = "/?database=" + database_ + "&query=" + httplib::detail::encode_url(query);
+    std::string path = "/?database=" + httplib::detail::encode_url(database_) +
+                       "&async_insert=0&wait_end_of_query=1&query=" + httplib::detail::encode_url(query);
 
     httplib::Headers headers = {{"X-ClickHouse-User", user_}, {"X-ClickHouse-Key", password_}};
 
     std::lock_guard<std::mutex> lock(write_transport_->mutex);
+    insert_sent_ = true;
     auto res = write_transport_->client.Post(
         path, headers, static_cast<size_t>(body->size()),
         [body](size_t offset, size_t length, httplib::DataSink& sink) {

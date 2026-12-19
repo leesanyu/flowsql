@@ -129,6 +129,9 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
     if (native) Set(*plan, "query_mode", "native_sql", a);
     if (stmt.aggregation)
         Set(*plan, "query_mode", stmt.aggregation->streaming ? "stream_window" : "finite_aggregation", a);
+    std::string dialect, destination, relation;
+    const bool direct = native && !stmt.HasOperator() && !IsDataframeRefName(stmt.dest) &&
+                        ParseDatabaseDestination(stmt.dest, &dialect, &destination, &relation) && !relation.empty();
     bool aggregate = native && stmt.grouped;
     bool projection_known = !stmt.compound_source;
     if (native)
@@ -173,11 +176,13 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
             fields = CatalogFields(querier_, DatabaseLocator(sources.resolved_sources[i]), a);
         const bool local = dynamic_cast<IDataFrameChannel*>(channel);
         add("source", sources.resolved_sources[i], local ? "local" : "source",
-            local      ? "table"
+            direct     ? "batch"
+            : local    ? "table"
             : database ? "unknown"
             : block    ? "batch"
                        : "unknown",
-            local      ? "读取 DataFrame 快照"
+            direct     ? "按字节预算逐批读取，目标确认后继续"
+            : local    ? "读取 DataFrame 快照"
             : database ? "源端读取，驱动内存占用未确定"
             : block    ? "按批提供输入"
                        : "读取方式未确定");
@@ -281,8 +286,14 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
     }
     if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest) && !native)
         transfer(stmt.aggregation ? "summary" : stmt.HasOperator() ? "unknown" : "detail");
-    add("output", stmt.dest.empty() ? "工作台结果" : stmt.dest, "output", block ? "unknown" : "table",
-        stmt.dest.empty() ? "返回查询结果" : "写入指定出口");
+    if (direct) {
+        std::string reason = dialect == "clickhouse" ? "同步 INSERT 响应确认" : "按批事务提交确认";
+        reason += stmt.transfer_summary ? "，仅摘要" : "，完整快照";
+        add("output", stmt.dest, "output", "batch", reason + "，运行时校验表结构");
+    } else {
+        add("output", stmt.dest.empty() ? "工作台结果" : stmt.dest, "output", block ? "unknown" : "table",
+            stmt.dest.empty() ? "返回查询结果" : "写入指定出口");
+    }
     plan->AddMember("stages", stages, a);
     return error::OK;
 }

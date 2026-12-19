@@ -42,6 +42,14 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
           fields_(schema->fields()),
           metadata_(schema->metadata()) {}
 
+    int64_t PeakRowBytes() const { return peak_row_; }
+
+    void SetTransferLimit(int64_t bytes, arrow::MemoryPool* pool) {
+        pool_ = pool;
+        limit_ = bytes;
+        old_limit_ = sqlite3_limit(db_, SQLITE_LIMIT_LENGTH, static_cast<int>(bytes));
+    }
+
     int BindResultColumns(const std::vector<DatabaseResultColumn>& columns) override {
         if (schema_) return Fail("SQLite result schema already frozen");
         for (const auto& column : columns) {
@@ -79,7 +87,9 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
         if (Prepare() != 0) return -1;
         if (!pending_) {
             while (cursor_ && rows_ < batch_size_) {
-                if (Advance() < 0) return -1;
+                int rc = Advance();
+                if (rc < 0) return -1;
+                if (rc > 0) break;
             }
             if (!rows_) return 1;
             std::vector<std::shared_ptr<arrow::Array>> arrays;
@@ -90,6 +100,7 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
             }
             pending_ = arrow::RecordBatch::Make(schema_, rows_, std::move(arrays));
             rows_ = 0;
+            batch_bytes_ = 0;
         }
         // A long NULL prefix may span multiple output batches. Slice it without decoding it again.
         auto batch = pending_;
@@ -113,6 +124,10 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
     }
 
     void Close() override {
+        if (limit_) {
+            sqlite3_limit(db_, SQLITE_LIMIT_LENGTH, old_limit_);
+            limit_ = 0;
+        }
         cursor_.reset();
         columns_.clear();
         pending_.reset();
@@ -209,11 +224,24 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
 
     int Advance() {
         if (cancelled_) return Fail("SQLite read cancelled");
-        if (!cursor_->Next()) {
+        if (!deferred_ && !cursor_->Next()) {
             if (cancelled_) return Fail("SQLite read cancelled");
             if (const char* error = cursor_->ReadError()) return Fail(error);
             cursor_.reset();
             return 0;
+        }
+        if (limit_) {
+            int64_t bytes = 0;
+            for (int i = 0; i < sqlite3_column_count(stmt_); ++i) {
+                const int storage = sqlite3_column_type(stmt_, i);
+                bytes += 9;
+                if (storage == SQLITE_TEXT || storage == SQLITE_BLOB) bytes += sqlite3_column_bytes(stmt_, i);
+            }
+            peak_row_ = std::max(peak_row_, bytes);
+            if (bytes > limit_) return Fail("transfer row exceeds batch byte limit");
+            deferred_ = batch_bytes_ + bytes > limit_;
+            if (deferred_) return schema_ ? 1 : Fail("transfer schema probe exceeds batch byte limit");
+            batch_bytes_ += bytes;
         }
         for (int i = 0; i < static_cast<int>(columns_.size()); ++i) {
             const int storage = sqlite3_column_type(stmt_, i);
@@ -338,6 +366,9 @@ class SqliteBatchReader final : public IBatchReader, public IDatabaseResultBindi
     int rows_ = 0;
     int64_t probe_bytes_ = 0;
     int batch_size_ = 1024;
+    int64_t limit_ = 0, batch_bytes_ = 0, peak_row_ = 0;
+    int old_limit_ = 0;
+    bool deferred_ = false;
     arrow::MemoryPool* pool_ = arrow::default_memory_pool();
     std::shared_ptr<arrow::Schema> schema_;
     std::shared_ptr<arrow::RecordBatch> pending_;

@@ -30,6 +30,7 @@
 #include <thread>
 #include <unordered_set>
 
+#include "database_transfer.h"
 #include "framework/core/channel_adapter.h"
 #include "framework/core/dataframe.h"
 #include "framework/core/dataframe_channel.h"
@@ -1773,6 +1774,62 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             }
             IChannel* source = input_channels[0];
             std::string source_type(source->Type());
+            if (!stmt.aggregation && source_type == ChannelType::kDatabase && sink_type == ChannelType::kDatabase) {
+                DatabaseDelivery delivery;
+                auto status = TransferDatabase(
+                    *dynamic_cast<IDatabaseChannel*>(source), *dynamic_cast<IDatabaseChannel*>(sink), stmt,
+                    capture_result && !stmt.transfer_summary ? result_store_.get() : nullptr, &delivery);
+                std::vector<std::string> names;
+                if (delivery.schema) names = delivery.schema->field_names();
+                semantic_capture.Finish(true);
+                auto context = semantic_capture.Context(semantic_subject, names, projections, stmt.SqlPart());
+                if (status.ok() && delivery.snapshot) {
+                    TaskResultPublish publish;
+                    publish.execution_id = execution_id;
+                    publish.statement_index = statement_index;
+                    publish.stage_index = 0;
+                    publish.producer = "sql.final";
+                    publish.context_json = dataset::Encode(context);
+                    publish.analysis.basis_json = QueryBasis(stmt, aggregate, database_block_candidate);
+                    std::string manifest, issue;
+                    auto empty = arrow::Table::MakeEmpty(delivery.schema);
+                    if (!empty.ok() ||
+                        (publish.primary = *empty,
+                         result_store_->PublishSnapshot(publish, *delivery.snapshot, &manifest, &issue))) {
+                        delivery.stage = "result_capture";
+                        status = arrow::Status::IOError(empty.ok() ? issue : empty.status().message());
+                    }
+                }
+                delivery.state = status.ok() ? "completed" : status.IsCancelled() ? "cancelled" : "failed";
+                if (!status.ok())
+                    delivery.code = delivery.stage == "result_capture" ? "RESULT_CAPTURE_FAILED"
+                                    : status.IsCancelled()             ? "CANCELLED"
+                                                                       : "TRANSFER_FAILED";
+                auto managed = delivery.ReportJson();
+                if (auto control = SchedulerBatchRuntime::CurrentControl()) control->Publish(managed);
+                dataset::Json response(rapidjson::kObjectType), report;
+                report.Parse(managed.c_str());
+                auto& a = response.GetAllocator();
+                dataset::Set(response, "result", dataset::Copy(report, a), a);
+                dataset::Set(response, "semantic_context", dataset::Copy(context, a), a);
+                dataset::Value columns(rapidjson::kArrayType);
+                for (auto& name : names) columns.PushBack(dataset::Value(name.c_str(), a), a);
+                response.AddMember("result_columns", columns, a)
+                    .AddMember("result_col_count", static_cast<unsigned>(names.size()), a)
+                    .AddMember("rows", delivery.confirmed_rows, a)
+                    .AddMember("result_row_count", delivery.confirmed_rows, a)
+                    .AddMember("rows_affected", delivery.confirmed_rows, a);
+                dataset::Set(response, "result_target", stmt.dest, a);
+                dataset::Set(response, "status", delivery.state, a);
+                if (!status.ok()) {
+                    dataset::Set(response, "error", status.message(), a);
+                    dataset::Set(response, "error_stage", delivery.stage, a);
+                    dataset::Set(response, "error_code", delivery.code, a);
+                }
+                rsp = dataset::Encode(response);
+                attach_results(&rsp);
+                return status.ok() ? error::OK : error::INTERNAL_ERROR;
+            }
             if (stmt.aggregation) {
                 const auto control = SchedulerBatchRuntime::CurrentControl();
                 const auto interrupted = [&] {
@@ -1807,7 +1864,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                         affected_rows = result.RowCount();
                 }
             } else if (capture_result && sink_type == ChannelType::kDatabase &&
-                       (source_type == ChannelType::kDataFrame || source_type == ChannelType::kDatabase)) {
+                       source_type == ChannelType::kDataFrame) {
                 DataFrameChannel buffer("_result", "transfer");
                 buffer.Open();
                 rc = ExecuteTransfer(source, &buffer, source_type, ChannelType::kDataFrame, stmt, block_source_residual,

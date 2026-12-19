@@ -270,6 +270,12 @@
         "database_driver"
       ]
     },
+    "test_database_transfer": {
+      "services": ["mysql", "postgres", "clickhouse"],
+      "role": "driver",
+      "location": "native",
+      "resources": ["database_driver"]
+    },
     "test_native_query": {
       "services": [
         "mysql",

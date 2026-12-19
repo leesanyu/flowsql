@@ -21,7 +21,7 @@ INTO sqlite.work.app_5min
 
 - 目标必须明确到表，支持隔离 SQLite 及已有事务能力的 MySQL、PostgreSQL。用既有[结果出口](../../src/framework/interfaces/iresult_sink.h)承接窗口批次，用[数据库原子会话](../../src/framework/interfaces/idatabase_atomic_target.h)核验提交。非事务目标、两段托管目标和无限 DataFrame 在消费前拒绝。
 - 按名称绑定明确的目标列，检查可空性、类型和数值范围。保留键、窗口起止、`window_status` 和指标，沿用原时间精度与时区。若经过逐批算子，以其实际声明的最终结构为准。禁止悄悄丢列、降精度或把空值写成零。
-- 每个输出批次使用一个事务。按出口收到的窗口行核对 `input_rows = confirmed_rows + rolled_back_rows + not_sent_rows + unknown_rows`。沿用[数据库搬运的交付口径](feat-database-batch-transfer.md#契约)，分别统计确认提交、已发送且确认回滚、未交给目标、已发送但提交结果未知。未知即停。该口径可独立实现，不依赖搬运功能上线。多个批次可能仅部分完成，摘要记录目标、失败阶段、来源批次和对应窗口范围。
+- 每个输出批次使用一个事务。按出口收到的窗口行核对 `input_rows = confirmed_rows + rolled_back_rows + not_sent_rows + unknown_rows`。沿用[数据库搬运的交付口径](../archive/feat-database-batch-transfer.md#契约)，分别统计确认提交、已发送且确认回滚、未交给目标、已发送但提交结果未知。未知即停。该口径可独立实现，不依赖搬运功能上线。多个批次可能仅部分完成，摘要记录目标、失败阶段、来源批次和对应窗口范围。
 - 同一输入批的全部应发输出确认后，才按原策略确认来源。目标已提交而 Kafka 确认失败时保留已写事实和重复风险。无封窗批仍遵守原输入策略，不能据此声称活动状态已持久化。
 - 一个时间桶可能跨多个事务。单批提交、`watermark` 或 `stopped` 均不能单独证明所有分组已完整发布。[持续消费](../archive/feat-published-dataset-progress.md)仍需生产者的独立证明。
 
