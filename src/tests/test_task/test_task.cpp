@@ -1015,8 +1015,15 @@ int main() {
         std::string rejected_id;
         ASSERT_TRUE(p.CreateTask("DESC CHANNEL dataframe.input", &rejected_id) != 0);
         ASSERT_TRUE(p.CreateTask("SELECT 1; DESC OPERATOR npm.basic", &rejected_id) != 0);
+        ASSERT_TRUE(p.CreateTask("EXPLAIN SELECT * FROM dataframe.input", &rejected_id) != 0);
         ASSERT_TRUE(rejected_id.empty());
         std::string rsp;
+        ASSERT_EQ(routes["POST:/tasks/batch/execute"](
+                      "", R"({"sql_text":"EXPLAIN SELECT * FROM dataframe.input","mode":"async"})", rsp),
+                  error::BAD_REQUEST);
+        ASSERT_EQ(routes["POST:/tasks/stream/execute"](
+                      "", R"({"sql_text":"EXPLAIN SELECT * FROM stream.input","execution_kind":"single"})", rsp),
+                  error::BAD_REQUEST);
         ASSERT_EQ(routes["POST:/tasks/batch/execute"]("/tasks/batch/execute",
                                                       R"({"sql_text":"SELECT 1","mode":"async"})", rsp),
                   error::OK);
@@ -2960,6 +2967,18 @@ int main() {
         ASSERT_EQ(classify_err_doc["sql_index"].GetInt(), 1);
 
         ASSERT_TRUE(classify_calls.load() >= 3);
+        const auto before = classify_calls.load();
+        auto& analyze = local_routes.at("POST:/tasks/sql/analyze");
+        ASSERT_EQ(analyze("", R"({"sql_text":"EXPLAIN SELECT * FROM stream.input","include_plan":false})", rsp),
+                  error::OK);
+        rapidjson::Document recognized;
+        recognized.Parse(rsp.c_str());
+        ASSERT_TRUE(recognized["command_kind"] == "explain" && !recognized.HasMember("plans"));
+        ASSERT_EQ(analyze("", R"({"sql_text":"DESC CHANNEL dataframe.input","include_plan":true})", rsp), error::OK);
+        ASSERT_TRUE(rsp.find("plans") == std::string::npos);
+        ASSERT_EQ(analyze("", R"({"sql_text":"SELECT 1","include_plan":1})", rsp), error::BAD_REQUEST);
+        ASSERT_EQ(analyze("", R"({"sql_text":"SELECT 1; EXPLAIN SELECT 2"})", rsp), error::BAD_REQUEST);
+        ASSERT_EQ(classify_calls.load(), before);
         ASSERT_EQ(p.Stop(), 0);
     }
 

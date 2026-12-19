@@ -4,11 +4,17 @@
 #include <arrow/ipc/api.h>
 #include <framework/core/dataframe.h>
 #include <framework/core/dataframe_channel.h>
+#include <framework/interfaces/iblock_stream_channel.h>
+#include <framework/interfaces/iblock_stream_schema.h>
+#include <framework/interfaces/iblock_transform_execution_policy.h>
+#include <framework/interfaces/iblock_transform_operator.h>
 #include <framework/interfaces/ichannel_registry.h>
 #include <framework/interfaces/idatabase_factory.h>
+#include <framework/interfaces/ikafka_connection_service.h>
 #include <framework/interfaces/ioperator_cancellation.h>
 #include <framework/interfaces/ioperator_catalog.h>
 #include <framework/interfaces/ioperator_registry.h>
+#include <framework/interfaces/iresult_sink.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <unistd.h>
 #include <atomic>
@@ -16,6 +22,7 @@
 #include <common/loader.hpp>
 #include <common/task_result_contract.hpp>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -23,6 +30,7 @@
 using namespace flowsql;
 using namespace flowsql::dataset;
 
+std::atomic<int> instances{0};
 class AnalysisFixture : public IOperator, public IOperatorAnalysisOutput {
  public:
     std::string Category() override { return "resulttest"; }
@@ -186,11 +194,135 @@ struct Runtime {
         assert(loader->Unload() == 0);
     }
 };
+// These channels expose binding metadata only. Any data access is a test failure.
+struct PreviewDatabase final : IDatabaseChannel {
+    int queries = 0, writes = 0;
+    const char* Category() override { return "sqlite"; }
+    const char* Name() override { return "readonly"; }
+    const char* Type() override { return ChannelType::kDatabase; }
+    const char* Schema() override { return ""; }
+    int Open() override { return 0; }
+    int Close() override { return 0; }
+    bool IsOpened() const override { return true; }
+    int Flush() override { return 0; }
+    bool IsConnected() override { return true; }
+    const char* GetLastError() override { return "unexpected database access"; }
+    int CreateReader(const char*, IBatchReader**) override { return ++queries; }
+    int CreateArrowReader(const char*, IArrowReader**) override { return ++queries; }
+    int ExecuteQueryArrow(const char*, std::vector<std::shared_ptr<arrow::RecordBatch>>*) override { return ++queries; }
+    int ExecuteSql(const char*) override { return ++queries; }
+    int CreateWriter(const char*, IBatchWriter**) override { return ++writes; }
+    int CreateArrowWriter(const char*, IArrowWriter**) override { return ++writes; }
+    int WriteArrowBatches(const char*, const std::vector<std::shared_ptr<arrow::RecordBatch>>&) override {
+        return ++writes;
+    }
+};
+struct PreviewBindings final : IDatabaseChannelLeaseProvider,
+                               IBlockStreamChannel,
+                               IBlockStreamSchema,
+                               IKafkaChannelCatalog,
+                               IResultSinkFactory {
+    std::shared_ptr<PreviewDatabase> source = std::make_shared<PreviewDatabase>();
+    int write_leases = 0, polls = 0;
+    std::shared_ptr<IDatabaseChannel> AcquireChannel(const char*, const char* name) override {
+        if (std::string(name) == "readonly") return source;
+        ++write_leases;
+        return {};
+    }
+    const char* Category() override { return "kafka"; }
+    const char* Name() override { return "requests"; }
+    const char* Type() override { return ChannelType::kBlockStream; }
+    const char* Schema() override { return ""; }
+    int Open() override { return 0; }
+    int Close() override { return 0; }
+    bool IsOpened() const override { return true; }
+    int Flush() override { return 0; }
+    bool IsFinished() const override { return false; }
+    void Cancel() override {}
+    int DescribeChannel(const char*, KafkaChannelDescription* out) override {
+        out->role = "both";
+        out->source_adapter_available = out->sink_adapter_available = true;
+        return 0;
+    }
+    std::shared_ptr<arrow::Schema> ArrowSchema() const override {
+        return arrow::schema({arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8()),
+                              arrow::field("__kafka_partition", arrow::int32()),
+                              arrow::field("__kafka_offset", arrow::int64())});
+    }
+    BlockPollEvent PollBlock(int) override {
+        ++polls;
+        return {BlockPollEvent::kEof};
+    }
+    int ReleaseBlock(const std::shared_ptr<arrow::RecordBatch>&) override { return 0; }
+    int CreateWriter(const ResultSinkContext&, std::unique_ptr<IResultSinkWriter>*) override { return ++write_leases; }
+};
+struct DeclaredTransform final : IBlockTransformOperator, IBlockTransformExecutionPolicyProvider {
+    int created = 0;
+    std::string Category() const override { return "fixture"; }
+    std::string Name() const override { return "declared"; }
+    std::string Description() const override { return "read-only test policy"; }
+    int CreateTask(const BlockTransformTaskConfig&, IBlockTransformTask**) override { return ++created; }
+    void ReleaseTask(IBlockTransformTask*) override { assert(false); }
+    int DescribeExecution(const BlockTransformExecutionRequest&, BlockTransformExecutionPolicy* output) const override {
+        output->requires_async = true;
+        output->continuous = true;
+        output->foreground_schema = arrow::schema(
+            {arrow::field("duration", arrow::int64(), false, arrow::key_value_metadata({"unit"}, {"ms"}))});
+        return 0;
+    }
+};
+void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
+    PreviewBindings bindings;
+    DeclaredTransform transform;
+    loader->Regist(IID_BLOCK_TRANSFORM_OPERATOR, static_cast<IBlockTransformOperator*>(&transform));
+    Runtime runtime{loader};
+    loader->Regist(IID_DATABASE_CHANNEL_LEASE_PROVIDER, static_cast<IDatabaseChannelLeaseProvider*>(&bindings));
+    loader->Regist(IID_CHANNEL, static_cast<IChannel*>(&bindings));
+    loader->Regist(IID_KAFKA_CHANNEL_CATALOG, static_cast<IKafkaChannelCatalog*>(&bindings));
+    loader->Regist(IID_RESULT_SINK_FACTORY, static_cast<IResultSinkFactory*>(&bindings));
+    const char* libraries[]{SCHEDULER_PLUGIN_PATH, TASK_PLUGIN_PATH};
+    const auto task = "db_path=" + root + "/preview.db";
+    const auto scheduler = "result_dir=" + root + "/preview_results";
+    const char* options[]{scheduler.c_str(), task.c_str()};
+    assert(loader->Load(".", libraries, options, 2) == 0 && loader->StartAll() == 0);
+    auto explain = [&](const std::string& sql) {
+        return Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + sql}}));
+    };
+    auto db = explain(
+        "SELECT city, SUM(amount) FROM sqlite.readonly.orders WHERE city != 'hidden-literal' GROUP BY city INTO "
+        "sqlite.sink.saved");
+    const auto& stages = db["plans"][0]["stages"];
+    assert(stages.Size() == 4 && stages[1]["location"] == "source" && stages[2]["transfer"] == "summary");
+    assert(Encode(db).find("hidden-literal") == std::string::npos);
+    auto declared = explain("SELECT * FROM kafka.requests USING fixture.declared INTO dataframe.out");
+    const auto& operation = declared["plans"][0]["stages"][1];
+    assert(declared["plans"][0]["requires_async"].GetBool() && operation["materialization"] == "batch");
+    assert(operation["fields"][0]["name"] == "duration" && operation["fields"][0]["unit"] == "ms" &&
+           !transform.created);
+    auto managed = explain("SELECT * FROM kafka.requests USING fixture.declared INTO sqlite.sink");
+    assert(managed["plans"][0]["stages"][2]["name"] == "sqlite.sink" && bindings.write_leases == 0);
+    auto missing =
+        Call(loader, "/tasks/sql/analyze",
+             Object({{"sql_text", "EXPLAIN SELECT * FROM kafka.requests USING fixture.missing"}}), error::BAD_REQUEST);
+    assert(Get(missing, "error").find("fixture.missing") != std::string::npos);
+    auto window = explain(
+        "SELECT app, window_start, window_end, window_status, count(*) AS n FROM kafka.requests GROUP BY app WINDOW "
+        "TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE) INTO kafka.results");
+    const auto& plan = window["plans"][0];
+    assert(plan["requires_async"].GetBool() && plan["stages"][1]["materialization"] == "state");
+    assert(plan["stages"][0]["transfer"] == "detail" && plan["stages"][1]["location"] == "local");
+    assert(Get(plan, "recovery").find("缺口") != std::string::npos);
+    assert(bindings.source->queries == 0 && bindings.source->writes == 0 && bindings.write_leases == 0 &&
+           bindings.polls == 0);
+}
 int main() {
     char directory[] = "/tmp/flowsql_result_execution_XXXXXX";
     assert(mkdtemp(directory));
     const std::string root = directory;
     auto* loader = PluginLoader::Single();
+    CheckPreviewIsolation(loader, root);
+    std::filesystem::create_directories(root + "/frames");
+    std::ofstream(root + "/frames/lazy.csv") << "name\nvalue\n";
     const char* libraries[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH,
                             SCHEDULER_PLUGIN_PATH,      TASK_PLUGIN_PATH,    DATABASE_PLUGIN_PATH};
     const auto semantics = "db_path=" + root + "/semantics.db";
@@ -208,7 +340,10 @@ int main() {
         auto* registry = static_cast<IOperatorRegistry*>(loader->First(IID_OPERATOR_REGISTRY));
         auto* catalog_service = static_cast<IOperatorCatalog*>(loader->First(IID_OPERATOR_CATALOG));
         assert(channels && registry && catalog_service);
-        assert(registry->Register("resulttest.analysis", [] { return new AnalysisFixture; }) == 0);
+        assert(registry->Register("resulttest.analysis", [] {
+            ++instances;
+            return new AnalysisFixture;
+        }) == 0);
         assert(registry->Register("resulttest.failure", [] { return new FailureFixture; }) == 0);
         assert(registry->Register("resulttest.slow", [] { return new CancellationFixture; }) == 0);
         assert(catalog_service->UpsertBatch({{"resulttest", "analysis", "cpp", "test", "test analysis", "data"}})
@@ -227,6 +362,47 @@ int main() {
         frame.SetSchema({{"x", DataType::INT64, 0, ""}, {"y", DataType::DOUBLE, 0, ""}});
         for (int64_t i = 1; i <= 3; ++i) frame.AppendRow({i, double(i * 2)});
         assert(source->Write(&frame) == 0 && channels->Register("metrics", source) == 0);
+        const std::string preview_sql =
+            "SELECT * FROM dataframe.metrics WHERE x > 1 USING resulttest.analysis WHERE y > 0 INTO dataframe.preview";
+        auto request = Object({{"sql_text", preview_sql}});
+        request.AddMember("include_plan", true, request.GetAllocator());
+        auto preview = Call(loader, "/tasks/sql/analyze", std::move(request));
+        auto explained = Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + preview_sql}}));
+        assert(explained["command_kind"] == "explain" && preview["command_kind"] == "execute");
+        assert(preview["plans"] == explained["plans"] && preview["plans"].Size() == 1);
+        const auto& stages = preview["plans"][0]["stages"];
+        assert(stages.Size() == 5 && stages[0]["kind"] == "source" && stages[1]["kind"] == "filter");
+        assert(stages[2]["kind"] == "operator" && stages[2]["name"] == "resulttest.analysis" &&
+               stages[2]["fields"].IsNull());
+        assert(stages[3]["kind"] == "filter" && stages[4]["kind"] == "output" && stages[4]["inputs"][0] == 3);
+        assert(!instances && !channels->Get("preview") && !explained.HasMember("task_id"));
+        auto script_preview =
+            Object({{"sql_text", "SELECT * FROM dataframe.metrics; SELECT SUM(x) FROM dataframe.metrics"}});
+        script_preview.AddMember("include_plan", true, script_preview.GetAllocator());
+        auto multi = Call(loader, "/tasks/sql/analyze", std::move(script_preview));
+        assert(multi["plans"].Size() == 2 && multi["plans"][1]["statement_index"].GetUint() == 1);
+        assert(multi["plans"][1]["stages"][1]["kind"] == "aggregate");
+        assert(stages[2]["location"] == "local" && stages[2]["materialization"] == "table");
+        assert(multi["plans"][1]["stages"][1]["fields"][0]["type"] == "int64");
+        auto lazy = Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN SELECT * FROM dataframe.lazy"}}));
+        assert(lazy["plans"][0]["stages"][0]["fields"].IsNull());
+        assert(dynamic_cast<IDataFrameMetadata*>(channels->Get("lazy").get())->DescribeMetadata().pending);
+        auto bad =
+            Object({{"sql_text", "SELECT * FROM dataframe.metrics; SELECT SUM(missing) FROM dataframe.metrics"}});
+        bad.AddMember("include_plan", true, bad.GetAllocator());
+        auto invalid_preview = Call(loader, "/tasks/sql/analyze", std::move(bad), error::BAD_REQUEST);
+        assert(invalid_preview["sql_index"].GetInt() == 1 &&
+               Get(invalid_preview, "error").find("missing") != std::string::npos);
+        for (auto sql : {"SELECT missing FROM dataframe.metrics", "SELECT * FROM dataframe.metrics WHERE missing>3",
+                         "SELECT * FROM dataframe.metrics USING resulttest.nonexistent"}) {
+            Call(loader, "/tasks/sql/analyze", Object({{"sql_text", std::string("EXPLAIN ") + sql}}),
+                 error::BAD_REQUEST);
+        }
+        assert(catalog_service->SetActive("resulttest", "analysis", false) == 0);
+        Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + preview_sql}}), error::BAD_REQUEST);
+        auto blocked = Call(loader, "/tasks/batch/execute", Object({{"sql_text", preview_sql}, {"mode", "sync"}}));
+        assert(Get(blocked, "status") == "failed" && !instances);
+        assert(catalog_service->SetActive("resulttest", "analysis", true) == 0);
         auto aggregate = Call(
             loader, "/tasks/batch/execute",
             Object(
@@ -350,6 +526,33 @@ int main() {
         auto* db = databases->Get("sqlite", "test");
         assert(db->ExecuteSql("CREATE TABLE input(x INTEGER,y REAL)") == 0);
         assert(db->ExecuteSql("INSERT INTO input VALUES(1,2),(2,4),(3,6)") >= 0);
+        auto compare = [&](const std::string& sql, bool native) {
+            auto analysis = Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + sql}}));
+            auto actual = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "sync"}}));
+            assert(Get(actual, "status") == "completed");
+            auto manifest = Call(
+                loader, "/tasks/results/describe",
+                Object({{"task_id", Get(actual, "task_id")}, {"result_id", Get(actual["results"][0], "result_id")}}));
+            const auto& basis = manifest["basis"];
+            const auto& plan = analysis["plans"][0];
+            const auto& steps = plan["stages"];
+            assert(plan["query_mode"] == basis["query_mode"] && steps[2]["location"] == basis["execution_location"]);
+            assert(steps[0]["fields"][0]["name"] == "x" && steps[0]["fields"][0]["type"] == "INTEGER");
+            assert(steps[1]["kind"] == "filter" && steps[2]["kind"] == "aggregate");
+            if (native) {
+                assert(steps[0]["transfer"] == "none" && steps[2]["transfer"] == "summary" &&
+                       steps[2]["location"] == "source");
+            } else {
+                assert(steps[0]["transfer"] == "detail" && steps[2]["materialization"] == "state" &&
+                       steps[2]["location"] == "local");
+                assert(steps[2]["fields"][0]["unit"] == "unix_ms");
+            }
+        };
+        compare("SELECT x, SUM(y) AS total FROM sqlite.test.input WHERE x > 0 GROUP BY x", true);
+        compare(
+            "SELECT window_start, window_end, window_status, COUNT(*) AS n FROM sqlite.test.input WHERE x > 0 WINDOW "
+            "TUMBLING(x UNIT unix_ms, INTERVAL 1 SECOND)",
+            false);
         auto sqlite = Call(
             loader, "/tasks/batch/execute",
             Object({{"sql_text", "SELECT * FROM sqlite.test.input USING resulttest.analysis INTO sqlite.test.saved"},

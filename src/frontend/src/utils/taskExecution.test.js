@@ -37,6 +37,13 @@ test('existing stream and multi-statement execution still require async', () => 
 })
 
 
+test('EXPLAIN always reads the plan without scheduling the underlying task', () => {
+  const policy = taskExecutionPolicy({ command_kind: 'explain', plans: [{ requires_async: true }] }, 'async')
+  assert.equal(policy.readOnly, true)
+  assert.equal(policy.mode, 'sync')
+  assert.equal(policy.notice, '')
+})
+
 test('DESC uses synchronous reading regardless of selected execution mode', () => {
   const policy = taskExecutionPolicy({ command_kind: 'describe', task_kind: null, statement_count: 1, requires_async: false }, 'async')
   assert.equal(policy.mode, 'sync')

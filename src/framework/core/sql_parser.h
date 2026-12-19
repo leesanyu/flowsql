@@ -45,6 +45,8 @@ struct SqlStatement {
     SqlRange query, source, target;
     std::vector<SqlRange> channel_prefixes;  // Bound category.channel. prefixes, in original order
     std::vector<SqlRange> stages;            // USING/THEN through the end of the stage filter
+    bool grouped = false;
+    bool having = false;
     bool compound_source = false;            // A join, set operation or nested SELECT precludes field attribution
     std::string SqlPart() const { return text.substr(query.begin, query.end - query.begin); }
     std::string DatabaseQuery() const;

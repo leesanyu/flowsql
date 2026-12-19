@@ -142,7 +142,8 @@ int main() {
     assert(plugin.Load(&querier) == 0 && plugin.Start() == 0);
     for (const auto* sql :
          {"SELECT * FROM dataframe.finite", "SELECT * FROM pcapfile.finite", "SELECT * FROM stream.finite",
-          "DESC dataframe.finite", "SELECT * FROM stream.continuous;SELECT * FROM stream.continuous"}) {
+          "EXPLAIN SELECT * FROM stream.continuous", "DESC dataframe.finite",
+          "SELECT * FROM stream.continuous;SELECT * FROM stream.continuous"}) {
         Json req(rapidjson::kObjectType);
         Set(req, "name", "rejected", req.GetAllocator());
         Set(req, "sql_text", sql, req.GetAllocator());

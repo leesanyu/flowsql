@@ -3781,7 +3781,8 @@ int32_t SchedulerPlugin::ExecuteStreamTask(const SqlStatement& stmt, std::string
 }
 
 int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::string* task_kind, std::string* err_rsp,
-                                             bool* requires_async, bool* continuous, std::string* bindings_json) {
+                                             bool* requires_async, bool* continuous, std::string* bindings_json,
+                                             rapidjson::Document* preview) {
     if (!task_kind || !err_rsp) return error::INTERNAL_ERROR;
     task_kind->clear();
     err_rsp->clear();
@@ -3823,6 +3824,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
             return 0;
         });
     }
+    PreviewBinding binding;
     bool operator_async = false, operator_continuous = false;
     if (!stmt.operators.empty()) {
         CppOperatorCapabilityLease lease;
@@ -3835,13 +3837,15 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
             return error::BAD_REQUEST;
         }
         if (provider) {
+            bool snapshot_transform = false;
             if (source_resolved.channels.size() == 1) {
                 auto* source = source_resolved.channels.front();
                 const bool database = dynamic_cast<IDatabaseChannel*>(source) != nullptr;
                 auto* frame = dynamic_cast<IBlockTransformDataFrameInputProvider*>(provider.capability);
                 const bool dataframe =
                     dynamic_cast<IDataFrameChannel*>(source) && frame && frame->SupportsDataFrameInput();
-                if ((database || dataframe) && !ValidSnapshotTransform(stmt)) {
+                snapshot_transform = database || dataframe;
+                if (snapshot_transform && !ValidSnapshotTransform(stmt)) {
                     *err_rsp = BuildErrorJson("snapshot block input requires one operator, SELECT *, and no WHERE");
                     return error::BAD_REQUEST;
                 }
@@ -3856,14 +3860,20 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
                 }
             }
             TransformDestination destination;
-            const auto target_rc = destination.Resolve(querier_, provider.capability, stmt, err_rsp);
+            const auto target_rc = preview ? destination.Describe(provider.capability, stmt, err_rsp)
+                                           : destination.Resolve(querier_, provider.capability, stmt, err_rsp);
             if (target_rc != error::OK) return target_rc;
             TransformOutputPlan plan;
             std::string reason;
             if (PlanTransformOutput(querier_, provider.capability, stmt, continuous_input,
-                                    destination.database && destination.relation.empty(), &plan, &reason)) {
+                                    !destination.name.empty() && destination.relation.empty(), &plan, &reason)) {
                 *err_rsp = BuildErrorJson(reason);
                 return error::BAD_REQUEST;
+            }
+            if (preview && (snapshot_transform || source_resolved.has_block_source)) {
+                binding.transform = true;
+                binding.foreground = plan.policy.foreground_schema;
+                binding.checkpoint = dynamic_cast<ICheckpointRecovery*>(provider.capability) != nullptr;
             }
             operator_async = plan.policy.requires_async;
             operator_continuous = plan.policy.continuous;
@@ -3873,6 +3883,12 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
     if (requires_async) {
         *requires_async = (stmt.aggregation && stmt.aggregation->streaming) || source_resolved.has_stream_source ||
                           continuous_input || operator_async;
+    }
+    if (preview) {
+        binding.continuous =
+            continuous_input || operator_continuous || (stmt.aggregation && stmt.aggregation->streaming);
+        for (const auto& channel : source_resolved.stream_channels) binding.continuous |= !channel->IsFinite();
+        return BuildExecutionPreview(stmt, source_resolved, binding, *requires_async, preview, err_rsp);
     }
     std::vector<std::string> components;
     if (continuous) {

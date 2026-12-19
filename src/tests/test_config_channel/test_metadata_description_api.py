@@ -197,6 +197,29 @@ def check_describe_sql(base, gateway):
     before = call(base, 'list', {})
     tasks_before = request(base+'/api/tasks/list', {})
     assert tasks_before[0] == 200
+    query = 'SELECT * FROM dataframe.input'
+    plans = []
+    for prefix in ('', 'EXPLAIN '):
+        for include in (False, True, None):
+            payload = dict(sql_text=prefix + query)
+            if include is not None:
+                payload['include_plan'] = include
+            status, analysis = request(base + '/api/tasks/sql/analyze', payload)
+            assert status == 200, analysis
+            validate('sqlAnalyzeResponse', analysis)
+            assert analysis['command_kind'] == ('explain' if prefix else 'execute')
+            assert ('plans' in analysis) == (include is True or (include is None and bool(prefix)))
+            if 'plans' in analysis:
+                plans.append(analysis['plans'])
+    assert len(plans) == 3 and plans[0] == plans[1] == plans[2]
+    status, classification = request(base + '/api/tasks/sql/classify', dict(sql='EXPLAIN ' + query))
+    assert status == 200 and classification['command_kind'] == 'explain'
+    validate('sqlClassifyResponse', classification)
+    for include in (True, False):
+        status, result = request(base + '/api/tasks/sql/analyze',
+                                 dict(sql_text='DESC CHANNEL dataframe.input', include_plan=include))
+        assert status == 200 and 'plans' not in result
+        validate('sqlAnalyzeResponse', result)
     cases = [
         ('DESC CHANNEL dataframe.input', dict(kind='channel', locator=dict(kind='dataframe', name='input'))),
         ('/* before */ desc channel dataframe.lazy; -- after', dict(kind='channel', locator=dict(kind='dataframe', name='lazy'))),

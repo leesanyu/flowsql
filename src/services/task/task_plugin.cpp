@@ -664,7 +664,8 @@ std::string TaskPlugin::MakeNowTaskId(uint64_t seq) {
 }
 
 int32_t TaskPlugin::ClassifySqlTaskKindViaScheduler(const std::string& sql, std::string* task_kind_out,
-                                                    std::string* err_rsp, bool* requires_async) {
+                                                    std::string* err_rsp, bool* requires_async,
+                                                    rapidjson::Document* plans) {
     if (task_kind_out) task_kind_out->clear();
     if (err_rsp) err_rsp->clear();
     if (requires_async) *requires_async = false;
@@ -678,6 +679,10 @@ int32_t TaskPlugin::ClassifySqlTaskKindViaScheduler(const std::string& sql, std:
     classify_req_w.StartObject();
     classify_req_w.Key("sql");
     classify_req_w.String(sql.c_str());
+    if (plans) {
+        classify_req_w.Key("include_plan");
+        classify_req_w.Bool(true);
+    }
     classify_req_w.EndObject();
 
     std::string classify_rsp;
@@ -701,6 +706,16 @@ int32_t TaskPlugin::ClassifySqlTaskKindViaScheduler(const std::string& sql, std:
         if (err_rsp) *err_rsp = BuildErrorJson("invalid scheduler classify task_kind");
         return error::INTERNAL_ERROR;
     }
+    if (plans) {
+        if (!classify_doc.HasMember("plan") || !classify_doc["plan"].IsObject()) {
+            *err_rsp = BuildErrorJson("missing scheduler execution plan");
+            return error::INTERNAL_ERROR;
+        }
+        auto& alloc = plans->GetAllocator();
+        auto plan = dataset::Copy(classify_doc["plan"], alloc);
+        plan.AddMember("statement_index", plans->Size(), alloc);
+        plans->PushBack(plan, alloc);
+    }
     if (task_kind_out) *task_kind_out = task_kind;
     if (classify_doc.HasMember("requires_async")) {
         if (!classify_doc["requires_async"].IsBool()) {
@@ -723,7 +738,7 @@ int TaskPlugin::UpdateTaskKindAndRuntimeId(const std::string& task_id, const std
 
 int TaskPlugin::CreateTask(const std::string& request_sql, std::string* task_id) {
     const auto command = ParseSqlCommand(request_sql);
-    if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe) return -1;
+    if (!command.error.message.empty() || command.kind != SqlCommandKind::kExecute) return -1;
     return CreateTaskInternal(request_sql, request_sql, BuildSqlsJson({request_sql}), 1, 0, task_id);
 }
 
@@ -1186,8 +1201,8 @@ int32_t TaskPlugin::HandleBatchExecute(const std::string&, const std::string& re
     auto command = ParseSqlCommand(sql_text);
     auto sqls = std::move(command.statements);
     auto split_err = command.error;
-    if (command.kind == SqlCommandKind::kDescribe && split_err.message.empty())
-        split_err.message = "DESC is read-only; use describe-sql";
+    if (command.kind != SqlCommandKind::kExecute && split_err.message.empty())
+        split_err.message = "DESC and EXPLAIN are read-only";
     if (!split_err.message.empty()) {
         const std::string err = "invalid request, sql_text invalid: " + split_err.message;
         rsp = BuildErrorWithCodeAndSqlIndexJson(err, ErrorCodeId::kBatchSqlTextInvalid, split_err.statement_index);
@@ -1385,6 +1400,10 @@ int32_t TaskPlugin::HandleSqlClassify(const std::string&, const std::string& req
                                                            : command.error.message);
         return error::BAD_REQUEST;
     }
+    if (command.kind == SqlCommandKind::kExplain) {
+        rsp = R"({"command_kind":"explain","task_kind":null,"requires_async":false})";
+        return error::OK;
+    }
     if (command.kind == SqlCommandKind::kDescribe) {
         rsp = "{\"command_kind\":\"describe\",\"task_kind\":null,\"requires_async\":false,\"target\":" +
               command.target_json + "}";
@@ -1433,6 +1452,16 @@ int32_t TaskPlugin::HandleSqlAnalyze(const std::string&, const std::string& req,
         return error::BAD_REQUEST;
     }
 
+    if (d.HasMember("include_plan") && !d["include_plan"].IsBool()) {
+        rsp = BuildErrorWithCodeJson("include_plan must be a boolean", ErrorCodeId::kSqlTextInvalid);
+        return error::BAD_REQUEST;
+    }
+    const bool explain = command.kind == SqlCommandKind::kExplain;
+    const bool include_plan = d.HasMember("include_plan") ? d["include_plan"].GetBool() : explain;
+    if (explain && !include_plan) {
+        rsp = R"({"command_kind":"explain","task_kind":null,"requires_async":false})";
+        return error::OK;
+    }
     if (command.kind == SqlCommandKind::kDescribe) {
         rapidjson::StringBuffer out;
         rapidjson::Writer<rapidjson::StringBuffer> w(out);
@@ -1459,6 +1488,7 @@ int32_t TaskPlugin::HandleSqlAnalyze(const std::string&, const std::string& req,
         return error::OK;
     }
 
+    rapidjson::Document plans(rapidjson::kArrayType);
     std::vector<std::string> statement_kinds;
     statement_kinds.reserve(sqls.size());
     bool requires_async = false;
@@ -1466,8 +1496,8 @@ int32_t TaskPlugin::HandleSqlAnalyze(const std::string&, const std::string& req,
         std::string task_kind;
         std::string classify_err_rsp;
         bool statement_requires_async = false;
-        const int32_t classify_rc =
-            ClassifySqlTaskKindViaScheduler(sqls[i], &task_kind, &classify_err_rsp, &statement_requires_async);
+        const int32_t classify_rc = ClassifySqlTaskKindViaScheduler(
+            sqls[i], &task_kind, &classify_err_rsp, &statement_requires_async, include_plan ? &plans : nullptr);
         if (classify_rc != error::OK) {
             std::string err_text = "sql classify failed";
             std::string err_code = ToErrorCode(ErrorCodeId::kSqlAnalyzeClassifyFailed);
@@ -1511,7 +1541,16 @@ int32_t TaskPlugin::HandleSqlAnalyze(const std::string&, const std::string& req,
     rapidjson::Writer<rapidjson::StringBuffer> w(out);
     w.StartObject();
     w.Key("command_kind");
-    w.String("execute");
+    w.String(explain ? "explain" : "execute");
+    if (include_plan) {
+        w.Key("plans");
+        plans.Accept(w);
+        if (explain) {
+            w.EndObject();
+            rsp = out.GetString();
+            return error::OK;
+        }
+    }
     w.Key("statement_count");
     w.Uint(static_cast<unsigned>(sqls.size()));
     w.Key("statements");
@@ -1971,8 +2010,8 @@ int32_t TaskPlugin::HandleStreamExecute(const std::string&, const std::string& r
     auto command = ParseSqlCommand(sql_text);
     auto sqls = std::move(command.statements);
     auto split_err = command.error;
-    if (command.kind == SqlCommandKind::kDescribe && split_err.message.empty())
-        split_err.message = "DESC is read-only; use describe-sql";
+    if (command.kind != SqlCommandKind::kExecute && split_err.message.empty())
+        split_err.message = "DESC and EXPLAIN are read-only";
     if (!split_err.message.empty()) {
         const std::string err = "invalid request, sql_text invalid: " + split_err.message;
         rsp =

@@ -1,10 +1,5 @@
-/*
- * Copyright (C) 2026 LIHUO
- *
- * Licensed under the MIT License. See LICENSE file in the project root
- * for full license information.
- *
- */
+// Copyright (C) 2026 LIHUO. All rights reserved.
+// Licensed under the MIT License.
 
 #include "scheduler_plugin.h"
 
@@ -113,9 +108,10 @@ int32_t SchedulerPlugin::ParseStreamGroupExecuteRequest(const rapidjson::Documen
         share_set_ready_timeout_s = timeout_s;
     }
 
-    SqlTextSplitError split_err;
-    std::vector<std::string> sqls;
-    if (SplitSqlText(doc["sql_text"].GetString(), &sqls, &split_err) != 0) {
+    auto command = ParseSqlCommand(std::string(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength()));
+    auto& sqls = command.statements;
+    auto& split_err = command.error;
+    if (!split_err.message.empty() || command.kind != SqlCommandKind::kExecute) {
         std::string err = "invalid sql_text";
         if (!split_err.message.empty()) {
             err += ": " + split_err.message;

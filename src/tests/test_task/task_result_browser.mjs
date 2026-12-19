@@ -45,9 +45,90 @@ const screenshot = async (name, selector = '.result-section') => {
 try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false})
   await send('Page.navigate',{url:base+'/tasks'}); await wait(()=>ev('!!document.querySelector("textarea")'),'SQL editor')
+  const draft = async sql => ev(`(()=>{const e=document.querySelector('textarea');e.value=${JSON.stringify(sql)};e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+  const closePreview = async () => {
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await wait(()=>ev("!document.querySelector('.execution-preview')?.offsetWidth"),'preview closed')
+  }
+  await ev(`(() => {
+    window.requests=[]
+    const open=XMLHttpRequest.prototype.open, send=XMLHttpRequest.prototype.send
+    window.restoreTracking=()=>{XMLHttpRequest.prototype.open=open; XMLHttpRequest.prototype.send=send}
+    XMLHttpRequest.prototype.open=function(method,url,...args){this.trackPath=url;return open.call(this,method,url,...args)}
+    XMLHttpRequest.prototype.send=function(body){
+      if(this.trackPath.endsWith('/sql/analyze')){
+        const request=JSON.parse(body)
+        requests.push(request)
+        if(request.include_plan && window.hold){
+          window.releasePreview=()=>send.call(this,body)
+          return
+        }
+        if(request.include_plan && window.failOnce){
+          window.failOnce=false
+          return send.call(this,JSON.stringify({...request,sql_text:'SELECT * FROM dataframe.missing_fixture'}))
+        }
+      }else if(this.trackPath.endsWith('/execute')) requests.push({submitted:true})
+      return send.call(this,body)
+    }
+  })()`)
+  assert(await ev("document.querySelector('[aria-label=执行预览]').disabled"))
+  const probe='SELECT * FROM dataframe.input USING fixture.analysis'
+  const invalid='EXPLAIN SELECT * FROM dataframe.missing_fixture'
+  await draft(invalid)
+  await click('执行')
+  await wait(()=>ev("!!document.querySelector('.sql-editor-card .ui-status .ui-help-trigger')"),'analysis failure details')
+  assert.equal(await ev('document.querySelector("textarea").value'),invalid)
+  await draft('EXPLAIN '+probe)
+  await wait(()=>ev('requests.some(r=>r.include_plan===false && r.sql_text.includes("fixture.analysis"))'),'typing recognizes command only')
+  assert(!await ev("!!document.querySelector('.execution-preview')?.offsetWidth"))
+  await click('执行')
+  await text('Python Worker')
+  await text('整表加载')
+  const keywordPreview=await ev("document.querySelector('.execution-preview').innerText")
+  await closePreview()
+  await draft(probe)
+  await click('执行预览')
+  await text('Python Worker')
+  assert.equal(await ev("document.querySelector('.execution-preview').innerText"),keywordPreview)
+  await closePreview()
+  await ev('window.hold=true')
+  await click('执行预览')
+  await wait(()=>ev("!!window.releasePreview && document.querySelector('[aria-label=执行预览]').disabled"),'pending preview')
+  const longName='long_'+ 'field'.repeat(24)
+  const script='SELECT * FROM dataframe.input; SELECT SUM(x) AS '+longName+' FROM dataframe.input'
+  await draft(script)
+  await ev('window.hold=false;window.releasePreview()')
+  await browser.pause(500)
+  assert(!await ev("!!document.querySelector('.execution-preview')?.offsetWidth"))
+  await ev('window.failOnce=true')
+  await click('执行预览')
+  await text('预览失败')
+  assert.equal(await ev('document.querySelector("textarea").value'),script)
+  await click('重试','.sql-editor-card')
+  await text('语句 2')
+  assert(!(await body()).includes('聚合 · 聚合'))
+  await click('1 个字段','.execution-preview')
+  await text(longName)
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+  await wait(()=>ev("![...document.querySelectorAll('.ui-detail-dialog')].some(e=>e.offsetWidth)"),'fields closed')
+  for (const [width,height] of [[1440,1000],[390,844]]) for (const theme of ['light','dark']) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
+    await ev(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+    await browser.pause(300)
+    assert(await ev(`[...document.querySelectorAll('.execution-preview, .execution-preview .el-dialog__body, .sql-editor-card .header-actions')].every(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth+1)`))
+    await screenshot('preview-'+width+'-'+theme,'.execution-preview')
+  }
+  await closePreview()
+  assert(!await ev('requests.some(r=>r.submitted)'))
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false})
+  await ev("document.documentElement.classList.remove('dark')")
   await execute('SELECT * FROM dataframe.research_agg_stat')
   await wait(()=>ev(`document.querySelector('.result-section .el-table__body tbody')?.rows.length===16`),'ordinary 16 row result')
   await text('16 行 · 7 列')
+  assert(await ev('requests.some(r=>r.submitted) && requests.some(r=>r.sql_text?.includes("research_agg_stat") && !("include_plan" in r))'))
+  await ev('window.restoreTracking()')
   assert.equal(await ev(`document.querySelectorAll('.result-section .result-picker, .result-section [aria-label="选择数据集"]').length`),0)
   assert(!(await body()).includes('final_output'));assert(!(await body()).includes('到期'))
   assert(!(await body()).includes('sql.final'))

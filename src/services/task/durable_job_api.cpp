@@ -60,7 +60,7 @@ int TaskPlugin::JobFailure(int rc, const std::string& message, std::string* resp
 int32_t TaskPlugin::ValidateJobSql(const std::string& sql, std::string* classification,
                                    const TaskStoreSqlite::JobRun* previous) {
     const auto command = ParseSqlCommand(sql);
-    if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe || command.statements.size() != 1)
+    if (!command.error.message.empty() || command.kind != SqlCommandKind::kExecute || command.statements.size() != 1)
         return JobFailure(error::BAD_REQUEST, "长期任务只支持单条持续运行的 SELECT 语句", classification);
     Json request(rapidjson::kObjectType);
     Set(request, "sql", command.statements.front(), request.GetAllocator());

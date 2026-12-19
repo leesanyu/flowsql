@@ -69,6 +69,25 @@
 namespace flowsql {
 namespace scheduler {
 
+rapidjson::Document SchedulerPlugin::DatabaseLocator(const std::string& source) {
+    dataset::Json locator(rapidjson::kObjectType);
+    auto& a = locator.GetAllocator();
+    std::string type, name, table;
+    if (ParseDatabaseDestination(source, &type, &name, &table) && !table.empty()) {
+        dataset::Set(locator, "kind", "database_table", a);
+        dataset::Set(locator, "type", type, a);
+        dataset::Set(locator, "name", name, a);
+        const auto dot = table.find('.');
+        if (dot != std::string::npos) {
+            dataset::Set(locator, (type == "postgres" || type == "postgresql") ? "schema" : "database",
+                         table.substr(0, dot), a);
+            table = table.substr(dot + 1);
+        }
+        dataset::Set(locator, "table", table, a);
+    }
+    return locator;
+}
+
 static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution& execution, bool database) {
     auto basis = task_results::Parse(R"({"scope":"final_output","description":"SQL 最终输出，阶段过滤后"})");
     auto& a = basis.GetAllocator();
@@ -394,6 +413,10 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
                                                            : command.error.message);
         return error::BAD_REQUEST;
     }
+    if (command.kind == SqlCommandKind::kExplain) {
+        rsp = R"({"command_kind":"explain","task_kind":null,"requires_async":false})";
+        return error::OK;
+    }
     if (command.kind == SqlCommandKind::kDescribe) {
         rsp = "{\"command_kind\":\"describe\",\"task_kind\":null,\"requires_async\":false,\"target\":" +
               command.target_json + "}";
@@ -407,11 +430,21 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
         rsp = BuildErrorJson("require_continuous must be a boolean");
         return error::BAD_REQUEST;
     }
+    if (doc.HasMember("include_plan") && !doc["include_plan"].IsBool()) {
+        rsp = BuildErrorJson("include_plan must be a boolean");
+        return error::BAD_REQUEST;
+    }
+    const bool include_plan = doc.HasMember("include_plan") && doc["include_plan"].GetBool();
+    rapidjson::Document preview;
     const bool durable = doc.HasMember("require_continuous") && doc["require_continuous"].GetBool();
+    if (include_plan && durable) {
+        rsp = BuildErrorJson("preview cannot request a durable binding");
+        return error::BAD_REQUEST;
+    }
     std::string bindings;
     const auto stmt = SqlParser().Parse(command.statements.front());
     const int32_t rc = ClassifySqlTaskKind(stmt, &task_kind, &err_rsp, &requires_async, durable ? &continuous : nullptr,
-                                           durable ? &bindings : nullptr);
+                                           durable ? &bindings : nullptr, include_plan ? &preview : nullptr);
     if (rc != error::OK) {
         rsp = err_rsp.empty() ? BuildErrorJson("sql classify failed") : err_rsp;
         return rc;
@@ -426,6 +459,10 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
     w.String(task_kind.c_str());
     w.Key("requires_async");
     w.Bool(requires_async);
+    if (include_plan) {
+        w.Key("plan");
+        preview.Accept(w);
+    }
     if (durable) {
         w.Key("continuous");
         w.Bool(continuous);
@@ -513,7 +550,7 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
                 return error::BAD_REQUEST;
             }
             auto command = ParseSqlCommand(sql);
-            if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe ||
+            if (!command.error.message.empty() || command.kind != SqlCommandKind::kExecute ||
                 command.statements.size() != 1) {
                 rsp = BuildErrorJson(command.error.message.empty() ? "batch execution accepts SELECT statements only"
                                                                    : command.error.message);
@@ -523,7 +560,7 @@ int32_t SchedulerPlugin::HandleBatchSubmit(const std::string&, const std::string
         }
     } else if (doc.HasMember("sql_text") && doc["sql_text"].IsString()) {
         auto command = ParseSqlCommand(std::string(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength()));
-        if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe) {
+        if (!command.error.message.empty() || command.kind != SqlCommandKind::kExecute) {
             rsp = BuildErrorJson(command.error.message.empty() ? "batch execution accepts SELECT statements only"
                                                                : "invalid sql_text: " + command.error.message);
             return error::BAD_REQUEST;
@@ -720,9 +757,10 @@ int32_t SchedulerPlugin::HandleStreamExecuteSingle(const rapidjson::Document& do
                                       ErrorCodeId::kStreamGroupSqlTextInvalid, ErrorStageId::kRequest);
         return error::BAD_REQUEST;
     }
-    std::vector<std::string> sqls;
-    SqlTextSplitError split_err;
-    if (SplitSqlText(doc["sql_text"].GetString(), &sqls, &split_err) != 0) {
+    auto command = ParseSqlCommand(std::string(doc["sql_text"].GetString(), doc["sql_text"].GetStringLength()));
+    auto& sqls = command.statements;
+    auto& split_err = command.error;
+    if (!split_err.message.empty() || command.kind != SqlCommandKind::kExecute) {
         std::string err = "invalid sql_text";
         if (!split_err.message.empty()) {
             err += ": " + split_err.message;
@@ -1054,10 +1092,9 @@ int32_t SchedulerPlugin::HandleExecute(const std::string&, const std::string& re
     }
     const std::string sql_text(doc["sql"].GetString(), doc["sql"].GetStringLength());
     const auto command = ParseSqlCommand(sql_text);
-    if (!command.error.message.empty() || command.kind == SqlCommandKind::kDescribe || command.statements.size() != 1) {
-        rsp =
-            BuildErrorJson(command.error.message.empty() ? "execution requires one SELECT statement; DESC is read-only"
-                                                         : command.error.message);
+    if (!command.error.message.empty() || command.kind != SqlCommandKind::kExecute || command.statements.size() != 1) {
+        rsp = BuildErrorJson(command.error.message.empty() ? "execution requires one SELECT statement"
+                                                           : command.error.message);
         return error::BAD_REQUEST;
     }
 
@@ -1644,19 +1681,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 dataset::Set(locator, "kind", "dataframe", a);
                 dataset::Set(locator, "name", input_channels.front()->Name(), a);
             } else if (std::string(input_channels.front()->Type()) == ChannelType::kDatabase) {
-                std::string type, name, table;
-                if (ParseDatabaseDestination(stmt.sources.front(), &type, &name, &table) && !table.empty()) {
-                    dataset::Set(locator, "kind", "database_table", a);
-                    dataset::Set(locator, "type", type, a);
-                    dataset::Set(locator, "name", name, a);
-                    const auto dot = table.find('.');
-                    if (dot != std::string::npos) {
-                        dataset::Set(locator, (type == "postgres" || type == "postgresql") ? "schema" : "database",
-                                     table.substr(0, dot), a);
-                        table = table.substr(dot + 1);
-                    }
-                    dataset::Set(locator, "table", table, a);
-                }
+                locator = DatabaseLocator(stmt.sources.front());
             }
             if (locator.HasMember("kind")) {
                 semantic_target.SetObject();

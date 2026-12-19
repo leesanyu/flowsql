@@ -160,7 +160,7 @@ export default {
   }),
   executeBatchTask: (sqlText, mode = 'async') => api.post('/api/tasks/batch/execute', { sql_text: sqlText, mode }, RESULT_RESPONSE_CONFIG),
   classifySql: (sql) => api.post('/api/tasks/sql/classify', { sql }),
-  analyzeSql: (sqlText) => api.post('/api/tasks/sql/analyze', { sql_text: sqlText }),
+  analyzeSql: (sqlText, includePlan) => api.post('/api/tasks/sql/analyze', { sql_text: sqlText, include_plan: includePlan }),
   getTaskResult: (id) => api.post('/api/tasks/result', { task_id: id }, RESULT_RESPONSE_CONFIG),
   deleteTask: (id) => api.post('/api/tasks/delete', { task_id: id }),
   cancelTask: (id) => api.post('/api/tasks/cancel', { task_id: id }),

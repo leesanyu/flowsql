@@ -6658,6 +6658,150 @@
     "describe_sqlResponse": {
       "$ref": "#/$defs/describeResponse"
     },
+    "flowStage": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "source",
+            "filter",
+            "aggregate",
+            "operator",
+            "output"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "location": {
+          "enum": [
+            "source",
+            "local",
+            "worker",
+            "output",
+            "unknown"
+          ]
+        },
+        "transfer": {
+          "enum": [
+            "detail",
+            "summary",
+            "none",
+            "unknown"
+          ]
+        },
+        "materialization": {
+          "enum": [
+            "batch",
+            "state",
+            "table",
+            "unknown"
+          ]
+        },
+        "fields": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "inputs",
+        "location",
+        "transfer",
+        "materialization",
+        "fields",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "flowPlan": {
+      "type": "object",
+      "properties": {
+        "statement_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requires_async": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "type": "string"
+        },
+        "query_mode": {
+          "enum": [
+            "native_sql",
+            "finite_aggregation",
+            "stream_window"
+          ]
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/flowStage"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "statement_index",
+        "requires_async",
+        "recovery",
+        "stages"
+      ],
+      "additionalProperties": false
+    },
+    "explainClassification": {
+      "type": "object",
+      "properties": {
+        "command_kind": {
+          "const": "explain"
+        },
+        "task_kind": {
+          "type": "null"
+        },
+        "requires_async": {
+          "const": false
+        }
+      },
+      "required": [
+        "command_kind",
+        "task_kind",
+        "requires_async"
+      ],
+      "additionalProperties": false
+    },
     "sqlClassifyResponse": {
       "oneOf": [
         {
@@ -6706,6 +6850,9 @@
             "requires_async"
           ],
           "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/explainClassification"
         }
       ]
     },
@@ -6794,6 +6941,13 @@
                 ]
               },
               "minItems": 1
+            },
+            "plans": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/flowPlan"
+              },
+              "minItems": 1
             }
           },
           "required": [
@@ -6803,6 +6957,30 @@
             "statement_count",
             "statements",
             "statement_kinds"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/explainClassification"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command_kind": {
+              "const": "explain"
+            },
+            "plans": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/flowPlan"
+              },
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "command_kind",
+            "plans"
           ],
           "additionalProperties": false
         }

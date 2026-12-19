@@ -250,7 +250,7 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
     void StopStreamGroupShareSetHubs(const std::string& group_runtime_task_id);
     int32_t ClassifySqlTaskKind(const SqlStatement& stmt, std::string* task_kind, std::string* err_rsp,
                                 bool* requires_async = nullptr, bool* continuous = nullptr,
-                                std::string* bindings_json = nullptr);
+                                std::string* bindings_json = nullptr, rapidjson::Document* preview = nullptr);
     int QueryStreamTaskSnapshotByRuntimeId(const std::string& runtime_task_id, TaskSnapshot* snapshot_out);
     int QueryRuntimeSharedHubSnapshot(const std::string& runtime_task_id, SharedHubSnapshot* snapshot_out);
     void RequestStopStreamTaskByRuntimeId(const std::string& runtime_task_id);
@@ -282,6 +282,16 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
         bool has_non_stream_source = false;
         bool has_block_source = false;
     };
+    static rapidjson::Document DatabaseLocator(const std::string& source);
+    struct PreviewBinding {
+        bool transform = false;
+        bool continuous = false;
+        bool checkpoint = false;
+        std::shared_ptr<arrow::Schema> foreground;
+    };
+    int32_t BuildExecutionPreview(const SqlStatement& stmt, const SourceResolveResult& sources,
+                                  const PreviewBinding& binding, bool requires_async, rapidjson::Document* plan,
+                                  std::string* err_rsp);
     int32_t ResolveSourceBindings(const SqlStatement& stmt, SourceResolveResult* out, std::string* err_rsp);
     int32_t TryExecutePacketSink(const SourceResolveResult&, const SqlStatement&, std::string&, bool* handled);
     std::string QueryStreamChannelRole(const std::string& type, const std::string& name);

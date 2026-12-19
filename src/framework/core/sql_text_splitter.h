@@ -14,7 +14,7 @@ struct SqlTextSplitError {
     std::string message;
 };
 
-enum class SqlCommandKind { kExecute, kDescribe };
+enum class SqlCommandKind { kExecute, kDescribe, kExplain };
 
 struct SqlCommand {
     SqlCommandKind kind = SqlCommandKind::kExecute;
@@ -24,7 +24,7 @@ struct SqlCommand {
     SqlTextSplitError error;
 };
 
-// Validate the whole input before dispatch. DESC must be the only statement.
+// DESC and EXPLAIN must stand alone. EXPLAIN retains only its inner SELECT in statements.
 // Execute statements retain their existing parser/driver validation.
 SqlCommand ParseSqlCommand(const std::string& sql_text);
 

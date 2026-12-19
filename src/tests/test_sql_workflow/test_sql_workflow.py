@@ -185,7 +185,7 @@ class Runtime:
             ('router', f'host=127.0.0.1;port={self.router_port}'),
         ]
         if phase == 'finite':
-            plugins.extend([('baseline', ''), ('flow_labeling', 'eal_memory_mib=512')])
+            plugins.extend([('baseline', ''), ('npm_metadata', ''), ('flow_labeling', 'eal_memory_mib=512')])
         text = ','.join(str(out / f'libflowsql_{name}.so') + (':' + option if option else '')
                         for name, option in plugins)
         self.log = (root / 'runtime.log').open('w+')

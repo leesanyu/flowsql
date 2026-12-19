@@ -4519,12 +4519,23 @@ void test_flow_labeling_public_contract() {
 // main
 // ============================================================
 void test_describe_sql_command() {
+    auto preview = ParseSqlCommand("/* before */ eXpLaiN -- comment\n SELECT 'a;b' FROM dataframe.t; -- end");
+    assert(preview.error.message.empty() && preview.kind == SqlCommandKind::kExplain);
+    assert(preview.statements == std::vector<std::string>{"SELECT 'a;b' FROM dataframe.t"});
+    for (auto sql : {"EXPLAIN", "EXPLAIN /*empty*/", "EXPLAIN ANALYZE SELECT 1", "EXPLAIN DESC CHANNEL dataframe.t",
+                     "EXPLAIN EXPLAIN SELECT 1", "EXPLAIN SELECT 1; SELECT 2", "EXPLAIN DELETE FROM dataframe.t"}) {
+        assert(!ParseSqlCommand(sql).error.message.empty());
+    }
+    auto mixed = ParseSqlCommand("SELECT 1; EXPLAIN SELECT 2");
+    assert(!mixed.error.message.empty() && mixed.error.statement_index == 1);
+    assert(ParseSqlCommand("/* EXPLAIN */ SELECT 'EXPLAIN' FROM dataframe.t").kind == SqlCommandKind::kExecute);
     SqlParser parser;
     assert(!parser.Parse("SELECT latency AS value, count(*) AS total FROM dataframe.samples").error.empty());
     auto native = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples");
     assert(native.error.empty() && !native.aggregation);
     auto aliased = parser.Parse("SELECT latency AS value, count(*) AS total FROM sqlite.db.samples GROUP BY latency");
-    assert(aliased.error.empty());
+    assert(aliased.error.empty() && aliased.grouped && !aliased.having);
+    assert(parser.Parse("SELECT city FROM sqlite.db.samples GROUP BY city HAVING count(*)>1").having);
     assert((aliased.columns == std::vector<std::string>{"latency", "count(*)"}));
     assert((aliased.column_aliases == std::vector<std::string>{"value", "total"}));
     assert(!parser.Parse("SELECT latency AS FROM dataframe.samples").error.empty());

@@ -195,6 +195,7 @@ class CommandTokens {
         Next();
         return value;
     }
+    size_t Offset() const { return position_ - value_.size(); }
     bool End() const { return end_; }
 
  private:
@@ -263,6 +264,16 @@ SqlCommand ParseSqlCommand(const std::string& sql_text) {
     if (SplitSqlText(sql_text, &command.statements, &command.error) != 0) return command;
     for (size_t i = 0; i < command.statements.size(); ++i) {
         CommandTokens tokens(command.statements[i]);
+        if (tokens.Keyword("EXPLAIN")) {
+            command.kind = SqlCommandKind::kExplain;
+            const auto start = tokens.Offset();
+            if (command.statements.size() != 1 || !tokens.Keyword("SELECT")) {
+                SetError(&command.error, i, "EXPLAIN requires exactly one SELECT statement");
+                return command;
+            }
+            command.statements.front().erase(0, start);
+            return command;
+        }
         if (!tokens.Keyword("DESC")) continue;
         command.kind = SqlCommandKind::kDescribe;
         command.error.statement_index = i;

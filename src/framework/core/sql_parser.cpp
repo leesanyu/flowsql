@@ -605,6 +605,7 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
             join = false;
         } else if (Word(token, "GROUP")) {
             clauses.group = at;
+            stmt.grouped = true;
             from_list = false;
         } else if (Word(token, "WINDOW")) {
             clauses.window = at;
@@ -629,6 +630,7 @@ SqlStatement SqlParser::Parse(const std::string& sql) {
             clauses.native = true;
         } else if (Word(token, "HAVING") || Word(token, "ORDER") || Word(token, "LIMIT") || Word(token, "OFFSET") ||
                    Word(token, "FETCH") || Word(token, "FOR")) {
+            stmt.having |= Word(token, "HAVING");
             clauses.native = true;
             from_list = false;
         }

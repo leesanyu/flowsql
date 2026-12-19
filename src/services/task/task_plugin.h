@@ -9,6 +9,7 @@
 #include <framework/interfaces/ijob_recovery.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/itask_store.h>
+#include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
@@ -92,7 +93,7 @@ class __attribute__((visibility("default"))) TaskPlugin : public IPlugin,
     int32_t HandleStreamList(const std::string& uri, const std::string& req, std::string& rsp);
     int32_t HandleRuntimeGraphQuery(const std::string& uri, const std::string& req, std::string& rsp);
     int32_t ClassifySqlTaskKindViaScheduler(const std::string& sql, std::string* task_kind_out, std::string* err_rsp,
-                                            bool* requires_async = nullptr);
+                                            bool* requires_async = nullptr, rapidjson::Document* plans = nullptr);
     int SyncBatchRuntimeTask(TaskRecord* rec);
     void WriteResults(const std::string&, rapidjson::Writer<rapidjson::StringBuffer>&);
     int32_t HandleResultQuery(const std::string&, const std::string&, std::string&);

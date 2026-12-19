@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 export const taskExecutionPolicy = (analysis, selectedMode = 'sync') => {
-  const readOnly = analysis?.command_kind === 'describe'
+  const readOnly = ['describe', 'explain'].includes(analysis?.command_kind)
   const continuousSource = analysis?.task_kind === 'batch' && analysis?.requires_async === true
   const requiresAsync = analysis?.requires_async === true ||
     analysis?.task_kind === 'stream' || analysis?.task_kind === 'mixed' || analysis?.statement_count > 1

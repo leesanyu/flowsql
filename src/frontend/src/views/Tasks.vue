@@ -9,17 +9,19 @@
         <div class="card-header">
           <span>SQL 编辑器</span>
           <div class="header-actions">
-            <el-button :disabled="!sqlText.trim()" @click="saveJobVisible = true">保存为长期任务</el-button>
+            <el-button v-if="!executionPolicy.readOnly" :disabled="!sqlText.trim()" @click="saveJobVisible = true">保存为长期任务</el-button>
             <el-button @click="fillStreamDemoSql">流式示例 SQL</el-button>
             <el-tag v-if="isMultiSql" type="warning">多 SQL（仅异步）</el-tag>
             <el-tag v-else-if="sqlTaskKind === 'stream'" type="warning">流式 SQL（仅异步）</el-tag>
             <el-tag v-else-if="sqlTaskKind === 'mixed'" type="warning">混合 SQL（仅异步）</el-tag>
             <el-tag v-else-if="sqlTaskKind === 'batch'" type="info">批任务 SQL</el-tag>
-            <el-radio-group v-model="executeMode" size="small">
+            <el-radio-group v-if="!executionPolicy.readOnly" v-model="executeMode" size="small">
               <el-radio-button :disabled="!allowSyncMode" label="sync">同步</el-radio-button>
               <el-radio-button label="async">异步</el-radio-button>
             </el-radio-group>
-            <el-button type="primary" @click="executeSQL" :loading="executing" aria-label="执行 SQL">
+            <el-button v-if="!executionPolicy.readOnly" aria-label="执行预览" :loading="previewing"
+              :disabled="!sqlText.trim() || executing || previewing" @click="executeSQL(true)">执行预览</el-button>
+            <el-button type="primary" @click="executeSQL()" :disabled="previewing" :loading="executing" aria-label="执行 SQL">
               <el-icon><CaretRight /></el-icon>
               执行
             </el-button>
@@ -34,6 +36,8 @@
         placeholder="多SQL采用分号(;)分隔"
         class="sql-textarea"
       />
+      <ExecutionPreview v-model="previewVisible" :plans="plans" />
+      <UiFeedback v-if="analysisError" v-bind="analysisError" />
       <UiDetails v-if="executionPolicy.notice" title="执行方式说明">{{ executionPolicy.notice }}</UiDetails>
 
       <!-- 执行结果 -->
@@ -136,6 +140,7 @@ import api from '../api'
 import { semanticsCall } from '../utils/dataSemantics.js'
 import { channelReading, operatorReading } from '../utils/semanticReading.js'
 import { showJsonReading } from '../utils/semanticJsonDialog.js'
+import ExecutionPreview from '../components/ExecutionPreview.vue'
 import UiDetails from '../components/UiDetails.vue'
 import UiFeedback from '../components/UiFeedback.vue'
 import TaskResultView from '../components/TaskResultView.vue'
@@ -165,6 +170,10 @@ let historyGeneration = 0
 const sqlText = ref(''), historyError = ref(''), operationError = ref(''), retryOperation = shallowRef(null)
 const executeMode = ref('sync')
 const executing = ref(false)
+const previewing = ref(false)
+const previewVisible = ref(false)
+const analysisError = shallowRef(null)
+const plans = shallowRef([])
 const sqlTaskKind = ref('unknown')
 const currentResult = ref(null)
 let descriptionReader = null
@@ -221,6 +230,7 @@ const normalizeAnalyzePayload = (payload) => {
   const taskKind = payload?.command_kind === 'describe' ? null : typeof payload?.task_kind === 'string' ? payload.task_kind : 'unknown'
   return {
     command_kind: payload?.command_kind || null,
+    plans: payload?.plans,
     target: payload?.target || null,
     statement_count: statementCount,
     statements,
@@ -329,7 +339,7 @@ const applySqlTaskKind = (kind) => {
   sqlTaskKind.value = 'unknown'
 }
 
-const analyzeCurrentSql = async ({ silent = false } = {}) => {
+const analyzeCurrentSql = async (includePlan) => {
   const sql = sqlText.value.trim()
   const seq = ++analyzeSeq
   if (!sql) {
@@ -339,10 +349,11 @@ const analyzeCurrentSql = async ({ silent = false } = {}) => {
   }
 
   try {
-    const res = await api.analyzeSql(sql)
-    if (seq !== analyzeSeq) return sqlAnalyze.value
+    const res = await api.analyzeSql(sql, includePlan)
+    if (seq !== analyzeSeq) return null
     const normalized = normalizeAnalyzePayload(res?.data)
     sqlAnalyze.value = normalized
+    if (normalized.command_kind === 'explain') return normalized
     executeMode.value = taskExecutionPolicy(normalized, executeMode.value).mode
     if (normalized.task_kind === 'batch' || normalized.task_kind === 'stream') {
       applySqlTaskKind(normalized.task_kind)
@@ -351,13 +362,11 @@ const analyzeCurrentSql = async ({ silent = false } = {}) => {
     }
     return normalized
   } catch (error) {
-    if (seq === analyzeSeq) {
+    if (seq !== analyzeSeq) return null
+    if (includePlan === false) {
       resetSqlAnalyze()
       applySqlTaskKind('unknown')
-    }
-    if (!silent) {
-      const detail = parseApiError(error)
-      currentResult.value = { error: detail }
+      return null
     }
     throw error
   }
@@ -369,7 +378,7 @@ const scheduleSqlAnalyze = () => {
     analyzeTimer = null
   }
   analyzeTimer = setTimeout(() => {
-    analyzeCurrentSql({ silent: true }).catch(() => {})
+    analyzeCurrentSql(false)
   }, 250)
 }
 
@@ -423,7 +432,7 @@ const syncActiveStreamTaskStatuses = async (rows) => {
   })
 }
 
-const executeSQL = async () => {
+const executeSQL = async (preview = false) => {
   const sql = sqlText.value.trim()
   if (!sql) {
     ElMessage.warning('请输入 SQL 语句')
@@ -431,24 +440,34 @@ const executeSQL = async () => {
   }
 
   const generation = ++executionGeneration
-  executing.value = true
-  currentResult.value = null
+  const loadingState = preview && !executionPolicy.value.readOnly ? previewing : executing
+  loadingState.value = true
+  let analysis
+  analysisError.value = null
   descriptionReader?.close()
-  currentTaskId.value = ''
 
   try {
     if (analyzeTimer) {
       clearTimeout(analyzeTimer)
       analyzeTimer = null
     }
-    const analysis = await analyzeCurrentSql()
-    if (generation !== executionGeneration) return
+    analysis = await analyzeCurrentSql(preview ? true : undefined)
+    if (!analysis || generation !== executionGeneration) return
+    if (analysis.command_kind === 'explain' || (preview && analysis.command_kind === 'execute')) {
+      if (!analysis.plans?.length) throw new Error('没有收到执行计划')
+      plans.value = analysis.plans
+      previewVisible.value = true
+      return
+    }
     if (analysis.command_kind === 'describe') {
       const data = await semanticsCall('describe-sql', { sql })
       if (generation !== executionGeneration) return
       openDescription(data)
       return
     }
+    if (preview || analysis.command_kind !== 'execute') throw new Error('无法识别 SQL 命令')
+    currentResult.value = null
+    currentTaskId.value = ''
     executeMode.value = taskExecutionPolicy(analysis, executeMode.value).mode
     currentTaskKind.value = analysis.task_kind === 'batch' ? 'batch' : 'stream'
     const sqls = Array.isArray(analysis?.statements) ? analysis.statements : []
@@ -540,10 +559,19 @@ const executeSQL = async () => {
   } catch (error) {
     if (generation !== executionGeneration) return
     const detail = parseApiError(error)
-    if (generation === executionGeneration) currentResult.value = error.response?.data?.task_id
+    if (!analysis || preview || analysis.command_kind === 'explain') {
+      const index = error.response?.data?.sql_index
+      analysisError.value = {
+        title: preview || sqlAnalyze.value.command_kind === 'explain' ? '预览失败' : 'SQL 分析失败',
+        message: Number.isInteger(index) ? `语句 ${index + 1} · ${detail}` : detail,
+        retry: () => executeSQL(preview)
+      }
+      return
+    }
+    currentResult.value = error.response?.data?.task_id
       ? formatTaskResult(error.response.data) : { error: detail }
   } finally {
-    if (generation === executionGeneration) executing.value = false
+    if (generation === executionGeneration) loadingState.value = false
   }
 }
 
@@ -740,13 +768,22 @@ onMounted(() => {
 })
 
 watch(sqlText, () => {
-  executionGeneration++; executing.value = false
+  executionGeneration++
+  analyzeSeq++
+  executing.value = false
+  previewing.value = false
+  previewVisible.value = false
+  plans.value = []
+  analysisError.value = null
+  resetSqlAnalyze()
+  applySqlTaskKind('unknown')
   scheduleSqlAnalyze()
 })
 watch(activeSheet, sheet => { if (sheet === 'history') loadTasks() })
 
 onUnmounted(() => {
   descriptionReader?.close()
+  analyzeSeq++
   executionGeneration++
   historyGeneration++
   stopPolling()

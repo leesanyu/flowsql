@@ -21,7 +21,7 @@ struct TransformDestination {
     std::string category, name, relation;
     bool result_output = false;
 
-    int Resolve(IQuerier* querier, IBlockTransformOperator* provider, const SqlStatement& stmt, std::string* response) {
+    int Describe(IBlockTransformOperator* provider, const SqlStatement& stmt, std::string* response) {
         auto* result = dynamic_cast<IBlockTransformResultOutputProvider*>(provider);
         result_output = stmt.operators.size() == 1 && result && result->SupportsResultOutput();
         if (stmt.dest.empty() || IsDataframeRefName(stmt.dest) || stmt.dest.rfind("kafka.", 0) == 0) return error::OK;
@@ -32,6 +32,12 @@ struct TransformDestination {
                 BuildErrorJson("managed block transform requires one operator and a two-part database destination");
             return error::BAD_REQUEST;
         }
+        return error::OK;
+    }
+
+    int Resolve(IQuerier* querier, IBlockTransformOperator* provider, const SqlStatement& stmt, std::string* response) {
+        const auto rc = Describe(provider, stmt, response);
+        if (rc != error::OK || name.empty()) return rc;
         auto* leases = static_cast<IDatabaseChannelLeaseProvider*>(querier->First(IID_DATABASE_CHANNEL_LEASE_PROVIDER));
         if (!leases) {
             *response = BuildErrorJson("database channel lease provider unavailable");
