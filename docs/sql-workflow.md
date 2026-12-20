@@ -219,9 +219,30 @@ INTO dataframe.store_5min;
 | `watermark_ms`、`partitions_without_progress` | 当前水位和仍缺少有效事件的分区数。水位未知时为 NULL。 |
 | `active_groups`、`state_bytes` | 活动分组数和聚合状态占用的预算字节数。 |
 | `closed_rows`、`stopped_rows` | 按水位封窗和正常停止时分别确认的输出行数。 |
+| `acknowledged_offsets`、`pending_offsets` | 各分区最近处理成功和当前待确认的下一位置。Kafka 的 `commit_policy=none` 只记录处理进度，不提交位点。 |
+| `last_delivery` | 最近一次交付的窗口起止、状态、当时已读取的来源批次序号 `source_batch`、本次运行从 1 开始的输出起始行号 `first_row`、批次行数和已确认行数。尾窗排空不会另取来源批次。 |
 | `publication.confirmed_rows`、`not_sent_rows`、`unknown_rows` | 出口已确认、未发送和交付结果未知的行数。 |
 
-出口变慢时暂停取数。某一批输出只得到部分确认、分区归属变化或任务取消时，未完成的输入批次不会继续确认。已经写出的结果可能仍然可见。来源确认不会保存内存中的窗口状态，重启前需核对来源进度和已交付的分组。
+出口变慢时暂停取数。某一批输出只得到部分确认、分区归属变化或任务取消时，未完成的输入批次不会继续确认。已经写出的结果可能仍然可见。
+
+### 活动窗口检查点恢复
+
+把固定事件时间窗口保存为[长期任务](durable-tasks.md#核对恢复结果)，开启「服务重启后自动启动」并手动启动一次。输入须为独占消费组的结构化 Kafka 通道，设置 `commit_policy=after_success`，输出须为 Kafka 事件，中间不加算子。保留任务库、通道配置及调度器的持久化 `result_dir`，其中 `window-checkpoints.sqlite` 保存未封窗状态。单份序列化快照上限为 64 MiB。
+
+例如五分钟窗口已收到 `10、NULL、20`，尚未封窗时中断。重启核验通过后再收到 `30、40`，水位越过边界时输出这一窗的 5 行输入、4 个有效值、总和 100 和均值 25。
+
+在长期任务的恢复详情或 `POST /api/tasks/jobs/list` 返回的 `items[].recovery.evidence` 中核对进度。任务记录保留快照引用和摘要。
+
+| 字段 | 核对方法 |
+| --- | --- |
+| `restored_generation`、`actual_starts` | 本次自动恢复使用的代次和各分区起点。例如分区 0 从 2 续读，分区 1 从 1 续读。 |
+| `manifest.generation`、`starts`、`positions` | 当前批次的代次、各分区起点及下一位置。只有 `checkpoint_state=published` 表示已核实全部提交。 |
+| `manifest.output`、`publication_id`、`confirmed_rows` | `none` 表示本批无输出，`confirmed` 表示输出已确认，`unknown` 表示交付情况待查。可用发布标识和 `page` 中的窗口、行号查对出口。 |
+| `manifest.watermark_ms`、`active_groups`、`state_bytes` | 水位、活动分组数和序列化快照大小。水位未建立时没有该水位值。 |
+
+每批先记录处理意图，再交付封窗结果，持久化活动状态后才确认输入。即使本批没有输出也保存状态。若中断时处于 `candidate`，只有摘要、输出依据、任务修订、计算计划、通道、集群、消费组、完整分区及全部有效提交位点都匹配，才能在取得独占分配并复核实际起点后续算。
+
+看到「待核对」时，先根据 `recovery.reason` 检查持久目录、通道和消费组，再对照出口记录。无法核实的批次不会自动重发，也不会回退到更早代次或重置位点。手动新开运行前应评估缺失和重复风险。正常停止已交付的 `stopped` 尾窗不会重新打开。跨系统交付不保证端到端恰好一次。
 
 ### 将汇总结果交给算子
 

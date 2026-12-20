@@ -9,10 +9,18 @@
 #include <arrow/api.h>
 #include <arrow/util/byte_size.h>
 #include <framework/interfaces/istream_window.h>
+#include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <variant>
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include "filter_binding.h"
 #include "filter_executor.h"
@@ -118,6 +126,58 @@ namespace {
 using Wide = __int128;
 using KeyPart = std::variant<std::monostate, Wide, std::string>;
 using GroupKey = std::pair<int64_t, std::vector<KeyPart>>;
+
+std::string WideText(Wide value) {
+    if (value == 0) return "0";
+    const bool negative = value < 0;
+    unsigned __int128 magnitude = negative ? -static_cast<unsigned __int128>(value) : value;
+    std::string text;
+    while (magnitude) {
+        text.push_back(static_cast<char>('0' + magnitude % 10));
+        magnitude /= 10;
+    }
+    if (negative) text.push_back('-');
+    std::reverse(text.begin(), text.end());
+    return text;
+}
+
+bool ParseWide(const rapidjson::Value& value, Wide* out) {
+    if (!value.IsString() || value.GetStringLength() == 0) return false;
+    const std::string text(value.GetString(), value.GetStringLength());
+    size_t offset = 0;
+    bool negative = false;
+    if (text[0] == '-') {
+        negative = true;
+        offset = 1;
+    }
+    if (offset == text.size()) return false;
+    using UnsignedWide = unsigned __int128;
+    const UnsignedWide max_signed = (static_cast<UnsignedWide>(-1) >> 1);
+    const UnsignedWide limit = negative ? max_signed + 1 : max_signed;
+    UnsignedWide magnitude = 0;
+    for (; offset < text.size(); ++offset) {
+        if (text[offset] < '0' || text[offset] > '9') return false;
+        const auto digit = static_cast<UnsignedWide>(text[offset] - '0');
+        if (magnitude > (limit - digit) / 10) return false;
+        magnitude = magnitude * 10 + digit;
+    }
+    *out = negative && magnitude ? -static_cast<Wide>(magnitude - 1) - 1 : static_cast<Wide>(magnitude);
+    return true;
+}
+
+std::string RealText(long double value) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(std::numeric_limits<long double>::max_digits10) << value;
+    return stream.str();
+}
+
+bool ParseReal(const rapidjson::Value& value, long double* out) {
+    if (!value.IsString()) return false;
+    std::istringstream stream(std::string(value.GetString(), value.GetStringLength()));
+    stream.imbue(std::locale::classic());
+    return (stream >> std::noskipws >> *out) && stream.eof() && std::isfinite(*out);
+}
 
 Wide Integer(const arrow::Array& array, int64_t row) {
     switch (array.type_id()) {
@@ -435,6 +495,219 @@ struct StreamAggregation::State {
             return Flush(false);
         });
     }
+
+    std::string Serialize() const {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        writer.StartObject();
+        writer.Key("width_ms");
+        writer.Int64(table.query.width_ms);
+        writer.Key("delay_ms");
+        writer.Int64(table.query.delay_ms);
+        writer.Key("partitions");
+        writer.StartArray();
+        for (const auto& [partition, value] : progress) {
+            writer.StartObject();
+            writer.Key("partition");
+            writer.Int(partition);
+            writer.Key("event_ns");
+            if (value)
+                writer.String(WideText(*value).c_str());
+            else
+                writer.Null();
+            writer.EndObject();
+        }
+        writer.EndArray();
+        writer.Key("watermark_ns");
+        if (watermark)
+            writer.String(WideText(*watermark).c_str());
+        else
+            writer.Null();
+        writer.Key("closed_rows");
+        writer.Uint64(summary.closed_rows);
+        writer.Key("stopped_rows");
+        writer.Uint64(summary.stopped_rows);
+        writer.Key("groups");
+        writer.StartArray();
+        for (const auto& [key, group] : table.groups) {
+            writer.StartObject();
+            writer.Key("start");
+            writer.Int64(key.first);
+            writer.Key("keys");
+            writer.StartArray();
+            for (const auto& part : key.second) {
+                if (std::holds_alternative<std::monostate>(part)) {
+                    writer.Null();
+                } else if (const auto* integer = std::get_if<Wide>(&part)) {
+                    writer.StartObject();
+                    writer.Key("integer");
+                    writer.String(WideText(*integer).c_str());
+                    writer.EndObject();
+                } else {
+                    writer.StartObject();
+                    writer.Key("text");
+                    const auto& text = std::get<std::string>(part);
+                    writer.String(text.data(), text.size());
+                    writer.EndObject();
+                }
+            }
+            writer.EndArray();
+            writer.Key("bytes");
+            writer.Uint64(group.bytes);
+            writer.Key("cells");
+            writer.StartArray();
+            for (const auto& cell : group.cells) {
+                writer.StartObject();
+                writer.Key("n");
+                writer.Int64(cell.n);
+                writer.Key("integer");
+                writer.String(WideText(cell.integer).c_str());
+                writer.Key("real");
+                writer.String(RealText(cell.real).c_str());
+                writer.Key("correction");
+                writer.String(RealText(cell.correction).c_str());
+                writer.EndObject();
+            }
+            writer.EndArray();
+            writer.EndObject();
+        }
+        writer.EndArray();
+        writer.EndObject();
+        return buffer.GetString();
+    }
+
+    arrow::Status Restore(const std::string& encoded) {
+        rapidjson::Document document;
+        if (document.Parse(encoded.c_str(), encoded.size()).HasParseError() || !document.IsObject())
+            return arrow::Status::Invalid("window_checkpoint: invalid JSON");
+        const auto integer = [&](const char* name, int64_t* output) {
+            return document.HasMember(name) && document[name].IsInt64() &&
+                   ((*output = document[name].GetInt64()), true);
+        };
+        int64_t width = 0, delay = 0;
+        if (!integer("width_ms", &width) || !integer("delay_ms", &delay) || width != table.query.width_ms ||
+            delay != table.query.delay_ms || !document.HasMember("partitions") || !document["partitions"].IsArray() ||
+            document["partitions"].Size() != progress.size())
+            return arrow::Status::Invalid("window_checkpoint: incompatible plan");
+
+        std::map<int32_t, std::optional<Wide>> restored_progress;
+        for (const auto& item : document["partitions"].GetArray()) {
+            if (!item.IsObject() || !item.HasMember("partition") || !item["partition"].IsInt() ||
+                !item.HasMember("event_ns") || restored_progress.count(item["partition"].GetInt()))
+                return arrow::Status::Invalid("window_checkpoint: invalid partition progress");
+            std::optional<Wide> value;
+            if (!item["event_ns"].IsNull()) {
+                Wide parsed = 0;
+                if (!ParseWide(item["event_ns"], &parsed) || !WindowStart(table.plan, parsed).ok())
+                    return arrow::Status::Invalid("window_checkpoint: invalid event time");
+                value = parsed;
+            }
+            restored_progress.emplace(item["partition"].GetInt(), value);
+        }
+        if (restored_progress.size() != progress.size())
+            return arrow::Status::Invalid("window_checkpoint: partition set changed");
+        for (const auto& [partition, value] : progress)
+            if (!restored_progress.count(partition))
+                return arrow::Status::Invalid("window_checkpoint: partition set changed");
+
+        std::optional<Wide> restored_watermark;
+        if (!document.HasMember("watermark_ns") || !document.HasMember("closed_rows") ||
+            !document["closed_rows"].IsUint64() || !document.HasMember("stopped_rows") ||
+            !document["stopped_rows"].IsUint64())
+            return arrow::Status::Invalid("window_checkpoint: missing watermark");
+        if (!document["watermark_ns"].IsNull()) {
+            Wide parsed = 0;
+            if (!ParseWide(document["watermark_ns"], &parsed))
+                return arrow::Status::Invalid("window_checkpoint: invalid watermark");
+            restored_watermark = parsed;
+        }
+        std::optional<Wide> expected;
+        for (const auto& entry : restored_progress) {
+            if (!entry.second) {
+                expected.reset();
+                break;
+            }
+            Wide candidate = *entry.second - Wide(delay) * 1000000;
+            if (!expected || candidate < *expected) expected = candidate;
+        }
+        if (expected != restored_watermark || document["stopped_rows"].GetUint64() != 0)
+            return arrow::Status::Invalid("window_checkpoint: inconsistent progress");
+        if (!document.HasMember("groups") || !document["groups"].IsArray())
+            return arrow::Status::Invalid("window_checkpoint: missing groups");
+        AggregateTable::Groups restored_groups;
+        uint64_t used = 0;
+        for (const auto& item : document["groups"].GetArray()) {
+            if (!item.IsObject() || !item.HasMember("start") || !item["start"].IsInt64() || !item.HasMember("keys") ||
+                !item["keys"].IsArray() || item["keys"].Size() != table.plan.keys.size() || !item.HasMember("bytes") ||
+                !item["bytes"].IsUint64() || !item.HasMember("cells") || !item["cells"].IsArray() ||
+                item["cells"].Size() != table.query.columns.size())
+                return arrow::Status::Invalid("window_checkpoint: invalid group");
+            GroupKey key;
+            key.first = item["start"].GetInt64();
+            if (key.first % width || Wide(key.first) + width > INT64_MAX ||
+                (restored_watermark && (Wide(key.first) + width) * 1000000 <= *restored_watermark))
+                return arrow::Status::Invalid("window_checkpoint: invalid start");
+            uint64_t bytes = table.group_bytes;
+            for (const auto& part : item["keys"].GetArray()) {
+                const bool string_key =
+                    table.plan.input->field(table.plan.keys[key.second.size()])->type()->id() == arrow::Type::STRING;
+                if (part.IsNull()) {
+                    key.second.emplace_back();
+                } else if (!string_key && part.IsObject() && part.HasMember("integer") && part["integer"].IsString()) {
+                    Wide parsed = 0;
+                    if (!ParseWide(part["integer"], &parsed))
+                        return arrow::Status::Invalid("window_checkpoint: invalid key");
+                    key.second.emplace_back(parsed);
+                } else if (string_key && part.IsObject() && part.HasMember("text") && part["text"].IsString()) {
+                    bytes += part["text"].GetStringLength() + 1;
+                    key.second.emplace_back(std::string(part["text"].GetString(), part["text"].GetStringLength()));
+                } else {
+                    return arrow::Status::Invalid("window_checkpoint: invalid key");
+                }
+            }
+            Group group;
+            group.bytes = item["bytes"].GetUint64();
+            if (group.bytes != bytes || group.bytes > table.limits.state_bytes ||
+                used > table.limits.state_bytes - group.bytes)
+                return arrow::Status::CapacityError("window_checkpoint: state budget");
+            for (const auto& cell : item["cells"].GetArray()) {
+                if (!cell.IsObject() || !cell.HasMember("n") || !cell["n"].IsInt64() || cell["n"].GetInt64() < 0 ||
+                    !cell.HasMember("integer") || !cell.HasMember("real") || !cell.HasMember("correction"))
+                    return arrow::Status::Invalid("window_checkpoint: invalid accumulator");
+                Accumulator value;
+                value.n = cell["n"].GetInt64();
+                if (!ParseWide(cell["integer"], &value.integer) || !ParseReal(cell["real"], &value.real) ||
+                    !ParseReal(cell["correction"], &value.correction))
+                    return arrow::Status::Invalid("window_checkpoint: invalid accumulator");
+                group.cells.push_back(value);
+            }
+            if (!restored_groups.emplace(std::move(key), std::move(group)).second)
+                return arrow::Status::Invalid("window_checkpoint: duplicate group");
+            used += item["bytes"].GetUint64();
+            if (restored_groups.size() > table.limits.max_groups)
+                return arrow::Status::CapacityError("window_checkpoint: group budget");
+        }
+        progress = std::move(restored_progress);
+        watermark = restored_watermark;
+        maxima.clear();
+        summary = {};
+        summary.partitions_without_progress = 0;
+        for (const auto& [partition, value] : progress) {
+            if (value)
+                maxima.insert(*value);
+            else
+                ++summary.partitions_without_progress;
+        }
+        summary.watermark_ms =
+            watermark ? std::optional<int64_t>(static_cast<int64_t>(*watermark / 1000000 - (*watermark % 1000000 < 0)))
+                      : std::nullopt;
+        summary.closed_rows = document["closed_rows"].GetUint64();
+        summary.stopped_rows = document["stopped_rows"].GetUint64();
+        summary.active_groups = restored_groups.size();
+        table.groups = std::move(restored_groups);
+        table.remaining = table.limits.state_bytes - used;
+        return arrow::Status::OK();
+    }
 };
 StreamAggregation::StreamAggregation(AggregatePlan plan, const std::vector<int32_t>& partitions, WindowLimits limits,
                                      DeliverWindows deliver, std::function<bool()> interrupted)
@@ -447,5 +720,9 @@ WindowProgress StreamAggregation::Progress() const {
     auto result = state_->summary;
     result.state_bytes = state_->table.limits.state_bytes - state_->table.remaining;
     return result;
+}
+std::string StreamAggregation::SerializeCheckpoint() const { return state_->Serialize(); }
+arrow::Status StreamAggregation::RestoreCheckpoint(const std::string& checkpoint) {
+    return state_->Restore(checkpoint);
 }
 }  // namespace flowsql

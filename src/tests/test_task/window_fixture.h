@@ -18,7 +18,8 @@ struct WindowFixture final : IBlockStreamReaderFactory, IWindowSinkFactory {
     using Batch = std::shared_ptr<arrow::RecordBatch>;
     std::atomic<int> polls{0}, fetched{0}, acknowledged{0}, released{0}, idle{0};
     std::atomic<bool> next{false}, writing{false}, resume{false}, cancelled{false}, returned{false};
-    bool partial = false;
+    bool partial = false, reject = false;
+    std::atomic<int> created{0};
     std::vector<Batch> output;
     std::shared_ptr<arrow::Schema> schema = arrow::schema(
         {arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8()), arrow::field("ms", arrow::int64())});
@@ -26,6 +27,7 @@ struct WindowFixture final : IBlockStreamReaderFactory, IWindowSinkFactory {
     void Reset(bool partial_write) {
         polls = fetched = acknowledged = released = idle = 0;
         next = writing = resume = cancelled = returned = false;
+        created = 0;
         partial = partial_write;
         output.clear();
     }
@@ -81,14 +83,14 @@ struct WindowFixture final : IBlockStreamReaderFactory, IWindowSinkFactory {
                 state.schema, count, {time.Finish().ValueOrDie(), app.Finish().ValueOrDie(), ms.Finish().ValueOrDie()});
             return {BlockPollEvent::kData, current};
         }
-        int WindowPartitions(const Batch& block, std::shared_ptr<arrow::Int32Array>* ids) override {
-            assert(block == current);
+        int DescribeWindowBatch(WindowBatch* batch) override {
+            assert(batch->rows == current);
             arrow::Int32Builder builder;
             if (state.fetched == 1)
                 assert(builder.AppendValues({7, 7, 41, 41, 7, 41}).ok());
             else
                 assert(builder.Append(41).ok());
-            assert(builder.Finish(ids).ok());
+            assert(builder.Finish(&batch->partitions).ok());
             return 0;
         }
         int AcknowledgeBlock(const Batch& block) override {
@@ -113,6 +115,7 @@ struct WindowFixture final : IBlockStreamReaderFactory, IWindowSinkFactory {
             assert(schema->field_names() ==
                    std::vector<std::string>(
                        {"app", "window_start", "window_end", "window_status", "n", "valid_n", "total_ms", "avg_ms"}));
+            if (state.reject) return EINVAL;
             report.state = "open";
             return 0;
         }
@@ -146,6 +149,7 @@ struct WindowFixture final : IBlockStreamReaderFactory, IWindowSinkFactory {
     };
     int CreateReader(const BlockStreamReaderConfig& config, IBlockStreamChannel** output) override {
         assert(std::string(config.source_category) == "telemetry" && std::string(config.source_name) == "requests");
+        ++created;
         *output = &reader;
         return 0;
     }

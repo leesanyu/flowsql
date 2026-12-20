@@ -15,8 +15,9 @@ add_executable(test_kafka_execution test_kafka_execution.cpp ${CMAKE_SOURCE_DIR}
 target_sources(test_kafka_execution PRIVATE test_stream_window.cpp ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_stream_window.cpp)
 target_include_directories(test_kafka_execution PRIVATE ${CMAKE_SOURCE_DIR})
 target_compile_options(test_kafka_execution PRIVATE -UNDEBUG)
-add_thirddepen(test_kafka_execution arrow rapidjson)
-target_link_libraries(test_kafka_execution flowsql_common)
+add_thirddepen(test_kafka_execution arrow rapidjson sqlite)
+find_package(OpenSSL REQUIRED)
+target_link_libraries(test_kafka_execution flowsql_common OpenSSL::Crypto)
 set_target_properties(test_kafka_execution PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
 add_test(NAME test_kafka_execution COMMAND ${CMAKE_BINARY_DIR}/output/test_kafka_execution)
 

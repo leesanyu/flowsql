@@ -16,20 +16,25 @@ int StreamWindowExecution::Fail(int rc, const char* reason, const char* phase) {
     return rc;
 }
 
-int StreamWindowExecution::Open(const std::shared_ptr<const AggregateQuery>& query, IBlockStreamChannel* reader,
+int StreamWindowExecution::Bind(const std::shared_ptr<const AggregateQuery>& query, IBlockStreamChannel* definition,
                                 IResultSinkWriter* writer, BlockTransformRunControl* control) {
     if (!control) return Fail(EINVAL, "ASYNC_EXECUTION_REQUIRED", "request");
+    std::string reason;
+    auto input = dynamic_cast<IBlockStreamSchema&>(*definition).ArrowSchema();
+    if (!input || !BindAggregation(query, input, &plan, &reason))
+        return Fail(EINVAL, "WINDOW_BIND_FAILED", "aggregate_bind");
+    const int rc = writer->Open(plan.output);
+    return rc ? Fail(rc, "WINDOW_SINK_OPEN_FAILED", "sink_open") : 0;
+}
+
+int StreamWindowExecution::Acquire(IBlockStreamChannel* reader, IResultSinkWriter* writer) {
     owner = dynamic_cast<IWindowSource*>(reader);
     acknowledger = dynamic_cast<IBlockStreamAcknowledgement*>(reader);
     auto* schema = dynamic_cast<IBlockStreamSchema*>(reader);
     if (!owner || !acknowledger || !schema) return Fail(ENOTSUP, "WINDOW_SOURCE_UNSUPPORTED", "source_resolve");
-    std::string reason;
-    auto input = schema->ArrowSchema();
-    if (!input || !BindAggregation(query, input, &plan, &reason))
-        return Fail(EINVAL, "WINDOW_BIND_FAILED", "aggregate_bind");
-    int rc = writer->Open(plan.output);
-    if (rc) return Fail(rc, "WINDOW_SINK_OPEN_FAILED", "sink_open");
-    rc = owner->AcquireWindows(*writer, &binding);
+    if (!plan.input->Equals(schema->ArrowSchema(), true))
+        return Fail(ESTALE, "WINDOW_SCHEMA_CHANGED", "aggregate_bind");
+    int rc = owner->AcquireWindows(*writer, &binding);
     if (rc == ENOTSUP) return Fail(rc, "WINDOW_EVENT_SINK_REQUIRED", "sink_resolve");
     if (rc == ELOOP) return Fail(rc, "WINDOW_SAME_TOPIC", "source_resolve");
     if (rc || binding.partitions.empty() || binding.ownership.empty() ||
@@ -60,6 +65,37 @@ std::string StreamWindowExecution::Summary() const {
     count("source_batches", source_batches);
     count("acknowledged_batches", acknowledged_batches);
     count("unacknowledged_rows", unacknowledged_rows);
+    auto positions = [&](const char* key, const auto& offsets) {
+        w.Key(key);
+        w.StartArray();
+        for (const auto& [partition, offset] : offsets) {
+            w.StartObject();
+            w.Key("partition");
+            w.Int(partition);
+            w.Key("next_offset");
+            w.Int64(offset);
+            w.EndObject();
+        }
+        w.EndArray();
+    };
+    positions("acknowledged_offsets", acknowledged_offsets);
+    positions("pending_offsets", pending_offsets);
+    if (last_delivery) {
+        const auto& page = *last_delivery;
+        w.Key("last_delivery");
+        w.StartObject();
+        count("source_batch", page.source_batch);
+        count("first_row", page.first_row);
+        count("rows", page.rows);
+        count("confirmed_rows", page.confirmed);
+        w.Key("window_start");
+        w.Int64(page.start);
+        w.Key("window_end");
+        w.Int64(page.end);
+        w.Key("window_status");
+        w.String(page.status.c_str());
+        w.EndObject();
+    }
     count("closed_rows", progress.closed_rows);
     count("stopped_rows", progress.stopped_rows);
     count("max_groups", limits.max_groups);
@@ -75,16 +111,39 @@ std::string StreamWindowExecution::Summary() const {
 }
 
 int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* writer,
-                               BlockTransformRunControl* control, const std::function<void()>& publish) {
+                               BlockTransformRunControl* control, const std::function<void()>& publish,
+                               const Checkpoint& checkpoint) {
+    auto record = [&](Phase phase, StreamAggregation& windows) {
+        if (!checkpoint) return 0;
+        const int rc = checkpoint(phase, windows);
+        if (!rc) return 0;
+        if (phase == Phase::Restore) return Fail(rc, "WINDOW_CHECKPOINT_INVALID", "checkpoint_restore");
+        return Fail(rc, "WINDOW_CHECKPOINT_FAILED", "checkpoint_persist");
+    };
     auto cancelled = [&] { return control->cancel_requested.load(); };
     auto cancel = [&] { return Fail(ECANCELED, "CANCELLED", "cancel"); };
     auto assignment = [&] {
         const int rc = owner->CheckAssignment(binding.ownership);
         return rc ? Fail(rc, "WINDOW_ASSIGNMENT_LOST", "source_assignment") : 0;
     };
-    auto deliver = [&](const std::shared_ptr<arrow::RecordBatch>& batch) -> WindowReceipt {
+    auto deliver = [&](const std::shared_ptr<arrow::RecordBatch>& batch, StreamAggregation& windows) -> WindowReceipt {
         if (cancelled() || assignment() || cancelled()) return {0, false};
         const auto before = writer->Report();
+        // Flush delivers one page of one nonempty window at a time.
+        auto boundary = [&](const char* name) {
+            return std::static_pointer_cast<arrow::Int64Array>(batch->GetColumnByName(name))->Value(0);
+        };
+        auto status = std::static_pointer_cast<arrow::StringArray>(batch->GetColumnByName("window_status"));
+        last_delivery = Delivery{boundary("window_start"),
+                                 boundary("window_end"),
+                                 status->GetString(0),
+                                 source_batches,
+                                 before.input_rows + 1,
+                                 static_cast<uint64_t>(batch->num_rows()),
+                                 0};
+        if (record(Phase::Delivery, windows)) return {0, false};
+        // Expose the page and pending source positions before the synchronous write can stall.
+        publish();
         int rc;
         try {
             rc = writer->Write(batch);
@@ -101,17 +160,18 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
             Fail(EPROTO, "WINDOW_RECEIPT_INVALID", "sink_deliver");
             return {0, false};
         }
+        last_delivery->confirmed = confirmed;
         return {static_cast<int64_t>(confirmed), rc == 0 && confirmed == size};
     };
     StreamAggregation windows(
         plan, binding.partitions, limits,
         [&](const auto& batch) {
-            // Publish the pending source block before a synchronous writer can stall.
             progress = windows.Progress();
-            publish();
-            return deliver(batch);
+            return deliver(batch, windows);
         },
         cancelled);
+    if (int rc = record(Phase::Restore, windows)) return rc;
+    acknowledged_offsets = binding.starts;
     auto update = [&] {
         progress = windows.Progress();
         publish();
@@ -148,11 +208,12 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
         bool committing = false;
         try {
             WindowBatch batch{event.batch, {}};
-            rc = owner->WindowPartitions(event.batch, &batch.partitions);
-            if (rc)
-                rc = Fail(rc, "WINDOW_ASSIGNMENT_LOST", "source_assignment");
-            else
-                rc = computed(windows.Process(batch));
+            rc = owner->DescribeWindowBatch(&batch);
+            pending_offsets = std::move(batch.next_offsets);
+            if (rc) rc = Fail(rc, "WINDOW_ASSIGNMENT_LOST", "source_assignment");
+            if (!rc) rc = record(Phase::Intent, windows);
+            if (!rc) rc = computed(windows.Process(batch));
+            if (!rc) rc = record(Phase::Candidate, windows);
             if (!rc) rc = assignment();
             if (cancelled()) rc = cancel();
             if (!rc) {
@@ -161,8 +222,11 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
                 if (ack) {
                     rc = Fail(ack, ack == ETIMEDOUT ? "WINDOW_COMMIT_UNKNOWN" : "WINDOW_COMMIT_FAILED", "source_ack");
                 } else {
+                    for (const auto& [partition, offset] : pending_offsets) acknowledged_offsets[partition] = offset;
+                    pending_offsets.clear();
                     ++acknowledged_batches;
                     unacknowledged_rows = 0;
+                    rc = record(Phase::Publish, windows);
                 }
             }
         } catch (const std::exception&) {
@@ -178,11 +242,12 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
     }
     if (cancelled()) return cancel();
     if (int rc = assignment()) return cancelled() ? cancel() : rc;
+    if (int rc = record(Phase::Stopping, windows)) return rc;
     if (int rc = computed(windows.Stop())) return rc;
     update();
     if (cancelled()) return cancel();
     const int rc = writer->Finish();
     if (cancelled()) return cancel();
-    return rc ? Fail(rc, "WINDOW_DRAIN_FAILED", "sink_finish") : 0;
+    return rc ? Fail(rc, "WINDOW_DRAIN_FAILED", "sink_finish") : record(Phase::Stopped, windows);
 }
 }  // namespace flowsql::scheduler

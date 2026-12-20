@@ -33,7 +33,14 @@ int StructuredReader::AcquireWindows(const IResultSinkWriter& writer, WindowBind
     KafkaWindowTarget target;
     auto* sink = dynamic_cast<const IKafkaWindowSink*>(&writer);
     if (sink && sink->WindowTarget(&target)) return ENOTSUP;
-    int rc = client->AcquireWindows(target, &binding->partitions);
+    if (binding->checkpoint) {
+        binding->source_cluster = client->ClusterId();
+        binding->target_cluster = target.cluster_id;
+        if (binding->source_cluster.empty() || target.cluster_id.empty() || config_.commit_policy != "after_success")
+            return ESTALE;
+    }
+    int rc = client->AcquireWindows(target, &binding->partitions, binding->checkpoint ? &binding->starts : nullptr,
+                                    config_.offset_reset);
     if (!rc) rc = client->CheckDedicatedGroup(&binding->ownership);
     if (rc) return rc;
     const auto& snapshot = session_->Snapshot();
@@ -41,6 +48,7 @@ int StructuredReader::AcquireWindows(const IResultSinkWriter& writer, WindowBind
     binding->offset_reset = config_.offset_reset;
     binding->channel_revision = snapshot.channel_revision;
     binding->connection_revision = snapshot.connection_revision;
+    checkpoint_offsets_ = binding->starts;
     window_owner_ = binding->ownership;
     return 0;
 }
@@ -54,10 +62,10 @@ int StructuredReader::CheckAssignment(const std::string& ownership) {
     if (ownership != window_owner_) return ESTALE;
     return static_cast<Client*>(session_.get())->CheckAssignment();
 }
-int StructuredReader::WindowPartitions(const std::shared_ptr<arrow::RecordBatch>& block,
-                                       std::shared_ptr<arrow::Int32Array>* partitions) {
-    if (!block || block != outstanding_ || window_owner_.empty()) return EINVAL;
-    *partitions = std::static_pointer_cast<arrow::Int32Array>(block->GetColumnByName("__kafka_partition"));
+int StructuredReader::DescribeWindowBatch(WindowBatch* batch) {
+    if (!batch->rows || batch->rows != outstanding_ || window_owner_.empty()) return EINVAL;
+    batch->partitions = std::static_pointer_cast<arrow::Int32Array>(outstanding_->GetColumnByName("__kafka_partition"));
+    for (const auto& entry : offsets_) batch->next_offsets[entry.partition] = entry.next_offset;
     return 0;
 }
 int StructuredReader::Close() {
@@ -83,7 +91,7 @@ BlockPollEvent StructuredReader::PollBlock(int timeout_ms) {
     if (!opened_ || timeout_ms < 0 || timeout_ms > 30000) return Error(EINVAL);
     if (outstanding_) return {BlockPollEvent::kError, nullptr, EBUSY};
     std::vector<KafkaMessage> messages;
-    std::map<int32_t, int64_t> next;
+    auto next = checkpoint_offsets_;
     size_t bytes = 0;
     do {
         KafkaMessage message;
@@ -92,6 +100,9 @@ BlockPollEvent StructuredReader::PollBlock(int timeout_ms) {
         if (rc == ECANCELED) return {BlockPollEvent::kCancelled, nullptr, rc};
         if (rc) return Error(rc);
         if (message.offset < 0 || message.offset == INT64_MAX || message.partition < 0) return Error(EPROTO);
+        if (!checkpoint_offsets_.empty() &&
+            (!next.count(message.partition) || message.offset < next.at(message.partition)))
+            return Error(ESTALE);
         next[message.partition] = std::max(next[message.partition], message.offset + 1);
         bytes += message.value.size() + message.key.size();
         messages.push_back(std::move(message));
@@ -109,6 +120,12 @@ int StructuredReader::AcknowledgeBlock(const std::shared_ptr<arrow::RecordBatch>
     if (cancelled_) return ECANCELED;
     if (!block || block != outstanding_ || acknowledged_) return EINVAL;
     int rc = config_.commit_policy == "none" ? 0 : consumer_->CommitOffsets(offsets_, 3000);
+    if (!rc && !checkpoint_offsets_.empty()) {
+        rc = dynamic_cast<Client&>(*session_).VerifyCommitted(offsets_);
+        if (!rc) rc = CheckAssignment(window_owner_);
+        if (!rc)
+            for (const auto& p : offsets_) checkpoint_offsets_[p.partition] = p.next_offset;
+    }
     if (rc) {
         Error(rc);
         return rc;

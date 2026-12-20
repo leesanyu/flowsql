@@ -441,6 +441,16 @@ void Client::StructuredRebalance(rd_kafka_t* consumer, rd_kafka_resp_err_t reaso
     auto& epoch = *self->windows_;
     std::vector<int32_t> ids;
     if (assign) {
+        // The coordinator can defer OffsetFetch while joining. Resolve starts only
+        // once the group grants partitions and before assigning the first fetch.
+        if (!self->checkpoint_reset_.empty() && !epoch.assigned) {
+            std::map<int32_t, int64_t> actual;
+            int rc = self->ReadStarts(epoch.expected, self->checkpoint_reset_, &actual);
+            if (rc || (!self->resume_offsets_.empty() && actual != self->resume_offsets_))
+                epoch.error = ESTALE;
+            else
+                self->resume_offsets_ = std::move(actual);
+        }
         for (int i = 0; i < partitions->cnt; ++i) {
             const auto& p = partitions->elems[i];
             if (p.topic != self->binding_.snapshot.topic || p.err) epoch.error = ESTALE;
@@ -469,24 +479,34 @@ int Client::VerifyCommitted(const std::vector<KafkaOffset>& positions) {
     int rc = ReadPartitions(3000, &ids);
     if (rc) return rc;
     if (ids.empty() || ids.size() != positions.size()) return ESTALE;
+    std::map<int32_t, int64_t> starts;
+    rc = ReadStarts(ids, "error", &starts);
+    if (rc) return rc;
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (ids[i] != positions[i].partition || starts.at(ids[i]) != positions[i].next_offset) return ESTALE;
+    return 0;
+}
+int Client::ReadStarts(const std::vector<int32_t>& ids, const std::string& reset, std::map<int32_t, int64_t>* starts) {
     const auto& topic = binding_.snapshot.topic;
     auto list = std::unique_ptr<rd_kafka_topic_partition_list_t, decltype(&rd_kafka_topic_partition_list_destroy)>(
         rd_kafka_topic_partition_list_new(ids.size()), rd_kafka_topic_partition_list_destroy);
     for (size_t i = 0; i < ids.size(); ++i) {
-        if (ids[i] != positions[i].partition || positions[i].next_offset < 0) return ESTALE;
         rd_kafka_topic_partition_list_add(list.get(), topic.c_str(), ids[i]);
     }
     if (rd_kafka_committed(consumer_, list.get(), 3000)) return EIO;
     const auto deadline = Clock::now() + std::chrono::seconds(3);
     for (size_t i = 0; i < ids.size(); ++i) {
         const auto& p = list->elems[i];
-        if (p.err || p.partition != ids[i] || p.offset != positions[i].next_offset) return ESTALE;
+        if (p.err || p.partition != ids[i]) return ESTALE;
         int64_t low, high;
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
         if (remaining <= 0 ||
             rd_kafka_query_watermark_offsets(consumer_, topic.c_str(), ids[i], &low, &high, remaining))
             return EIO;
-        if (p.offset < low || p.offset > high) return ESTALE;
+        auto offset = p.offset;
+        if (offset == RD_KAFKA_OFFSET_INVALID && reset != "error") offset = reset == "earliest" ? low : high;
+        if (offset < low || offset > high) return ESTALE;
+        starts->emplace(p.partition, offset);
     }
     return 0;
 }
@@ -498,7 +518,8 @@ int Client::Resume(const std::vector<KafkaOffset>& positions) {
     if (!rc) rc = VerifyCommitted(positions);
     return rc;
 }
-int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions) {
+int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions,
+                           std::map<int32_t, int64_t>* starts, const std::string& reset) {
     if (windows_) return EALREADY;
     if (binding_.snapshot.topic == target.topic) {
         const auto id = ClusterId();
@@ -507,6 +528,13 @@ int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>
     auto& epoch = windows_.emplace();
     int rc = ReadPartitions(3000, &epoch.expected);
     if (rc) return rc;
+    std::vector<KafkaOffset> expected;
+    if (starts) {
+        if (!starts->empty() && reset != "error") return EINVAL;
+        for (const auto& [id, next] : *starts) expected.push_back({id, next});
+        checkpoint_reset_ = reset;
+        resume_offsets_ = *starts;
+    }
     const auto deadline = Clock::now() + std::chrono::seconds(15);
     while (!epoch.assigned) {
         if (Clock::now() >= deadline) return ETIMEDOUT;
@@ -519,6 +547,8 @@ int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>
             return rc;
     }
     rc = CheckAssignment();
+    if (!rc && !expected.empty()) rc = VerifyCommitted(expected);
+    if (!rc && starts) *starts = resume_offsets_;
     if (!rc) *partitions = epoch.expected;
     return rc;
 }

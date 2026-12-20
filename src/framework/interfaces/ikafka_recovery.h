@@ -7,6 +7,7 @@ namespace flowsql {
 // Read-only check. Never joins the consumer group, resets or commits positions.
 interface IKafkaRecoverySession {
     virtual ~IKafkaRecoverySession() = default;
+    virtual std::string ClusterId() const = 0;
     virtual int VerifyCommitted(const std::vector<KafkaOffset>& positions) = 0;
 };
 // On an exclusive reader, before polling. Require one full assignment at exactly these offsets.

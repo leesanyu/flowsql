@@ -92,8 +92,43 @@ void TestStreamAggregation() {
     StreamAggregation stream(plan, partitions, {}, deliver, running);
     assert(stream.Process(slice(0, 2)).ok());
     assert(!stream.Progress().watermark_ms && stream.Progress().partitions_without_progress == 1);
+    StreamAggregation unknown(plan, partitions, {}, deliver, running);
+    assert(unknown.RestoreCheckpoint(stream.SerializeCheckpoint()).ok());
+    assert(!unknown.Progress().watermark_ms && unknown.Progress().partitions_without_progress == 1);
     assert(stream.Process(slice(2, 3)).ok());
     assert(results.empty() && stream.Progress().watermark_ms == 299999 && stream.Progress().active_groups == 3);
+    const auto checkpoint = stream.SerializeCheckpoint();
+    std::vector<Batch> restored_results;
+    StreamAggregation restored(
+        plan, partitions, {},
+        [&](const Batch& rows) {
+            restored_results.push_back(rows);
+            return WindowReceipt{rows->num_rows(), true};
+        },
+        running);
+    assert(restored.RestoreCheckpoint(checkpoint).ok());
+    assert(restored.Progress().watermark_ms == stream.Progress().watermark_ms &&
+           restored.Progress().active_groups == stream.Progress().active_groups &&
+           restored.Progress().partitions_without_progress == stream.Progress().partitions_without_progress);
+    assert(restored.Process(slice(5, 1)).ok() && restored.Stop().ok());
+    assert(restored_results.size() == 2 && restored_results[0]->num_rows() == 2 &&
+           restored_results[1]->num_rows() == 1);
+    assert(Cell(restored_results[0], 0) == "a" && Cell(restored_results[0], 4) == "3" &&
+           Cell(restored_results[0], 5) == "2" && Cell(restored_results[0], 6) == "30" &&
+           Cell(restored_results[0], 7) == "15");
+    StreamAggregation incompatible(bind(10), partitions, {}, deliver, running);
+    assert(incompatible.RestoreCheckpoint(checkpoint).IsInvalid());
+    StreamAggregation mismatch(plan, {0, 2}, {}, deliver, running);
+    assert(mismatch.RestoreCheckpoint(checkpoint).IsInvalid());
+    assert(restored.RestoreCheckpoint(checkpoint.substr(0, checkpoint.size() / 2)).IsInvalid());
+    const std::string binary("a\0b", 3);
+    StreamAggregation text(plan, partitions, {}, deliver, running);
+    assert(text.Process(batch({0, 1}, {binary, std::nullopt}, {10, std::nullopt}, {0, 1})).ok());
+    const auto image = text.SerializeCheckpoint();
+    assert(unknown.RestoreCheckpoint(image).ok() && unknown.SerializeCheckpoint() == image);
+    auto invalid = image;
+    invalid.replace(invalid.find("watermark_ns") + 15, 1, "9");
+    assert(unknown.RestoreCheckpoint(invalid).IsInvalid() && unknown.SerializeCheckpoint() == image);
     assert(stream.Process(slice(5, 1)).ok());
     assert(stream.Progress().watermark_ms == 300000 && stream.Progress().closed_rows == 2 &&
            stream.Progress().active_groups == 1);
@@ -128,11 +163,28 @@ void TestStreamAggregation() {
     assert(precise.Process(batch({-1}, {"a"}, {1}, {0})).ok() && precise.Progress().watermark_ms == -1);
     assert(precise.Process(batch({0, 299999999999}, {"a", "a"}, {1, 2}, {0, 0})).ok());
     assert(precise.Progress().closed_rows == 1 && precise.Progress().watermark_ms == 299999);
+    StreamAggregation from_ns(bind(0, "unix_ns"), {0}, {}, deliver, running);
+    assert(from_ns.RestoreCheckpoint(precise.SerializeCheckpoint()).ok());
+    assert(from_ns.SerializeCheckpoint() == precise.SerializeCheckpoint());
     assert(precise.Process(batch({300000000000}, {"b"}, {1}, {0})).ok() && precise.Progress().closed_rows == 2);
     for (auto limit : {WindowLimits{1, 65536}, WindowLimits{20, 1}}) {
         StreamAggregation bounded(plan, partitions, limit, deliver, running);
+        assert(bounded.RestoreCheckpoint(checkpoint).IsCapacityError());
         assert(bounded.Process(sample).IsCapacityError() && !bounded.Progress().closed_rows);
     }
+    auto real_schema = schema->SetField(2, arrow::field("ms", arrow::float64())).ValueOrDie();
+    AggregatePlan real_plan;
+    std::string reason;
+    assert(BindAggregation(plan.query, real_schema, &real_plan, &reason));
+    auto real_batch = batch({0, 1, 2}, {"a", "a", "a"}, {0, 0, 0}, {0, 0, 0});
+    real_batch.rows =
+        real_batch.rows->SetColumn(2, real_schema->field(2), Values<arrow::DoubleBuilder, double>({1e20, 0.1, 0.2}))
+            .ValueOrDie();
+    StreamAggregation real(real_plan, {0}, {}, deliver, running), copy(real_plan, {0}, {}, deliver, running);
+    assert(real.Process(real_batch).ok() && copy.RestoreCheckpoint(real.SerializeCheckpoint()).ok());
+    assert(real.SerializeCheckpoint() == copy.SerializeCheckpoint());
+    assert(real.Process(real_batch).ok() && copy.Process(real_batch).ok());
+    assert(real.Stop().ok() && copy.Stop().ok() && results.back()->Equals(*results.at(results.size() - 2)));
     StreamAggregation recycle(plan, {0}, {2, 4096}, deliver, running);
     assert(recycle.Process(batch({0, 300000, 600000, 900000}, {"a", "b", "c", "d"}, {1, 1, 1, 1}, {0, 0, 0, 0})).ok());
     assert(recycle.Progress().closed_rows == 3 && recycle.Progress().active_groups == 1);

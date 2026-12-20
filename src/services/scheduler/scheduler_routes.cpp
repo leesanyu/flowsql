@@ -3,8 +3,8 @@
 #include "scheduler_transform_output.h"
 
 #include <framework/interfaces/iblock_transform_dataframe_input.h>
-#include "job_recovery.h"
 #include "scheduler_plugin.h"
+#include "window_recovery.h"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -475,6 +475,9 @@ int32_t SchedulerPlugin::HandleSqlClassify(const std::string&, const std::string
             dataset::Json parsed, plan(rapidjson::kObjectType);
             parsed.Parse(bindings.c_str());
             const auto reason = recovery::Plan(querier_, doc["previous_run"], parsed, &plan, [&] {
+                if (parsed.HasMember("active_window"))
+                    return recovery::WindowPlan(querier_, doc["previous_run"], parsed, &plan,
+                                                result_options_.directory);
                 const auto& op = stmt.operators.front();
                 CppOperatorCapabilityLease lease;
                 bool ambiguous = false;
@@ -1171,7 +1174,9 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
         rsp = BuildExecutionErrorJson("ASYNC_EXECUTION_REQUIRED", "ASYNC_EXECUTION_REQUIRED", "request");
         return error::BAD_REQUEST;
     }
-    if (!stream_window && stmt.dest.rfind("kafka.", 0) == 0) {
+    if (stream_window)
+        return ExecuteResultSink(source_resolved.channels.front(), stmt, {}, source_resolved.window_sink, rsp);
+    if (stmt.dest.rfind("kafka.", 0) == 0) {
         bool handled = false;
         const auto packet_rc = TryExecutePacketSink(source_resolved, stmt, rsp, &handled);
         if (handled) return packet_rc;
@@ -1234,7 +1239,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             block_source_residual = std::move(source_filter_plan.exclusive_residual);
             source_resolved.block_channels.front() = exclusive_block_reader;
             input_channels.front() = exclusive_block_reader.get();
-        } else if (reader_rc == ENOTSUP && !stream_window) {
+        } else if (reader_rc == ENOTSUP) {
             block_source_residual = std::move(source_filter_plan.shared_residual);
             std::string conflict_key;
             bool blocked_by_mutation = false;
@@ -1261,12 +1266,12 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             return reader_rc == EEXIST ? error::CONFLICT : error::INTERNAL_ERROR;
         }
     }
-    if (stream_window || stmt.dest.rfind("kafka.", 0) == 0) {
+    if (stmt.dest.rfind("kafka.", 0) == 0) {
         if (input_channels.size() != 1) {
             rsp = BuildExecutionErrorJson("SINK_SOURCE_UNSUPPORTED", "SINK_SOURCE_UNSUPPORTED", "sink_resolve");
             return error::BAD_REQUEST;
         }
-        return ExecuteResultSink(input_channels.front(), stmt, block_source_residual, source_resolved.window_sink, rsp);
+        return ExecuteResultSink(input_channels.front(), stmt, block_source_residual, nullptr, rsp);
     }
     std::string input_database_category, input_database_name, input_database_relation;
     const bool database_block_candidate =

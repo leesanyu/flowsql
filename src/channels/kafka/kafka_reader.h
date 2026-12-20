@@ -25,8 +25,7 @@ class StructuredReader final : public IBlockStreamChannel,
     std::shared_ptr<arrow::Schema> ArrowSchema() const override { return arrow_schema_; }
     int AcquireWindows(const IResultSinkWriter& writer, WindowBinding* binding) override;
     int CheckAssignment(const std::string& ownership) override;
-    int WindowPartitions(const std::shared_ptr<arrow::RecordBatch>& block,
-                         std::shared_ptr<arrow::Int32Array>* partitions) override;
+    int DescribeWindowBatch(WindowBatch* batch) override;
     int Resume(const std::vector<KafkaOffset>& positions) override;
     int Open() override;
     int Close() override;
@@ -49,6 +48,7 @@ class StructuredReader final : public IBlockStreamChannel,
     int terminal_error_ = 0;
     bool acknowledged_ = false;
     std::string window_owner_;
+    std::map<int32_t, int64_t> checkpoint_offsets_;
     std::shared_ptr<arrow::RecordBatch> outstanding_;
     std::vector<KafkaOffset> offsets_;
 };

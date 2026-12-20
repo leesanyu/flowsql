@@ -108,6 +108,20 @@ class Broker {
             Check(false, "fixture_delivery");
         }
     }
+    // A killed process cannot leave its group. Wait for the broker to fence that
+    // member before testing a new exclusive owner under the same group identity.
+    void WaitForDeparture(const std::string& group) {
+        const auto deadline = Clock::now() + std::chrono::seconds(55);
+        while (Clock::now() < deadline) {
+            const rd_kafka_group_list* list = nullptr;
+            Check(rd_kafka_list_groups(producer_, group.c_str(), &list, 3000) == 0, "describe_group");
+            bool empty = list->group_cnt == 1 && !list->groups[0].err && !list->groups[0].member_cnt;
+            rd_kafka_group_list_destroy(list);
+            if (empty) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        Check(false, "crashed_member_still_assigned");
+    }
     int64_t Committed(const std::string& topic, const std::string& group, int partition) {
         auto* conf = rd_kafka_conf_new();
         Set(conf, "bootstrap.servers", servers_);
@@ -441,13 +455,20 @@ std::vector<Json> ReadWindows(const std::string& servers, const std::string& top
     return values;
 }
 
+Json WindowSource() {
+    return Parse(
+        R"({"name":"requests","connection_name":"real","role":"source","payload_kind":"structured","payload_options":{"source":{"encoding":"json","entity":"requests","max_batch_rows":1,"fields":[{"name":"ts","path":"/ts","type":"int64","nullable":false},{"name":"app","path":"/app","type":"utf8","nullable":false},{"name":"ms","path":"/ms","type":"int64","nullable":true,"unit":"ms"}]}}})");
+}
+Json WindowSink() {
+    return Parse(
+        R"({"connection_name":"real","role":"sink","payload_kind":"structured","payload_options":{"sink":{"encoding":"json","entity":"app_5min","schema_version":1,"record_kind":"event","key_fields":["app","window_start"]}}})");
+}
 void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const std::string& group,
              const std::string& servers) {
     const auto output = topic + "_out";
     broker.Topic(topic, 2);
     broker.Topic(output, 1);
-    auto source = Parse(
-        R"({"name":"requests","connection_name":"real","role":"source","payload_kind":"structured","payload_options":{"source":{"encoding":"json","entity":"requests","max_batch_rows":1,"fields":[{"name":"ts","path":"/ts","type":"int64","nullable":false},{"name":"app","path":"/app","type":"utf8","nullable":false},{"name":"ms","path":"/ms","type":"int64","nullable":true,"unit":"ms"}]}}})");
+    auto source = WindowSource();
     String(source, "topic", topic, source.GetAllocator());
     for (std::string name : {"requests", "replay", "failure", "occupied", "rebalance"}) {
         String(source, "name", name, source.GetAllocator());
@@ -456,8 +477,7 @@ void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const s
                source.GetAllocator());
         runtime.Call("/channels/kafka/channels/add", source);
     }
-    auto sink = Parse(
-        R"({"connection_name":"real","role":"sink","payload_kind":"structured","payload_options":{"sink":{"encoding":"json","entity":"app_5min","schema_version":1,"record_kind":"event","key_fields":["app","window_start"]}}})");
+    auto sink = WindowSink();
     for (std::string name : {"results", "loop", "small"}) {
         String(sink, "name", name, sink.GetAllocator());
         String(sink, "topic", name == "loop" ? topic : output, sink.GetAllocator());
@@ -754,6 +774,165 @@ void Recovery(const Json& plan, bool reopen) {
     }
     Check(false, "recovery_timeout");
 }
+void WindowRestart(const Json& plan, const std::string& phase) {
+    auto profiles = ReadJson(Text(plan, "manifest"));
+    auto& profile = profiles["PLAINTEXT"];
+    const std::string servers = profile["connection"]["bootstrap_servers"][0].GetString();
+    const bool first = phase == "window_open", reference = phase == "window_reference";
+    const auto topic = Text(plan, "topic") + "_checkpoint",
+               group = Text(plan, "group") + (reference ? "_continuous" : "_checkpoint");
+    const auto output = topic + (reference ? "_continuous" : "_out");
+    const bool missing = phase == "window_missing";
+    const auto root = std::filesystem::path(Text(plan, "workspace"));
+    const auto workspace = root / (missing ? "missing" : reference ? "continuous" : "checkpoint");
+    std::filesystem::create_directories(workspace);
+    if (missing) {
+        // The original process is gone. Reopen its frozen task and channel metadata
+        // in isolation without the execution store. The original remains intact.
+        for (const auto& file : std::filesystem::directory_iterator(root / "checkpoint")) {
+            const auto name = file.path().filename().string();
+            if (name == "tasks.db" || name == "tasks.db-wal" || name == "kafka.db" || name == "kafka.db-wal")
+                std::filesystem::copy_file(file.path(), workspace / name);
+        }
+    }
+    Broker broker(profile);
+    Runtime rt(profile, workspace.string(), !first && !reference);
+    const std::string sql =
+        "SELECT app, window_start, window_end, window_status, COUNT(*) AS n, COUNT(ms) AS valid_n, "
+        "SUM(ms) AS total_ms, AVG(ms) AS avg_ms, MIN(ms) AS min_ms, MAX(ms) AS max_ms FROM kafka.requests "
+        "WHERE ms IS NULL OR ms>=0 GROUP BY app WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE) "
+        "WATERMARK DELAY INTERVAL 0 SECOND INTO kafka.results";
+    if (first || reference) {
+        auto source = WindowSource();
+        String(source, "topic", topic, source.GetAllocator());
+        String(source, "consumer_group", group, source.GetAllocator());
+        String(source["payload_options"]["source"], "commit_policy", "after_success", source.GetAllocator());
+        rt.Call("/channels/kafka/channels/add", source);
+        auto sink = WindowSink();
+        String(sink, "name", "results", sink.GetAllocator());
+        String(sink, "topic", output, sink.GetAllocator());
+        rt.Call("/channels/kafka/channels/add", sink);
+        auto create = Parse(R"({"name":"window","auto_start":true})");
+        String(create, "sql_text", sql, create.GetAllocator());
+        auto job = rt.Call("/tasks/jobs/create", create);
+        auto start = Parse(R"({"revision":1})");
+        String(start, "job_id", Text(job, "job_id"), start.GetAllocator());
+        rt.Call("/tasks/jobs/start", start);
+    }
+    const auto until = Clock::now() + std::chrono::seconds(30);
+    bool stopping = false;
+    while (Clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        auto jobs = rt.Call("/tasks/jobs/list", Parse("{}"));
+        auto& job = jobs["items"][0];
+        auto& decision = job["recovery"];
+        auto& e = decision["evidence"];
+        if (missing || phase == "window_stopped") {
+            if (missing && Text(job, "state") != "review_required") continue;
+            Check(job["active_task_id"].IsNull() && job["last_task_id"] == e["manifest"]["run_id"],
+                  "window_no_dispatch");
+            if (missing) {
+                Check(decision["needs_ack"].GetBool() && Text(decision, "reason").find("检查点") != std::string::npos,
+                      "window_review_reason");
+            } else {
+                Check(job["desired_state"] == "stopped" && decision["state"] == "stopped" &&
+                          e["checkpoint_state"] == "stopped",
+                      "window_stopped_after_restart");
+            }
+            Check(broker.Committed(topic, group, 0) == (missing ? 2 : 5) &&
+                      broker.Committed(topic, group, 1) == (missing ? 1 : 4),
+                  "window_no_new_commit");
+            Check(ReadWindows(servers, output, group + "_unchanged").size() == (missing ? 0u : 3u),
+                  "window_no_new_output");
+            std::cout << "PASS: " << phase << " no new execution, delivery or commit" << std::endl;
+            return;
+        }
+        if (Text(job, "state") == "review_required" || Text(job, "state") == "failed") {
+            std::cerr << "Window recovery decision " << Text(decision, "reason") << " " << Text(decision, "last_error")
+                      << std::endl;
+            Check(false, "unexpected_window_review");
+        }
+        if (stopping) {
+            if (Text(e, "checkpoint_state") != "stopped" || !job["active_task_id"].IsNull()) continue;
+            auto rows = ReadWindows(servers, output, group + "_audit");
+            Check(rows.size() == 3 && rows[2]["data"]["window_status"] == "stopped", "window_stop_once");
+            const auto& data = rows[0]["data"];
+            Check(data["app"] == "a" && data["window_start"] == "0" && data["window_status"] == "watermark" &&
+                      data["n"] == "5" && data["valid_n"] == "4" && data["total_ms"] == "100" &&
+                      data["avg_ms"].GetDouble() == 25 && data["min_ms"] == "10" && data["max_ms"] == "40",
+                  "window_merged_values");
+            Check(rows[1]["data"]["window_start"] == "300000" && rows[1]["data"]["total_ms"] == "16", "window_next");
+            if (!reference) {
+                auto continuous = ReadWindows(servers, topic + "_continuous", group + "_compare");
+                Check(continuous.size() == rows.size(), "window_compare_count");
+                for (size_t i = 0; i < rows.size(); ++i)
+                    Check(
+                        continuous[i]["data"] == rows[i]["data"] && continuous[i]["result_id"] == rows[i]["result_id"],
+                        "window_compare");
+                std::cout << "PASS: window restart generation 3 from [2,1] to [5,4], COUNT 5/4 SUM 100 AVG 25 MIN 10 "
+                             "MAX 40, continuous match"
+                          << std::endl;
+            }
+            return;
+        }
+        if (Text(e, "checkpoint_state") != "published") continue;
+        auto& m = e["manifest"];
+        if (m["generation"] != (first ? 3 : 9)) continue;
+        Check(Text(e, "checkpoint_ref").size() == 64 && !e.HasMember("checkpoint") && !m.HasMember("groups") &&
+                  m["state_bytes"].GetUint64() > 0 && m["active_groups"] == 1 && m["positions"].Size() == 2,
+              "window_reference_only");
+        for (int p : {0, 1}) {
+            const int64_t expected = (first ? 2 : 5) - p;
+            Check(m["positions"][p]["partition"] == p && m["positions"][p]["next_offset"] == expected &&
+                      broker.Committed(topic, group, p) == expected,
+                  "window_committed");
+        }
+        if (first) {
+            Check(m["output"] == "none" && m["watermark_ms"] == 120000 &&
+                      ReadWindows(servers, output, group + "_audit").empty(),
+                  "window_unclosed");
+            auto req = Parse(R"({"require_continuous":true})");
+            auto& a = req.GetAllocator();
+            String(req, "sql", sql, a);
+            auto current = rt.Call("/scheduler/sql/classify", req);
+            auto previous = Parse(R"({"revision":1})");
+            String(previous, "job_id", Text(job, "job_id"), previous.GetAllocator());
+            previous.AddMember("bindings", current["bindings"], a).AddMember("evidence", e, a);
+            req.AddMember("previous_run", previous.Move(), a);
+            auto& prior = req["previous_run"]["evidence"];
+            String(prior, "checkpoint_state", "candidate", a);
+            Check(rt.Call("/scheduler/sql/classify", req).HasMember("recovery"), "window_candidate_confirmed");
+            String(prior, "checkpoint_state", "intent", a);
+            Check(rt.Call("/scheduler/sql/classify", req).HasMember("recovery_reason"), "window_inflight");
+            String(prior, "checkpoint_state", "candidate", a);
+            req["previous_run"]["revision"].SetInt(2);
+            Check(rt.Call("/scheduler/sql/classify", req).HasMember("recovery_reason"), "window_changed_revision");
+            req["previous_run"]["revision"].SetInt(1);
+            auto saved = Text(prior, "checkpoint_ref");
+            String(prior, "checkpoint_ref", std::string(64, '0'), a);
+            Check(rt.Call("/scheduler/sql/classify", req).HasMember("recovery_reason"), "window_corrupt");
+            String(prior, "checkpoint_ref", saved, a);
+            String(req["previous_run"]["bindings"], "window_plan_hash", "changed", a);
+            Check(rt.Call("/scheduler/sql/classify", req).HasMember("recovery_reason"), "window_changed_plan");
+            std::cout << "PASS: window checkpoint persisted before abrupt exit" << std::endl;
+            std::_Exit(0);
+        }
+        Check(m["watermark_ms"] == 600000 && m["closed_rows"] == 2 && m["output"] == "confirmed" &&
+                  m["confirmed_rows"] == 1 && !Text(m, "publication_id").empty(),
+              "window_watermark");
+        if (!reference)
+            Check(Text(decision, "trigger") == "service_restart" && e["restored_generation"] == 3 &&
+                      e["actual_starts"][0]["next_offset"] == 2 && e["actual_starts"][1]["next_offset"] == 1,
+                  "window_resume_binding");
+        auto stop = Parse("{}");
+        String(stop, "job_id", Text(job, "job_id"), stop.GetAllocator());
+        String(stop, "task_id", Text(job, "active_task_id"), stop.GetAllocator());
+        rt.Call("/tasks/jobs/stop", stop);
+        stopping = true;
+    }
+    std::cerr << "window phase " << phase << std::endl;
+    Check(false, "window_restart_timeout");
+}
 void Run(const Json& plan, char* path) {
     auto profiles = ReadJson(Text(plan, "manifest"));
     const auto label = Text(plan, "profile"), topic = Text(plan, "topic"), group = Text(plan, "group"),
@@ -764,16 +943,41 @@ void Run(const Json& plan, char* path) {
         broker.Topic(source, 2);
         broker.Topic(source + "_out", 1);
         for (int p : {0, 1}) broker.Produce(source, p, R"({"v":1,"t":1700000000000})");
-        for (std::string phase : {"open", "resume"}) {
+        auto child = [&](std::string phase) {
             pid_t pid;
             char binary[] = "/proc/self/exe";
             char* args[] = {binary, path, phase.data(), nullptr};
             Check(!posix_spawn(&pid, binary, nullptr, nullptr, args, environ), "recovery_spawn");
             int status = 0;
             Check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status), "recovery_process");
+        };
+        const auto checkpoint = topic + "_checkpoint";
+        broker.Topic(checkpoint, 2);
+        broker.Topic(checkpoint + "_out", 1);
+        broker.Topic(checkpoint + "_continuous", 1);
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":1000,"ms":10})");
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":120000,"ms":null})");
+        broker.Produce(checkpoint, 1, R"({"app":"a","ts":175000,"ms":20})");
+        child("window_open");
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":200000,"ms":30})");
+        broker.Produce(checkpoint, 1, R"({"app":"a","ts":240000,"ms":40})");
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":300000,"ms":7})");
+        broker.Produce(checkpoint, 1, R"({"app":"a","ts":300000,"ms":9})");
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":600000,"ms":11})");
+        broker.Produce(checkpoint, 1, R"({"app":"a","ts":600000,"ms":13})");
+        child("window_missing");
+        child("window_reference");
+        child("open");
+        child("resume");
+        {
+            Runtime runtime(profiles[label.c_str()], workspace);
+            Windows(runtime, broker, topic, group,
+                    profiles["PLAINTEXT"]["connection"]["bootstrap_servers"][0].GetString());
         }
-        Runtime runtime(profiles[label.c_str()], workspace);
-        Windows(runtime, broker, topic, group, profiles["PLAINTEXT"]["connection"]["bootstrap_servers"][0].GetString());
+        broker.WaitForDeparture(group + "_checkpoint");
+        child("window_resume");
+        broker.Produce(checkpoint, 0, R"({"app":"a","ts":900000,"ms":15})");
+        child("window_stopped");
         return;
     }
     broker.Topic(topic);
@@ -878,7 +1082,9 @@ void Run(const Json& plan, char* path) {
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 3) return 2;
     try {
-        if (argc == 3)
+        if (argc == 3 && std::string(argv[2]).find("window_") == 0)
+            WindowRestart(ReadJson(argv[1]), argv[2]);
+        else if (argc == 3)
             Recovery(ReadJson(argv[1]), std::string(argv[2]) == "resume");
         else
             Run(ReadJson(argv[1]), argv[1]);

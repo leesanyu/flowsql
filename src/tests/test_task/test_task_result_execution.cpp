@@ -383,7 +383,8 @@ void CheckWindowExecution(PluginLoader* loader, const std::string& root) {
     const auto sync =
         Call(loader, "/tasks/batch/execute", Object({{"sql_text", query}, {"mode", "sync"}}), error::BAD_REQUEST);
     assert(sync["error_code"] == "ASYNC_EXECUTION_REQUIRED" && !fixture.polls);
-    for (const std::string mode : {"stop", "partial", "cancel"}) {
+    for (const std::string mode : {"reject", "stop", "partial", "cancel"}) {
+        fixture.reject = mode == "reject";
         fixture.Reset(mode == "partial");
         const auto started = Call(loader, "/tasks/batch/execute", Object({{"sql_text", query}, {"mode", "async"}}));
         const auto id = Get(started, "task_id");
@@ -398,6 +399,11 @@ void CheckWindowExecution(PluginLoader* loader, const std::string& root) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         };
+        if (fixture.reject) {
+            wait([&] { return Get(detail(), "status") == "failed"; });
+            assert(detail()["error_stage"] == "sink_open" && !fixture.created && !fixture.polls);
+            continue;
+        }
         wait([&] { return fixture.idle >= 2; });
         const auto idle = detail();
         const auto& held = idle["result"]["window"];

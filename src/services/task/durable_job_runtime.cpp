@@ -14,7 +14,8 @@ using namespace dataset;
 int TaskPlugin::GetExecution(const std::string& task_id, JobExecution* execution) {
     TaskStoreSqlite::JobRun run;
     int rc = store_->GetJobRun(task_id, &run);
-    if (!rc) *execution = {run.trigger, run.bindings_json, run.evidence};
+    if (!rc)
+        *execution = {run.trigger, run.bindings_json, run.evidence, run.definition.job_id, run.definition.revision};
     return rc;
 }
 int TaskPlugin::RecordEvidence(const std::string& task_id, const std::string& evidence) {

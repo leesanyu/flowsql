@@ -45,8 +45,9 @@ class Client final : public IKafkaClientSession,
     const std::string& SinkOptions() const { return binding_.sink_options_json; }
     int Produce(const std::vector<KafkaProduceMessage>&, uint32_t, KafkaDelivery*) override;
     int Drain(uint32_t) override;
-    std::string ClusterId() const;
-    int AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions);
+    std::string ClusterId() const override;
+    int AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions,
+                       std::map<int32_t, int64_t>* starts = nullptr, const std::string& reset = "error");
     int CheckAssignment();
     int CheckDedicatedGroup(std::string* owner);
     int VerifyCommitted(const std::vector<KafkaOffset>& positions) override;
@@ -56,8 +57,10 @@ class Client final : public IKafkaClientSession,
     int CommitOffsets(const std::vector<KafkaOffset>& offsets, uint32_t timeout_ms) override;
 
  private:
+    int ReadStarts(const std::vector<int32_t>& ids, const std::string& reset, std::map<int32_t, int64_t>* starts);
     int OpenConsumer(const char* reset, uint32_t max_message_bytes, bool subscribe);
     std::map<int32_t, int64_t> resume_offsets_;
+    std::string checkpoint_reset_;
     Binding binding_;
     Deployment deployment_;
     rd_kafka_t* client_ = nullptr;

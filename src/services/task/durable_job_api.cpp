@@ -72,6 +72,8 @@ int32_t TaskPlugin::ValidateJobSql(const std::string& sql, std::string* classifi
         evidence.Parse(previous->evidence.c_str());
         bindings.Parse(previous->bindings_json.c_str());
         Set(prior, "task_id", previous->task_id, a);
+        Set(prior, "job_id", previous->definition.job_id, a);
+        prior.AddMember("revision", previous->definition.revision, a);
         prior.AddMember("bindings", Copy(bindings, a), a).AddMember("evidence", Copy(evidence, a), a);
         request.AddMember("previous_run", prior, a);
     }

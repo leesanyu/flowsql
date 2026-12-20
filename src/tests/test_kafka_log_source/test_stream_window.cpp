@@ -6,7 +6,10 @@
 #include <framework/interfaces/iblock_stream_schema.h>
 #include <rapidjson/document.h>
 #include <services/scheduler/scheduler_stream_window.h>
+#include <services/scheduler/window_checkpoint_store.h>
+#include <unistd.h>
 #include <cassert>
+#include <filesystem>
 
 using namespace flowsql;
 namespace {
@@ -40,12 +43,13 @@ struct Input final : IBlockStreamChannel, IBlockStreamAcknowledgement, IBlockStr
         ++checks;
         return (fault == "lost" && checks == 2) || (fault == "lost_after" && checks == 3) ? ESTALE : 0;
     }
-    int WindowPartitions(const std::shared_ptr<arrow::RecordBatch>& block,
-                         std::shared_ptr<arrow::Int32Array>* ids) override {
+    int DescribeWindowBatch(WindowBatch* batch) override {
+        const auto& block = batch->rows;
         assert(block == batches.at(polls - 1));
+        batch->next_offsets = {{0, polls}, {1, polls}};
         arrow::Int32Builder builder;
         for (int i = 0; i < block->num_rows(); ++i) assert(builder.Append(i % 2).ok());
-        return builder.Finish(ids).ok() ? 0 : EIO;
+        return builder.Finish(&batch->partitions).ok() ? 0 : EIO;
     }
     BlockPollEvent PollBlock(int) override {
         auto batch = batches.at(polls++);
@@ -101,10 +105,26 @@ const std::string sql =
     "TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE) INTO events.results";
 }  // namespace
 void TestStreamWindow() {
+    const auto location = std::filesystem::temp_directory_path() / ("window-" + dataset::Token());
+    assert(std::filesystem::create_directory(location));
+    std::string digest, next, state;
+    {
+        scheduler::WindowCheckpointStore store(location);
+        assert(store.Put("first", "active", &digest) == 0);
+        assert(store.Put("second", "after output", &next) == 0 && digest != next);
+    }
+    {
+        scheduler::WindowCheckpointStore store(location);
+        assert(store.Read("first", digest, &state) == 0 && state == "active");
+        assert(store.Read("wrong", digest, &state) != 0);
+        assert(store.Retire(digest) == 0 && store.Read("first", digest, &state) != 0);
+        assert(store.Read("second", next, &state) == 0 && state == "after output");
+        assert(store.Put("over", std::string(store.kMaxBytes + 1, 'a'), &digest) == ENOSPC);
+    }
     auto query = SqlParser().Parse(sql).aggregation;
     assert(query && query->width_ms == 300000);
     BlockTransformRunControl control;
-    for (int i = 0; i <= 8; ++i) {
+    for (int i = 0; i <= 9; ++i) {
         Input in;
         Output out;
         if (i == 1) in.schema = arrow::schema({arrow::field("packet", arrow::binary())});
@@ -116,7 +136,10 @@ void TestStreamWindow() {
         auto q = std::make_shared<AggregateQuery>(*query);
         if (i == 6) q->unit.clear();
         scheduler::StreamWindowExecution run;
-        int rc = run.Open(q, &in, &out, i == 0 ? nullptr : &control);
+        int rc = run.Bind(q, &in, &out, i == 0 ? nullptr : &control);
+        if (i == 9) in.schema = arrow::schema({arrow::field("changed", arrow::utf8())});
+        if (!rc) rc = run.Acquire(&in, &out);
+        if (i == 9) assert(run.code == "WINDOW_SCHEMA_CHANGED");
         assert((rc == 0) == (i == 7));
         assert(in.polls == 0);
         if (i == 0) assert(run.code == "ASYNC_EXECUTION_REQUIRED");
@@ -124,8 +147,9 @@ void TestStreamWindow() {
         if (i == 7) assert(out.opens == 1 && run.binding.partitions.size() == 2);
     }
 
-    for (std::string fault : {"ok", "commit", "drain", "partial", "cancel", "inflight", "lost", "lost_after",
-                              "overcount", "unknown_success", "late", "throw_ack", "throw_write"}) {
+    for (std::string fault :
+         {"ok", "commit", "drain", "partial", "cancel", "inflight", "lost", "lost_after", "overcount",
+          "unknown_success", "late", "throw_ack", "throw_write", "restore", "full", "delivery_intent", "unpublished"}) {
         Input in;
         Output out;
         BlockTransformRunControl request;
@@ -139,16 +163,50 @@ void TestStreamWindow() {
         auto batch = arrow::RecordBatch::Make(in.schema, 5, {ts.Finish().ValueOrDie(), app.Finish().ValueOrDie()});
         in.batches = {batch->Slice(0, 2), batch->Slice(2, fault == "late" ? 3 : 2)};
         scheduler::StreamWindowExecution run;
-        assert(run.Open(query, &in, &out, &request) == 0);
-        int rc = run.Run(&in, &out, &request, [&] {
-            rapidjson::Document d;
-            d.Parse(run.Summary().c_str());
-            assert(d.IsObject() && d["partition_count"].GetInt() == 2 && d["max_groups"].GetInt() > 0);
-        });
+        assert(run.Bind(query, &in, &out, &request) == 0);
+        assert(run.Acquire(&in, &out) == 0);
+        using Phase = scheduler::StreamWindowExecution::Phase;
+        std::vector<Phase> phases;
+        int rc = run.Run(
+            &in, &out, &request,
+            [&] {
+                rapidjson::Document d;
+                d.Parse(run.Summary().c_str());
+                assert(d.IsObject() && d["partition_count"].GetInt() == 2 && d["max_groups"].GetInt() > 0);
+            },
+            [&](Phase phase, StreamAggregation& windows) {
+                phases.push_back(phase);
+                if (phase == Phase::Restore && fault == "restore") return EILSEQ;
+                if (phase == Phase::Delivery && fault == "delivery_intent") return EIO;
+                if (phase == Phase::Candidate) {
+                    assert(!windows.SerializeCheckpoint().empty() && !run.pending_offsets.empty());
+                    if (fault == "full" && in.polls == 2) return ENOSPC;
+                }
+                if (phase == Phase::Publish && in.polls == 2 && fault == "unpublished") return EIO;
+                return 0;
+            });
+        if (fault == "restore") {
+            assert(rc == EILSEQ && !in.polls && in.trace.empty());
+            continue;
+        }
+        if (fault == "unpublished") {
+            assert(rc && run.acknowledged_batches == 2 && phases.back() == Phase::Publish &&
+                   in.trace.back() == "release");
+            continue;
+        }
+        if (fault == "full") assert(rc && phases.back() == Phase::Candidate && out.report.confirmed_rows == 2);
+        if (fault == "delivery_intent") assert(rc && phases.back() == Phase::Delivery && !out.report.confirmed_rows);
+        if (fault == "commit" || fault == "throw_ack") assert(phases.back() == Phase::Candidate);
+        if (fault == "partial" || fault == "throw_write") assert(phases.back() == Phase::Delivery);
         assert((rc == 0) == (fault == "ok"));
         assert(in.polls == 2 && std::count(in.trace.begin(), in.trace.end(), "release") == 2);
         assert(in.trace.at(0) == "ack" && in.trace.at(1) == "release");
         assert(run.source_batches == 2);
+        assert(run.acknowledged_offsets.at(0) == static_cast<int64_t>(run.acknowledged_batches));
+        if (run.acknowledged_batches == 1)
+            assert(run.pending_offsets.at(1) == 2);
+        else
+            assert(run.pending_offsets.empty());
         if (fault == "overcount" || fault == "unknown_success")
             assert(!run.progress.closed_rows && run.code == "WINDOW_RECEIPT_INVALID");
         else
@@ -159,6 +217,10 @@ void TestStreamWindow() {
                    std::vector<std::string>({"ack", "release", "watermark", "ack", "release", "stopped", "drain"}));
             assert(run.progress.closed_rows == 2 && run.progress.stopped_rows == 1);
             if (rc) assert(run.stage == "sink_finish");
+            if (fault == "ok")
+                assert(phases == std::vector<Phase>({Phase::Restore, Phase::Intent, Phase::Candidate, Phase::Publish,
+                                                     Phase::Intent, Phase::Delivery, Phase::Candidate, Phase::Publish,
+                                                     Phase::Stopping, Phase::Delivery, Phase::Stopped}));
         } else {
             assert(run.acknowledged_batches == 1 && run.unacknowledged_rows == (fault == "late" ? 3 : 2));
             if (fault == "lost_after") assert(run.stage == "source_assignment" && out.report.confirmed_rows == 2);

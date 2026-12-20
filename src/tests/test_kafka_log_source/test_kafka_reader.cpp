@@ -209,12 +209,21 @@ int main() {
         StructuredReader reader("window", Config(), client);
         assert(reader.Open() == 0);
         std::vector<int32_t> partitions;
-        assert(client->AcquireWindows({"results", ""}, &partitions) == 0);
+        std::map<int32_t, int64_t> starts;
+        assert(client->AcquireWindows({"results", ""}, &partitions, &starts, "earliest") == 0);
+        assert(starts.size() == 2 && starts.at(0) == 0 && starts.at(1) == 0);
+        assert(client->VerifyCommitted({{0, 0}, {1, 0}}) == ESTALE);
         assert(partitions == std::vector<int32_t>({0, 1}));
         assert(client->CheckAssignment() == 0);
         assert(reader.CheckAssignment("absent") == EINVAL);
         auto event = Read(reader);
         assert(reader.AcknowledgeBlock(event.batch) == 0 && reader.ReleaseBlock(event.batch) == 0);
+        // Only one partition advanced. Neither the old nor the intended pair is usable.
+        assert(client->VerifyCommitted({{0, 1}, {1, 1}}) == ESTALE);
+        assert(client->VerifyCommitted({{0, 0}, {1, 0}}) == ESTALE);
+        // Even an exact match is invalid outside the retained log.
+        assert(client->CommitOffsets({{0, 1}, {1, 2}}, 3000) == 0);
+        assert(client->VerifyCommitted({{0, 1}, {1, 2}}) == ESTALE);
     }
     {
         auto client = Session(brokers, "loop");
@@ -256,6 +265,11 @@ int main() {
     }
     assert(Committed(brokers, "confirmed", 0) == 1 && Committed(brokers, "confirmed", 1) == 1);
     {
+        auto verify = Session(brokers, "confirmed");
+        assert(verify->VerifyCommitted({{0, 1}, {1, 1}}) == 0);
+        assert(verify->VerifyCommitted({{0, 1}}) == ESTALE);
+        assert(verify->VerifyCommitted({{0, 1}, {1, 0}}) == ESTALE);
+        assert(verify->VerifyCommitted({{0, 1}, {2, 1}}) == ESTALE);
         auto session = Session(brokers, "cancel");
         StructuredReader reader("committed", Config(), session);
         assert(reader.Open() == 0);

@@ -63,6 +63,42 @@ try {
       await wait(async () => (await api('list', { search: '撤销测试' })).items[0].desired_state === 'stopped', 'revoked')
       await evaluate(`document.querySelector('.el-drawer__close-btn').click()`)
       await pause(500)
+      // Seed only this browser fixture's idle definition. Real Kafka evidence is
+      // produced and verified by test_sql_stream_windows_native.
+      const positions = [{ partition: 0, next_offset: 2 }, { partition: 1, next_offset: 1 }]
+      const windowEvidence = {
+        method: 'window_checkpoint', restored_generation: 3, actual_starts: positions, checkpoint_state: 'candidate',
+        manifest: { generation: 4, source_batch: 1, output: 'confirmed', publication_id: 'a'.repeat(32),
+          confirmed_rows: 1, positions: [{ partition: 0, next_offset: 3 }, positions[1]] }
+      }
+      const store = new DatabaseSync(taskStorePath)
+      try {
+        const updated = store.prepare("UPDATE durable_jobs SET evidence=? WHERE name='撤销测试' AND desired_state='stopped'").run(JSON.stringify(windowEvidence))
+        assert.equal(updated.changes, 1)
+      } finally { store.close() }
+      await navigate('/tasks?tab=jobs')
+      await find('撤销测试')
+      await evaluate(`${drawer}.querySelector('[aria-label="恢复详情"]').focus()`)
+      await enter()
+      const windowDialog = "document.querySelector('.ui-detail-dialog')"
+      await wait(() => evaluate(`${windowDialog}?.innerText.includes('窗口检查点续算')`), 'window details')
+      const body = await evaluate(`${windowDialog}.innerText`)
+      for (const expected of ['实际恢复代次', '分区 0 从 2 开始', '第 4 代', '提交待核实', '已确认 1 行', 'a'.repeat(32)]) assert.ok(body.includes(expected), expected)
+      assert.ok(!body.includes('已发布检查点'))
+      for (const theme of ['light','dark']) {
+        await evaluate(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+        for (const width of [1440,390]) {
+          await send('Emulation.setDeviceMetricsOverride', { width, height: width===390?844:1000, deviceScaleFactor:1, mobile:false })
+          await screenshot(`window-${theme}-${width}`)
+          assert.ok(await evaluate(`${windowDialog}.scrollWidth <= innerWidth && document.querySelector('.job-recovery').scrollWidth <= innerWidth`))
+        }
+      }
+      await evaluate(`${windowDialog}.querySelector('.el-dialog__headerbtn').click()`)
+      await wait(() => evaluate(`!${windowDialog}?.offsetWidth`), 'window dialog closed')
+      await evaluate(`document.querySelector('.el-drawer__close-btn').click()`)
+      await send('Emulation.setDeviceMetricsOverride', { width:1440,height:1000,deviceScaleFactor:1,mobile:false })
+      await evaluate("document.documentElement.classList.remove('dark')")
+      await pause(500)
       await find('重启验证')
       await click('重新运行', drawer)
       await wait(() => evaluate(`document.querySelector('.el-message-box')?.innerText.includes('已经核对')`), 'risk prompt')

@@ -4,8 +4,8 @@
 #include <tests/test_task/aggregate_probe.h>
 #endif
 
-#include "job_recovery.h"
 #include "scheduler_plugin.h"
+#include "window_recovery.h"
 
 #include <arrow/io/api.h>
 #include <arrow/ipc/api.h>
@@ -82,7 +82,6 @@
 #include "framework/interfaces/istream_manager.h"
 #include "scheduler_internal_utils.h"
 #include "scheduler_json_codec.h"
-#include "scheduler_stream_window.h"
 #include "scheduler_transform_output.h"
 
 namespace flowsql {
@@ -2061,6 +2060,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     std::unique_ptr<IResultSinkWriter> writer;
     std::string contract_checks = "[]";
     StreamWindowExecution window;
+    recovery::Execution durable(querier_);
     auto summary = [&](const ResultSinkReport& report) {
         auto json = "{\"publication\":" + PublicationJson(report, stmt.dest);
         if (window.plan.query) json += ",\"window\":" + window.Summary();
@@ -2184,6 +2184,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     if (!defer_writer) {
         if (int rc = create_writer()) return finish_response(rc, "failed");
     }
+    std::shared_ptr<IBlockStreamChannel> window_reader;
     struct WakeGuard {
         std::shared_ptr<BlockTransformRunControl> c;
         ~WakeGuard() {
@@ -2200,18 +2201,43 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             });
     };
     if (window_sink) {
-        control->BindWake([control, block, p = writer.get()] {
-            if (control->cancel_requested.load()) {
-                p->Cancel();
-                block->Cancel();
-            }
-        });
+        bind_writer();
         int rc;
         try {
-            rc = window.Open(stmt.aggregation, block, writer.get(), control.get());
-            if (!rc)
-                rc = window.Run(block, writer.get(), control.get(),
-                                [&] { control->Publish(summary(writer->Report())); });
+            // Creating the exclusive reader may already subscribe. Validate the sink first.
+            rc = window.Bind(stmt.aggregation, block, writer.get(), control.get());
+            if (!rc && !control->cancel_requested.load()) {
+                std::string reason;
+                rc = CreateExclusiveBlockReader(
+                    querier_, durable.Window() ? SchedulerBatchRuntime::CurrentExecutionId() : NextStreamTaskId(),
+                    block, kEmptyCanonicalFilterPlan, &window_reader, &reason);
+                if (rc) {
+                    window.Fail(rc, "WINDOW_READER_OPEN_FAILED", "source_open");
+                } else {
+                    block = window_reader.get();
+                    control->BindWake([control, block, p = writer.get()] {
+                        if (control->cancel_requested.load()) {
+                            p->Cancel();
+                            block->Cancel();
+                        }
+                    });
+                    std::optional<recovery::WindowRecovery> recovery;
+                    StreamWindowExecution::Checkpoint checkpoint;
+                    if (durable.Window()) {
+                        recovery.emplace(durable, window, result_options_.directory);
+                        rc = recovery->Prepare();
+                        if (rc) window.Fail(rc, "WINDOW_CHECKPOINT_INVALID", "checkpoint_restore");
+                        checkpoint = [&](auto phase, StreamAggregation& windows) {
+                            return recovery->Record(phase, windows, writer->Report());
+                        };
+                    }
+                    if (!rc) rc = window.Acquire(block, writer.get());
+                    if (!rc)
+                        rc = window.Run(
+                            block, writer.get(), control.get(), [&] { control->Publish(summary(writer->Report())); },
+                            checkpoint);
+                }
+            }
         } catch (const std::exception&) {
             rc = window.Fail(EIO, "WINDOW_EXECUTION_FAILED", "execute");
         }
@@ -2238,7 +2264,6 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             if (terminal == BlockExecutionTerminal::kFailed && !rc) rc = EIO;
             bind_writer();
         } else if (block) {
-            recovery::Execution durable(querier_);
             if (durable.ResumeKafka(block)) return finish_response(ESTALE, "failed", "KAFKA_RESUME_MISMATCH");
             auto schema = BlockSourceArrowSchema(source);
             BlockFilterStage filter(residual);
@@ -4030,7 +4055,12 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
         }
         bindings.AddMember("sources", sources, a).AddMember("operators", operators, a);
         Set(bindings, "sink", stmt.dest, a);
-        if (source_resolved.window_sink) bindings.AddMember("active_window", true, a);
+        if (source_resolved.window_sink) {
+            bindings.AddMember("active_window", true, a);
+            Set(bindings, "window_plan_hash", dataset::Hash(stmt.text), a);
+            auto schema = dynamic_cast<IBlockStreamSchema&>(*source_resolved.channels.front()).ArrowSchema();
+            Set(bindings, "window_schema_hash", Hash(schema->ToString(true)), a);
+        }
         recovery::DescribeBindings(querier_, stmt, bindings);
         *bindings_json = Encode(bindings);
     }

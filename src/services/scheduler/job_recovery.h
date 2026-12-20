@@ -182,7 +182,7 @@ inline std::string Plan(IQuerier* q, const Value& previous, const Value& binding
         Set(*plan, "output", "pending", a);
         return {};
     }
-    if (bindings.HasMember("active_window")) return "位点可能已提交，内存中的活动窗口已丢失，重放可能重复";
+    if (bindings.HasMember("active_window")) return inspect();
     if (bindings.HasMember("kafka_source")) return KafkaPlan(q, prior, bindings, plan);
     const bool managed = ops.Size() == 1 && bindings.HasMember("output_database");
     if (managed && bindings.HasMember("input_database")) {
@@ -234,6 +234,13 @@ class Execution {
     bool Durable() const { return status == 0; }
     bool Automatic() const { return Durable() && run.trigger != "manual"; }
     int Save() const { return store->RecordEvidence(id, Encode(evidence)); }
+    bool Window() const {
+        return Durable() && bindings.HasMember("active_window") && bindings.HasMember("kafka_source") &&
+               bindings.HasMember("kafka_sink") && bindings["operators"].Empty() &&
+               Get(bindings["kafka_source"], "payload") == "structured" &&
+               Get(bindings["kafka_sink"], "payload") == "structured" &&
+               Get(bindings["kafka_source"], "commit_policy") == "after_success";
+    }
     bool Kafka() const {
         return Durable() && bindings.HasMember("kafka_source") && bindings.HasMember("kafka_sink") &&
                bindings["operators"].Empty() && !bindings.HasMember("active_window") &&

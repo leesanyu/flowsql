@@ -1,7 +1,17 @@
 # 即时工作台
 
-2026-12-20 · WIP=0 · [实时窗口通用化](archive/feat-stream-window-core.md) 已完成并归档。
+2026-12-20 16:54 · WIP=0 · [活动窗口检查点恢复](archive/feat-window-checkpoint-recovery.md) 已完成并归档
 
-- T1 至 T3 已通过。原生定向验收 10/10，8 项测试和 2 项环境检查，跳过及漏执行均为 0。运行前后源码与产物摘要一致，变更行格式与 git diff --check 通过。
-- 使用独立受管项目验证双分区 Kafka。非 Kafka 测试通道通过真实任务入口对照水位、交付、背压、停止和取消。构建与验收证据保存在 `evidence/stream-window-core/`，未入库。
-- [使用与摘要](../docs/sql-workflow.md#实时分区窗口)。无活动切片，后续窗口算子、写库和恢复任务未启动。保留需求池既有排序及 published-metrics-poll 差异。
+- T1 快照、预算和存储通过 t1.log 2/2。T2 通过 t2-repeat.log 8/8（含 3 个环境检查）、real2.log 1/1。真实双分区 Kafka 进程异常退出后，第 3 代从 [2,1] 到 [5,4]，首窗 5/4/100/25/10/40，逐行对照一致。证据缓存 evidence/window-checkpoint-recovery/。
+- 本轮验证缺失快照和主动停止后重新打开任务目录，记录可操作诊断、边界和证据。仅结构化 Kafka 独占 after_success 到 Kafka 事件固定窗口，无算子或跨分配恢复。无数据库恢复、历史重放或全库测试。
+- 允许 src/tests/test_kafka_log_source/kafka_source_real.cpp、docs/{durable-tasks,sql-workflow,kafka}.md、tasks/{active_task,product_backlog}.md、tasks/{specs,archive}/feat-window-checkpoint-recovery.md。保留进入时已有差异。
+- 已配置 cmake -B build src，沿用 T1/T2 构建目标，重建受新增测试、共享库或头文件变更影响的 cmake --build build --target kafka_source_real test_framework test_window_database_sink test_baseliner_recovery -j16。运行 clang-format --dry-run -Werror、git diff --check。
+- 受管配置 --config /tmp/flowsql-test-0/flowsql_transfer_1219/environment.json --location native，tools/test.sh doctor 与 tools/test.sh all --jobs 1 均用 --filter '^(test_framework|test_kafka_execution|test_kafka_reader|test_sql_stream_windows_native|test_task_result_execution|test_durable_job_store|test_durable_jobs|test_baseliner_recovery|test_window_database_sink|test_window_database_sink_native)$'。Kafka 认证及元数据、独占读写、测试主题和组由受管 fixture 隔离并加锁；数据库用受管项目 MySQL、PostgreSQL、ClickHouse 的声明角色和测试库，从原生进程验证真实认证和所需权限。
+- 选择依据为聚合及窗口执行、Kafka 读取及跨进程窗口和非窗口重启、任务结果及长期任务持久契约、共享窗口执行路径的数据库出口、规格要求的 Baseliner 独立恢复。核对 summary 全部执行并通过，环境跳过为零。30 分钟到点记录检查点，验收后归档停止，明确阻塞则记录。
+- T3 核查发现 JobRecovery 对 window_checkpoint 显示空白且无法读取 manifest，JobEditor 提示所有活动窗口待核对，直接影响本任务的可见诊断。补充允许 src/frontend/src/components/{JobEditor,JobRecovery}.vue、src/tests/test_task/durable_jobs_browser.mjs。仅修改任务管理和长期任务共用编辑器的限制提示、长期任务及历次运行的恢复详情，复用 UiDetails，不调整页面骨架。主要操作为保存设置、打开恢复详情核对代次、实际起点、批次和交付、关闭返回原列表。
+- 用 cmake --build build --target flowsql_web -j16，原生 Chromium、Node、受管临时 Task/Web/Scheduler，浏览器资源锁。最终筛选追加 test_durable_jobs_browser，完整清单 ^(test_framework|test_kafka_execution|test_kafka_reader|test_sql_stream_windows_native|test_task_result_execution|test_durable_job_store|test_durable_jobs|test_durable_jobs_browser|test_baseliner_recovery|test_window_database_sink|test_window_database_sink_native)$。检查明暗主题 1440 和 390 像素、空/正常/长文本、加载/失败重试、禁用、键盘与关闭后布局，截图纳入 evidence/window-checkpoint-recovery/。非目标为其他页面和通用样式变动。
+
+## 完成检查点
+
+- T3 构建与预检通过。最终按含浏览器的清单执行，summary.json 中 16 项选中、执行、通过一致，含 5 项环境检查，零失败、跳过和遗漏。真实 Kafka 缺失快照及停止后重启均无派发、投递或提交。故障注入和跨进程验证的分工见归档。
+- 源码及二进制前后摘要一致。clang-format、Node 语法及 git diff --check 通过。浏览器操作与明暗主题、桌面和窄窗口截图检查通过。Vite 构建保留大于 500 kB 的分块提示。仅声明选中范围，未执行全仓测试。未提交或推送。

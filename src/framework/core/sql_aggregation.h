@@ -80,6 +80,9 @@ class StreamAggregation {
     arrow::Status Process(const WindowBatch& batch);
     arrow::Status Stop();
     WindowProgress Progress() const;
+    // The checkpoint is an opaque, self-contained snapshot of active windows and source progress.
+    std::string SerializeCheckpoint() const;
+    arrow::Status RestoreCheckpoint(const std::string& checkpoint);
 
  private:
     struct State;

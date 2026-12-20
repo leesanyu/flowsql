@@ -16,11 +16,21 @@
       <template v-if="data.previous_run_id"><dt>上次分析运行</dt><dd>{{ data.previous_run_id }}</dd></template>
       <template v-if="data.run_id"><dt>本次算子运行</dt><dd>{{ data.run_id }}</dd></template>
       <template v-if="data.run_status"><dt>结果写入</dt><dd>{{ data.metadata_status === 'known' ? runStates[data.run_status] || '未知' : '元数据尚未确认' }}<span v-if="data.rows_written != null">，已写入 {{ data.rows_written }} 行</span></dd></template>
-      <template v-if="data.output || data.method"><dt>出口确认</dt><dd>{{ outputs[data.output] || '未知' }}<span v-if="data.confirmed_rows != null">，已确认 {{ data.confirmed_rows }} 行</span></dd></template>
+      <template v-if="data.manifest">
+        <dt>窗口检查点</dt><dd><span v-if="data.manifest.generation">第 {{ data.manifest.generation }} 代，</span>{{ windowStates[data.checkpoint_state] || '状态未知' }}</dd>
+        <dt>输入批次</dt><dd>{{ data.manifest.source_batch }}</dd>
+        <dt>{{ data.checkpoint_state === 'published' ? '已确认位点' : '批次下一位置' }}</dt>
+        <dd>{{ data.manifest.positions.map(p => `分区 ${p.partition} 位点 ${p.next_offset}`).join('，') }}</dd>
+        <dt>出口确认</dt><dd>{{ windowOutput }}</dd>
+        <template v-if="data.manifest.output !== 'none'">
+          <dt>发布标识</dt><dd>{{ data.manifest.publication_id }}</dd>
+        </template>
+      </template>
+      <template v-else-if="data.output || data.method"><dt>出口确认</dt><dd>{{ outputs[data.output] || '未知' }}<span v-if="data.confirmed_rows != null">，已确认 {{ data.confirmed_rows }} 行</span></dd></template>
       <template v-if="data.duplicate_risk"><dt>重复风险</dt><dd>跨系统写入可能重复，请核对下游数据。</dd></template>
       <template v-if="data.actual_starts"><dt>实际续读起点</dt><dd>{{ offsets(data.actual_starts) }}</dd></template>
       <template v-if="data.positions"><dt>已确认位点</dt><dd>{{ offsets(data.positions) }}</dd></template>
-      <template v-if="data.expected_generation"><dt>实际恢复代次</dt><dd>{{ data.restored_generation ?? '尚未确认' }}</dd></template>
+      <template v-if="data.expected_generation || data.restored_generation != null"><dt>实际恢复代次</dt><dd>{{ data.restored_generation ?? '尚未确认' }}</dd></template>
       <template v-if="data.generation != null"><dt>已发布检查点</dt><dd>{{ data.generation || '尚未发布' }}</dd></template>
       <template v-for="position in data.restored_positions" :key="`start-${position.dataset_id}`">
         <dt>续算起点</dt><dd>{{ position.dataset_id }}，来源代次 {{ position.epoch }}，位置 {{ position.committed_position }}</dd>
@@ -40,7 +50,14 @@ const props = defineProps({ job: { type: Object, required: true } })
 const decision = computed(() => props.job.recovery)
 const data = computed(() => decision.value?.evidence || props.job.evidence || {})
 const reasons = { PROCESS_RESTART: '服务重启，正在核对先前运行', completed: '自然完成', stopped: '已停止', stop: '用户停止', cancel: '强制取消', cancelled: '已取消', timeout: '已超时' }
-const methods = { initial_start: '按原条件重试', live_capture: '从当前时刻采集', kafka_offsets: '按已提交位点续读', checkpoint: '从托管检查点续算' }
+const windowStates = { intent: '批次未完成，交付待核实', candidate: '提交待核实', published: '已发布', stopping: '尾窗排空待核实', stopped: '尾窗已排空' }
+const windowOutput = computed(() => {
+  const batch = data.value.manifest
+  if (batch.output === 'none') return '本批无输出'
+  if (batch.output === 'confirmed') return `已确认 ${batch.confirmed_rows} 行`
+  return '交付未知，请核对出口'
+})
+const methods = { window_checkpoint: '窗口检查点续算', initial_start: '按原条件重试', live_capture: '从当前时刻采集', kafka_offsets: '按已提交位点续读', checkpoint: '从托管检查点续算' }
 const runStates = { writing: '写入中', completed: '已完成', incomplete: '未完成' }
 const outputs = { none: '尚未写入', pending: '尚未确认', unknown: '未知', confirmed: '已确认', isolated_run: '按运行独立保存', new_dataframe: '新建数据帧', checkpoint_committed: '与检查点一同提交' }
 const time = ms => ms == null ? '未知' : new Date(ms).toLocaleString('zh-CN', { hour12: false })
