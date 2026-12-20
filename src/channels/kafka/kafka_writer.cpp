@@ -185,6 +185,15 @@ ResultSinkReport ResultWriter::Report() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return report_;
 }
+bool Plugin::SupportsWindowTarget(const std::string& target) {
+    if (target.rfind("kafka.", 0) != 0) return false;
+    auto rows = store_.Query("channels", target.substr(6));
+    if (rows["items"].Empty()) return false;
+    const auto& row = rows["items"][0];
+    return Text(row, "role") != "source" && Text(row, "payload_kind") == "structured" &&
+           row.HasMember("payload_options") && row["payload_options"].HasMember("sink") &&
+           Text(row["payload_options"]["sink"], "record_kind") == "event";
+}
 int Plugin::CreateWriter(const ResultSinkContext& context, std::unique_ptr<IResultSinkWriter>* out) {
     if (!out) return EINVAL;
     out->reset();

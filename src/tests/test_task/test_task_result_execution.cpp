@@ -20,7 +20,9 @@
 #include <framework/interfaces/iresult_sink.h>
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/ischeduler_control_service.h>
+#include <framework/interfaces/istream_window.h>
 #include <framework/interfaces/itask_result_store.h>
+#include <tests/test_task/window_fixture.h>
 #include <unistd.h>
 #include <atomic>
 #include <cassert>
@@ -230,7 +232,14 @@ struct PreviewBindings final : IDatabaseChannelLeaseProvider,
                                IBlockStreamChannel,
                                IBlockStreamSchema,
                                IKafkaChannelCatalog,
-                               IResultSinkFactory {
+                               IWindowSourceDefinition,
+                               IWindowSinkFactory {
+    bool SupportsPartitionedWindows() const override { return supported; }
+    bool SupportsWindowTarget(const std::string& target) override {
+        return target == "events.results" || target == "kafka.results";
+    }
+    const char* category = "kafka";
+    bool supported = true;
     std::shared_ptr<PreviewDatabase> source = std::make_shared<PreviewDatabase>();
     int write_leases = 0, polls = 0;
     std::shared_ptr<IDatabaseChannel> AcquireChannel(const char*, const char* name) override {
@@ -238,7 +247,7 @@ struct PreviewBindings final : IDatabaseChannelLeaseProvider,
         ++write_leases;
         return {};
     }
-    const char* Category() override { return "kafka"; }
+    const char* Category() override { return category; }
     const char* Name() override { return "requests"; }
     const char* Type() override { return ChannelType::kBlockStream; }
     const char* Schema() override { return ""; }
@@ -254,9 +263,7 @@ struct PreviewBindings final : IDatabaseChannelLeaseProvider,
         return 0;
     }
     std::shared_ptr<arrow::Schema> ArrowSchema() const override {
-        return arrow::schema({arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8()),
-                              arrow::field("__kafka_partition", arrow::int32()),
-                              arrow::field("__kafka_offset", arrow::int64())});
+        return arrow::schema({arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8())});
     }
     BlockPollEvent PollBlock(int) override {
         ++polls;
@@ -281,12 +288,14 @@ struct DeclaredTransform final : IBlockTransformOperator, IBlockTransformExecuti
     }
 };
 void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
-    PreviewBindings bindings;
+    PreviewBindings bindings, telemetry;
+    telemetry.category = "telemetry";
     DeclaredTransform transform;
     loader->Regist(IID_BLOCK_TRANSFORM_OPERATOR, static_cast<IBlockTransformOperator*>(&transform));
     Runtime runtime{loader};
     loader->Regist(IID_DATABASE_CHANNEL_LEASE_PROVIDER, static_cast<IDatabaseChannelLeaseProvider*>(&bindings));
     loader->Regist(IID_CHANNEL, static_cast<IChannel*>(&bindings));
+    loader->Regist(IID_CHANNEL, static_cast<IChannel*>(&telemetry));
     loader->Regist(IID_KAFKA_CHANNEL_CATALOG, static_cast<IKafkaChannelCatalog*>(&bindings));
     loader->Regist(IID_RESULT_SINK_FACTORY, static_cast<IResultSinkFactory*>(&bindings));
     const char* libraries[]{SCHEDULER_PLUGIN_PATH, TASK_PLUGIN_PATH};
@@ -308,6 +317,13 @@ void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
     assert(declared["plans"][0]["requires_async"].GetBool() && operation["materialization"] == "batch");
     assert(operation["fields"][0]["name"] == "duration" && operation["fields"][0]["unit"] == "ms" &&
            !transform.created);
+    for (const char* tail : {" WATERMARK DELAY INTERVAL 0 SECOND", " INTO events.results",
+                             " USING fixture.declared INTO sqlite.work.out"}) {
+        const std::string finite =
+            "EXPLAIN SELECT window_start,window_end,window_status,COUNT(*) AS n FROM sqlite.readonly.orders "
+            "WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 1 SECOND)";
+        Call(loader, "/tasks/sql/analyze", Object({{"sql_text", finite + tail}}), error::BAD_REQUEST);
+    }
     auto managed = explain("SELECT * FROM kafka.requests USING fixture.declared INTO sqlite.sink");
     assert(managed["plans"][0]["stages"][2]["name"] == "sqlite.sink" && bindings.write_leases == 0);
     const auto incompatible =
@@ -322,16 +338,123 @@ void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
         Call(loader, "/tasks/sql/analyze",
              Object({{"sql_text", "EXPLAIN SELECT * FROM kafka.requests USING fixture.missing"}}), error::BAD_REQUEST);
     assert(Get(missing, "error").find("fixture.missing") != std::string::npos);
-    auto window = explain(
+    const std::string query =
+        "SELECT app, window_start, window_end, window_status, count(*) AS n FROM telemetry.requests GROUP BY app "
+        "WINDOW "
+        "TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE)";
+    auto reject = [&](const std::string& suffix) {
+        Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + query + suffix}}), error::BAD_REQUEST);
+    };
+    reject("");
+    reject(" INTO dataframe.out");
+    reject(" USING fixture.declared INTO events.results");
+    telemetry.supported = false;
+    reject(" INTO events.results");
+    telemetry.supported = true;
+    auto window = explain(query + " INTO events.results");
+    auto kafka = explain(
         "SELECT app, window_start, window_end, window_status, count(*) AS n FROM kafka.requests GROUP BY app WINDOW "
         "TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE) INTO kafka.results");
+    assert(kafka["plans"][0]["query_mode"] == "stream_window" && kafka["plans"][0]["requires_async"].GetBool());
     const auto& plan = window["plans"][0];
+    assert(plan["query_mode"] == "stream_window");
     assert(plan["requires_async"].GetBool() && plan["stages"][1]["materialization"] == "state");
     assert(plan["stages"][0]["transfer"] == "detail" && plan["stages"][1]["location"] == "local");
     assert(Get(plan, "recovery").find("缺口") != std::string::npos);
     assert(bindings.source->queries == 0 && bindings.source->writes == 0 && bindings.write_leases == 0 &&
-           bindings.polls == 0);
+           bindings.polls == 0 && telemetry.polls == 0);
 }
+void CheckWindowExecution(PluginLoader* loader, const std::string& root) {
+    const std::string query =
+        "SELECT app, window_start, window_end, window_status, COUNT(*) AS n, COUNT(ms) AS valid_n, "
+        "SUM(ms) AS total_ms, AVG(ms) AS avg_ms FROM telemetry.requests WHERE ms IS NULL OR ms >= 0 "
+        "GROUP BY app WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 5 MINUTE) "
+        "WATERMARK DELAY INTERVAL 0 SECOND INTO events.summary";
+    flowsql::test::WindowFixture fixture;
+    Runtime runtime{loader};
+    loader->Regist(IID_CHANNEL, static_cast<IChannel*>(&fixture.definition));
+    loader->Regist(IID_BLOCK_STREAM_READER_FACTORY, static_cast<IBlockStreamReaderFactory*>(&fixture));
+    loader->Regist(IID_RESULT_SINK_FACTORY, static_cast<IResultSinkFactory*>(&fixture));
+    const char* libs[]{SCHEDULER_PLUGIN_PATH, TASK_PLUGIN_PATH};
+    const auto task = "db_path=" + root + "/window.db";
+    const auto scheduler = "result_dir=" + root + "/windows";
+    const char* options[]{scheduler.c_str(), task.c_str()};
+    assert(loader->Load(".", libs, options, 2) == 0 && loader->StartAll() == 0);
+    const auto sync =
+        Call(loader, "/tasks/batch/execute", Object({{"sql_text", query}, {"mode", "sync"}}), error::BAD_REQUEST);
+    assert(sync["error_code"] == "ASYNC_EXECUTION_REQUIRED" && !fixture.polls);
+    for (const std::string mode : {"stop", "partial", "cancel"}) {
+        fixture.Reset(mode == "partial");
+        const auto started = Call(loader, "/tasks/batch/execute", Object({{"sql_text", query}, {"mode", "async"}}));
+        const auto id = Get(started, "task_id");
+        auto detail = [&] { return Call(loader, "/tasks/detail", Object({{"task_id", id}})); };
+        auto wait = [&](auto ready) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!ready()) {
+                if (std::chrono::steady_clock::now() >= limit) {
+                    std::cerr << Encode(detail()) << '\n';
+                    assert(false);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
+        wait([&] { return fixture.idle >= 2; });
+        const auto idle = detail();
+        const auto& held = idle["result"]["window"];
+        assert(held["watermark_ms"].GetInt64() == 299999 && held["active_groups"].GetInt() == 3);
+        assert(!held["closed_rows"].GetInt() && held["acknowledged_batches"].GetInt() == 1);
+        fixture.next = true;
+        wait([&] { return fixture.writing.load(); });
+        const int polls = fixture.polls;
+        const auto blocked = detail();
+        const auto& pending = blocked["result"]["window"];
+        assert(pending["source_batches"].GetInt() == 2 && pending["acknowledged_batches"].GetInt() == 1);
+        assert(pending["watermark_ms"].GetInt64() == 300000 && pending["unacknowledged_rows"].GetInt() == 1);
+        assert(!pending["closed_rows"].GetInt());
+        assert(fixture.polls == polls && fixture.acknowledged == 1 && fixture.released == 1);
+        if (mode == "cancel") {
+            Call(loader, "/tasks/cancel", Object({{"task_id", id}}));
+        } else {
+            fixture.resume = true;
+            if (mode == "stop") {
+                wait([&] { return fixture.acknowledged == 2; });
+                Call(loader, "/scheduler/batch/stop",
+                     Object({{"runtime_task_id", Get(started, "runtime_task_id")}, {"mode", "stop"}}));
+            }
+        }
+        const auto status = mode == "stop" ? "stopped" : mode == "cancel" ? "cancelled" : "failed";
+        wait([&] { return fixture.returned && Get(detail(), "status") == status; });
+        const auto end = detail();
+        const auto& window = end["result"]["window"];
+        const auto& report = end["result"]["publication"];
+        assert(window["watermark_ms"].GetInt64() == 300000 && window["source_batches"].GetInt() == 2);
+        assert(fixture.fetched == 2 && fixture.released == 2);
+        assert(window["acknowledged_batches"].GetInt() == fixture.acknowledged);
+        if (mode != "stop") {
+            assert(fixture.acknowledged == 1 && window["unacknowledged_rows"].GetInt() == 1);
+            assert(!window["stopped_rows"].GetInt() && fixture.polls == polls);
+            assert(report["confirmed_rows"].GetInt() == (fixture.partial ? 1 : 0));
+            assert(report["unknown_rows"].GetInt() == (fixture.partial ? 1 : 2));
+            if (fixture.partial) assert(end["error_stage"] == "sink_deliver");
+            continue;
+        }
+        assert(window["closed_rows"].GetInt() == 2 && window["stopped_rows"].GetInt() == 1);
+        assert(!window["unacknowledged_rows"].GetInt() && report["confirmed_rows"].GetInt() == 3);
+        assert(fixture.output.size() == 2 && fixture.output[0]->num_rows() == 2 && fixture.output[1]->num_rows() == 1);
+        const std::vector<std::vector<std::string>> expected = {
+            {"a", "0", "300000", "watermark", "3", "2", "30", "15"},
+            {"b", "0", "300000", "watermark", "1", "0", "null", "null"},
+            {"a", "300000", "600000", "stopped", "2", "2", "12", "6"}};
+        size_t index = 0;
+        for (const auto& batch : fixture.output)
+            for (int64_t row = 0; row < batch->num_rows(); ++row) {
+                for (int col = 0; col < batch->num_columns(); ++col)
+                    assert(batch->column(col)->GetScalar(row).ValueOrDie()->ToString() == expected[index][col]);
+                ++index;
+            }
+    }
+}
+
 void CheckAggregateQuota(PluginLoader* loader, const std::string& root) {
     const char* libraries[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH,
                             SCHEDULER_PLUGIN_PATH};
@@ -434,6 +557,7 @@ int main() {
     const std::string root = directory;
     auto* loader = PluginLoader::Single();
     CheckPreviewIsolation(loader, root);
+    CheckWindowExecution(loader, root);
     CheckAggregateQuota(loader, root);
     std::filesystem::create_directories(root + "/frames");
     std::ofstream(root + "/frames/lazy.csv") << "name\nvalue\n";
@@ -726,6 +850,9 @@ int main() {
             const std::string query =
                 std::string("SELECT window_start,window_end,window_status, AVG(y) AS mean FROM ") + origin +
                 " WHERE x>1" + window;
+            for (const auto* suffix : {" WATERMARK DELAY INTERVAL 0 SECOND", " INTO events.out"})
+                Call(loader, "/tasks/sql/analyze", Object({{"sql_text", "EXPLAIN " + query + suffix}}),
+                     error::BAD_REQUEST);
             const auto summary = run(query, "window_summary");
             const auto direct = run(query + pass, "window_direct");
             const auto split = run("SELECT * FROM dataframe.window_summary" + pass, "window_split");

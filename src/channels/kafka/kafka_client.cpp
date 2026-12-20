@@ -494,7 +494,7 @@ int Client::Resume(const std::vector<KafkaOffset>& positions) {
     for (const auto& p : positions) resume_offsets_.emplace(p.partition, p.next_offset);
     std::vector<int32_t> assigned;
     int rc = AcquireWindows({}, &assigned);
-    if (!rc) rc = CheckDedicatedGroup();
+    if (!rc) rc = CheckDedicatedGroup(nullptr);
     if (!rc) rc = VerifyCommitted(positions);
     return rc;
 }
@@ -522,7 +522,7 @@ int Client::AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>
     if (!rc) *partitions = epoch.expected;
     return rc;
 }
-int Client::CheckDedicatedGroup() {
+int Client::CheckDedicatedGroup(std::string* owner) {
     const char* group = binding_.snapshot.consumer_group.c_str();
     auto* queue = rd_kafka_queue_new(client_);
     auto* options = rd_kafka_AdminOptions_new(client_, RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS);
@@ -545,7 +545,10 @@ int Client::CheckDedicatedGroup() {
                 rd_kafka_ConsumerGroupDescription_member_count(groups[0]) == 1) {
                 auto* member = rd_kafka_ConsumerGroupDescription_member(groups[0], 0);
                 char* id = rd_kafka_memberid(consumer_);
-                if (id && std::strcmp(id, rd_kafka_MemberDescription_consumer_id(member)) == 0) rc = 0;
+                if (id && std::strcmp(id, rd_kafka_MemberDescription_consumer_id(member)) == 0) {
+                    if (owner) *owner = id;
+                    rc = 0;
+                }
                 if (id) rd_kafka_mem_free(consumer_, id);
             }
         }

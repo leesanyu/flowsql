@@ -45,6 +45,7 @@
 #include <framework/interfaces/iblock_transform_source_config.h>
 #include <framework/interfaces/iconfig_channel_registry.h>
 #include <framework/interfaces/ikafka_connection_service.h>
+#include <framework/interfaces/istream_window.h>
 #include "framework/core/channel_adapter.h"
 #include "framework/core/dataframe.h"
 #include "framework/core/dataframe_channel.h"
@@ -2054,7 +2055,8 @@ std::shared_ptr<DataFrameChannel> ApplyDataFrameFilter(IDataFrameChannel* src, c
 }
 }  // namespace
 int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement& stmt,
-                                           const std::shared_ptr<const BoundFilterExpr>& residual, std::string& rsp) {
+                                           const std::shared_ptr<const BoundFilterExpr>& residual,
+                                           IResultSinkFactory* window_sink, std::string& rsp) {
     const auto control = SchedulerBatchRuntime::CurrentControl();
     std::unique_ptr<IResultSinkWriter> writer;
     std::string contract_checks = "[]";
@@ -2168,7 +2170,9 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     }
     auto create_writer = [&] {
         int create = ENOTSUP;
-        if (querier_)
+        if (window_sink)
+            create = window_sink->CreateWriter({1, stmt.dest, NextStreamTaskId()}, &writer);
+        else if (querier_)
             querier_->Traverse(IID_RESULT_SINK_FACTORY, [&](void* p) {
                 create = static_cast<IResultSinkFactory*>(p)->CreateWriter({1, stmt.dest, NextStreamTaskId()}, &writer);
                 return create == ENOTSUP ? 0 : -1;
@@ -2195,7 +2199,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                 }
             });
     };
-    if (stmt.aggregation && stmt.aggregation->streaming) {
+    if (window_sink) {
         control->BindWake([control, block, p = writer.get()] {
             if (control->cancel_requested.load()) {
                 p->Cancel();
@@ -2924,6 +2928,7 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
     out->has_stream_source = false;
     out->has_non_stream_source = false;
     out->has_block_source = false;
+    out->window_sink = nullptr;
     if (err_rsp) err_rsp->clear();
 
     auto fail = [&](int32_t status, const std::string& message,
@@ -3008,14 +3013,29 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
         }
 
         const std::string source_type = source_ch->Type() ? source_ch->Type() : "";
-        if (stmt.aggregation && stmt.aggregation->streaming) {
-            if (source_type != ChannelType::kBlockStream ||
-                !BlockSourceArrowSchema(source_ch)->GetFieldByName("__kafka_partition"))
+        if (stmt.aggregation && (source_type == ChannelType::kDataFrame || source_type == ChannelType::kDatabase)) {
+            if (stmt.aggregation->explicit_delay)
+                return fail(error::BAD_REQUEST, "WATERMARK is unavailable on finite inputs");
+            if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest))
+                return fail(error::BAD_REQUEST, "finite aggregation requires DataFrame output");
+        } else if (stmt.aggregation) {
+            auto* definition = dynamic_cast<IWindowSourceDefinition*>(source_ch);
+            auto* provider = dynamic_cast<IBlockStreamSchema*>(source_ch);
+            auto schema = provider ? provider->ArrowSchema() : nullptr;
+            if (source_type != ChannelType::kBlockStream || !definition || !definition->SupportsPartitionedWindows() ||
+                !schema || !stmt.aggregation->width_ms || stmt.HasOperator())
                 return fail(error::BAD_REQUEST, "WINDOW_SOURCE_UNSUPPORTED");
             AggregatePlan plan;
             std::string reason;
-            if (!BindAggregation(stmt.aggregation, BlockSourceArrowSchema(source_ch), &plan, &reason))
-                return fail(error::BAD_REQUEST, reason);
+            if (!BindAggregation(stmt.aggregation, schema, &plan, &reason)) return fail(error::BAD_REQUEST, reason);
+            if (!stmt.dest.empty())
+                querier_->Traverse(IID_RESULT_SINK_FACTORY, [&](void* raw) {
+                    auto* factory = dynamic_cast<IWindowSinkFactory*>(static_cast<IResultSinkFactory*>(raw));
+                    if (!factory || !factory->SupportsWindowTarget(stmt.dest)) return 0;
+                    out->window_sink = factory;
+                    return -1;
+                });
+            if (!out->window_sink) return fail(error::BAD_REQUEST, "WINDOW_EVENT_SINK_REQUIRED");
         }
         if (source_type == ChannelType::kBlockStream) {
             if (ref.has_selector) {
@@ -3825,7 +3845,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
         return error::BAD_REQUEST;
     }
 
-    bool continuous_input = false;
+    bool continuous_input = source_resolved.window_sink != nullptr;
     if (querier_ && !source_resolved.block_channels.empty()) {
         querier_->Traverse(IID_BLOCK_STREAM_CHANNEL_DESCRIPTOR, [&](void* value) {
             static_cast<IBlockStreamChannelDescriptor*>(value)->DescribeChannelTypes([&](const auto& type) {
@@ -3898,12 +3918,10 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
     }
     *task_kind = source_resolved.has_stream_source ? "stream" : "batch";
     if (requires_async) {
-        *requires_async = (stmt.aggregation && stmt.aggregation->streaming) || source_resolved.has_stream_source ||
-                          continuous_input || operator_async;
+        *requires_async = source_resolved.has_stream_source || continuous_input || operator_async;
     }
     if (preview) {
-        binding.continuous =
-            continuous_input || operator_continuous || (stmt.aggregation && stmt.aggregation->streaming);
+        binding.continuous = continuous_input || operator_continuous;
         for (const auto& channel : source_resolved.stream_channels) binding.continuous |= !channel->IsFinite();
         return BuildExecutionPreview(stmt, source_resolved, binding, *requires_async, preview, err_rsp);
     }
@@ -3955,7 +3973,8 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
                 }
             }
         }
-        if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest) && stmt.dest.rfind("kafka.", 0) != 0) {
+        if (!source_resolved.window_sink && !stmt.dest.empty() && !IsDataframeRefName(stmt.dest) &&
+            stmt.dest.rfind("kafka.", 0) != 0) {
             std::shared_ptr<IChannel> owner;
             auto* sink = FindChannel(stmt.dest, &owner);
             std::string category, name, relation;
@@ -4011,6 +4030,7 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
         }
         bindings.AddMember("sources", sources, a).AddMember("operators", operators, a);
         Set(bindings, "sink", stmt.dest, a);
+        if (source_resolved.window_sink) bindings.AddMember("active_window", true, a);
         recovery::DescribeBindings(querier_, stmt, bindings);
         *bindings_json = Encode(bindings);
     }

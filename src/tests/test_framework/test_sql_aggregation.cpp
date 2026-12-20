@@ -4,6 +4,7 @@
 #include <arrow/api.h>
 #include <framework/core/sql_aggregation.h>
 #include <framework/core/sql_parser.h>
+#include <framework/interfaces/istream_window.h>
 
 #include <cassert>
 #include <cmath>
@@ -48,16 +49,17 @@ std::string Cell(const Batch& batch, int c, int r = 0) {
 }
 
 void TestStreamAggregation() {
-    const auto schema =
-        arrow::schema({arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8()),
-                       arrow::field("ms", arrow::int64()), arrow::field("__kafka_partition", arrow::int32())});
+    const auto schema = arrow::schema(
+        {arrow::field("ts", arrow::int64()), arrow::field("app", arrow::utf8()), arrow::field("ms", arrow::int64())});
     auto batch =
         [&](std::initializer_list<std::optional<int64_t>> ts, std::initializer_list<std::optional<std::string>> app,
             std::initializer_list<std::optional<int64_t>> ms, std::initializer_list<std::optional<int32_t>> partition) {
-            return arrow::RecordBatch::Make(
+            auto rows = arrow::RecordBatch::Make(
                 schema, ts.size(),
                 {Values<arrow::Int64Builder, int64_t>(ts), Values<arrow::StringBuilder, std::string>(app),
-                 Values<arrow::Int64Builder, int64_t>(ms), Values<arrow::Int32Builder, int32_t>(partition)});
+                 Values<arrow::Int64Builder, int64_t>(ms)});
+            return WindowBatch{
+                rows, std::static_pointer_cast<arrow::Int32Array>(Values<arrow::Int32Builder, int32_t>(partition))};
         };
     const std::string select =
         "SELECT app, window_start, window_end, window_status, count(*) AS n, count(ms) AS valid_n, sum(ms) AS "
@@ -82,13 +84,17 @@ void TestStreamAggregation() {
     const auto plan = bind();
     auto sample = batch({0, 1000, 2000, 299999, 300000, 300000}, {"a", "a", "b", "a", "a", "a"},
                         {10, 20, std::nullopt, std::nullopt, 7, 5}, {0, 0, 1, 1, 0, 1});
-    auto finite = Run(select + "dataframe.requests" + where + "unix_ms" + width, sample).ValueOrDie();
+    auto finite = Run(select + "dataframe.requests" + where + "unix_ms" + width, sample.rows).ValueOrDie();
+    auto slice = [&](int offset, int count) {
+        return WindowBatch{sample.rows->Slice(offset, count),
+                           std::static_pointer_cast<arrow::Int32Array>(sample.partitions->Slice(offset, count))};
+    };
     StreamAggregation stream(plan, partitions, {}, deliver, running);
-    assert(stream.Process(sample->Slice(0, 2)).ok());
+    assert(stream.Process(slice(0, 2)).ok());
     assert(!stream.Progress().watermark_ms && stream.Progress().partitions_without_progress == 1);
-    assert(stream.Process(sample->Slice(2, 3)).ok());
+    assert(stream.Process(slice(2, 3)).ok());
     assert(results.empty() && stream.Progress().watermark_ms == 299999 && stream.Progress().active_groups == 3);
-    assert(stream.Process(sample->Slice(5, 1)).ok());
+    assert(stream.Process(slice(5, 1)).ok());
     assert(stream.Progress().watermark_ms == 300000 && stream.Progress().closed_rows == 2 &&
            stream.Progress().active_groups == 1);
     assert(results.size() == 1 && results[0]->num_rows() == 2 && stream.Stop().ok());
@@ -134,6 +140,11 @@ void TestStreamAggregation() {
     StreamAggregation partial(plan, partitions, {}, [](const Batch&) { return WindowReceipt{1, false}; }, running);
     assert(!partial.Process(sample).ok());
     assert(partial.Progress().closed_rows == 1 && partial.Progress().active_groups == 2);
+    for (const auto& invalid :
+         {batch({0}, {"a"}, {1}, {}), batch({0}, {"a"}, {1}, {std::nullopt}), batch({0}, {"a"}, {-1}, {2})}) {
+        StreamAggregation unassigned(plan, partitions, {}, deliver, running);
+        assert(unassigned.Process(invalid).IsInvalid() && !unassigned.Progress().watermark_ms);
+    }
     StreamAggregation cancelled(plan, partitions, {}, deliver, [] { return true; });
     assert(cancelled.Process(sample).IsCancelled() && !cancelled.Progress().active_groups);
 }
@@ -265,7 +276,7 @@ void TestSqlAggregation() {
             assert(source.error.empty() && !source.aggregation && source.DatabaseQuery() == select + "requests");
         }
         parse(projected + " FROM " + channel + "requests" + window);
-        assert(!plan.query->streaming && plan.query->width_ms == 300000);
+        assert(!plan.query->explicit_delay && plan.query->width_ms == 300000);
         assert(!parser.Parse(projected + " FROM " + channel + "requests" + window + " HAVING 1=1").error.empty());
     }
     auto chain = parse(
@@ -278,23 +289,25 @@ void TestSqlAggregation() {
            chain.stage_filters[0].filter_text == "mean>2");
     for (const auto& source : {"dataframe.r", "sqlite.work.r"}) {
         auto finite = parse(projected + " FROM " + source + window + " USING builtin.passthrough");
-        assert(finite.HasOperator() && !finite.aggregation->streaming && plan.query->width_ms == 300000);
+        assert(finite.HasOperator() && !finite.aggregation->explicit_delay && plan.query->width_ms == 300000);
     }
     parse("SELECT count(*) AS n FROM dataframe.r USING builtin.passthrough");
     const auto stream = projected + " FROM kafka.requests" + window;
     const std::string sink = " INTO kafka.results";
     parse(stream + sink);
-    assert(plan.query->streaming && plan.query->delay_ms == 0);
+    assert(!plan.query->explicit_delay && plan.query->delay_ms == 0);
     parse(stream + " WATERMARK DELAY INTERVAL 10 SECOND" + sink);
     assert(plan.query->delay_ms == 10000);
     parse(stream + " WATERMARK DELAY INTERVAL 2 HOUR" + sink);
     assert(plan.query->delay_ms == 7200000);
     parse(stream + " WATERMARK DELAY INTERVAL 0 MINUTE" + sink);
-    assert(plan.query->delay_ms == 0);
+    assert(plan.query->explicit_delay && plan.query->delay_ms == 0);
+    parse(projected + " FROM telemetry.requests" + window + " WATERMARK DELAY INTERVAL 2 SECOND INTO events.out");
+    assert(plan.query->explicit_delay && plan.query->delay_ms == 2000);
     for (const auto& bad : {"-1 SECOND", "1 DAY", "1.5 HOUR", "9223372036854775807 SECOND", "1 MINUTE EXTRA"})
         assert(!parser.Parse(stream + " WATERMARK DELAY INTERVAL " + bad + sink).error.empty());
     parse(projected + " FROM dataframe.requests" + window);
-    assert(!plan.query->streaming);
+    assert(!plan.query->explicit_delay);
     auto stmt = parse(projected +
                       ", app FROM dataframe.requests WHERE app != 'GROUP BY' AND (ms IS NULL OR ms>=0) GROUP BY app" +
                       window + " INTO dataframe.out");
@@ -319,17 +332,11 @@ void TestSqlAggregation() {
              "SELECT count(*) FROM dataframe.r" + window,
              "SELECT count(*) AS window_status, window_start, window_end FROM dataframe.r" + window,
              projected + " FROM dataframe.r WINDOW TUMBLING(ts, INTERVAL 5 MINUTE)",
-             projected + " FROM dataframe.r" + window + " USING builtin.passthrough INTO sqlite.work.r",
-             projected + " FROM dataframe.r" + window + " WATERMARK DELAY INTERVAL 1 SECOND",
              projected + " FROM dataframe.r WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 0 MINUTE)",
              projected + " FROM sqlite.work.r WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 99999999999999999 HOUR)",
-             projected + " FROM kafka.logs" + window,
-             stream + " INTO dataframe.out",
              "SELECT count(*) FROM kafka.logs" + sink,
              "SELECT app,count(*) FROM kafka.logs GROUP BY app" + sink,
              projected + " FROM kafka.logs WINDOW TUMBLING(ts,INTERVAL 1 SECOND)" + sink,
-             projected + " FROM dataframe.r" + window + sink,
-             stream + " USING builtin.passthrough" + sink,
              "SELECT count(*) FROM dataframe.r GROUP BY broken",
              "SELECT count(*) FROM dataframe.r INTO mysql.work.out"}) {
         auto bad = parser.Parse(sql);

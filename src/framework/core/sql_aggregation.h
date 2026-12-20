@@ -16,6 +16,7 @@ class RecordBatch;
 }  // namespace arrow
 
 namespace flowsql {
+struct WindowBatch;
 struct BoundFilterExpr;
 struct FilterExpr;
 
@@ -33,7 +34,7 @@ struct AggregateQuery {
     std::string time_field;
     std::string unit;
     int64_t width_ms = 0;
-    bool streaming = false;
+    bool explicit_delay = false;
     int64_t delay_ms = 0;
     std::shared_ptr<FilterExpr> filter;
 };
@@ -76,7 +77,7 @@ class StreamAggregation {
     StreamAggregation(AggregatePlan plan, const std::vector<int32_t>& partitions, WindowLimits limits,
                       DeliverWindows deliver, std::function<bool()> interrupted);
     ~StreamAggregation();
-    arrow::Status Process(const std::shared_ptr<arrow::RecordBatch>& batch);
+    arrow::Status Process(const WindowBatch& batch);
     arrow::Status Stop();
     WindowProgress Progress() const;
 

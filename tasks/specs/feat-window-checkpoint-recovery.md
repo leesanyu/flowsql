@@ -1,6 +1,6 @@
 # Feature · 活动窗口检查点恢复
 
-标识 `window-checkpoint-recovery`，P2，`[ ]` 待办。前置为[实时窗口通用化](feat-stream-window-core.md)。沿用[长期任务恢复](../archive/feat-durable-task-recovery.md)的停止意愿和互斥保证。
+标识 `window-checkpoint-recovery`，P2，`[ ]` 待办。前置为[实时窗口通用化](../archive/feat-stream-window-core.md)。沿用[长期任务恢复](../archive/feat-durable-task-recovery.md)的停止意愿和互斥保证。
 
 ## Non-Goals
 

@@ -127,8 +127,7 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
     if (sources.has_block_source && sources.channels.size() != 1) return fail("块式输入只支持单一来源");
     if (native && stmt.channel_prefixes.empty()) return fail("数据库查询必须指定表");
     if (native) Set(*plan, "query_mode", "native_sql", a);
-    if (stmt.aggregation)
-        Set(*plan, "query_mode", stmt.aggregation->streaming ? "stream_window" : "finite_aggregation", a);
+    if (stmt.aggregation) Set(*plan, "query_mode", sources.window_sink ? "stream_window" : "finite_aggregation", a);
     std::string dialect, destination, relation;
     const bool direct = native && !stmt.HasOperator() && !IsDataframeRefName(stmt.dest) &&
                         ParseDatabaseDestination(stmt.dest, &dialect, &destination, &relation) && !relation.empty();

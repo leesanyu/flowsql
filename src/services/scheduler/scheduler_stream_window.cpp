@@ -7,6 +7,7 @@
 #include <framework/interfaces/iblock_stream_schema.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <set>
 
 namespace flowsql::scheduler {
 int StreamWindowExecution::Fail(int rc, const char* reason, const char* phase) {
@@ -18,22 +19,21 @@ int StreamWindowExecution::Fail(int rc, const char* reason, const char* phase) {
 int StreamWindowExecution::Open(const std::shared_ptr<const AggregateQuery>& query, IBlockStreamChannel* reader,
                                 IResultSinkWriter* writer, BlockTransformRunControl* control) {
     if (!control) return Fail(EINVAL, "ASYNC_EXECUTION_REQUIRED", "request");
-    owner = dynamic_cast<IKafkaWindowSource*>(reader);
+    owner = dynamic_cast<IWindowSource*>(reader);
     acknowledger = dynamic_cast<IBlockStreamAcknowledgement*>(reader);
     auto* schema = dynamic_cast<IBlockStreamSchema*>(reader);
     if (!owner || !acknowledger || !schema) return Fail(ENOTSUP, "WINDOW_SOURCE_UNSUPPORTED", "source_resolve");
     std::string reason;
-    if (!BindAggregation(query, schema->ArrowSchema(), &plan, &reason))
+    auto input = schema->ArrowSchema();
+    if (!input || !BindAggregation(query, input, &plan, &reason))
         return Fail(EINVAL, "WINDOW_BIND_FAILED", "aggregate_bind");
-    auto* sink = dynamic_cast<IKafkaWindowSink*>(writer);
-    if (!sink) return Fail(ENOTSUP, "WINDOW_EVENT_SINK_REQUIRED", "sink_resolve");
     int rc = writer->Open(plan.output);
     if (rc) return Fail(rc, "WINDOW_SINK_OPEN_FAILED", "sink_open");
-    KafkaWindowTarget target;
-    if (sink->WindowTarget(&target)) return Fail(ENOTSUP, "WINDOW_EVENT_SINK_REQUIRED", "sink_resolve");
-    rc = owner->AcquireWindows(target, &binding);
+    rc = owner->AcquireWindows(*writer, &binding);
+    if (rc == ENOTSUP) return Fail(rc, "WINDOW_EVENT_SINK_REQUIRED", "sink_resolve");
     if (rc == ELOOP) return Fail(rc, "WINDOW_SAME_TOPIC", "source_resolve");
-    if (rc || binding.partitions.empty())
+    if (rc || binding.partitions.empty() || binding.ownership.empty() ||
+        std::set<int32_t>(binding.partitions.begin(), binding.partitions.end()).size() != binding.partitions.size())
         return Fail(rc ? rc : EPROTO, "WINDOW_ASSIGNMENT_FAILED", "source_assignment");
     return 0;
 }
@@ -56,6 +56,10 @@ std::string StreamWindowExecution::Summary() const {
     count("partition_count", binding.partitions.size());
     count("partitions_without_progress", progress.partitions_without_progress);
     count("active_groups", progress.active_groups);
+    count("state_bytes", progress.state_bytes);
+    count("source_batches", source_batches);
+    count("acknowledged_batches", acknowledged_batches);
+    count("unacknowledged_rows", unacknowledged_rows);
     count("closed_rows", progress.closed_rows);
     count("stopped_rows", progress.stopped_rows);
     count("max_groups", limits.max_groups);
@@ -75,22 +79,39 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
     auto cancelled = [&] { return control->cancel_requested.load(); };
     auto cancel = [&] { return Fail(ECANCELED, "CANCELLED", "cancel"); };
     auto assignment = [&] {
-        const int rc = owner->CheckAssignment();
+        const int rc = owner->CheckAssignment(binding.ownership);
         return rc ? Fail(rc, "WINDOW_ASSIGNMENT_LOST", "source_assignment") : 0;
     };
     auto deliver = [&](const std::shared_ptr<arrow::RecordBatch>& batch) -> WindowReceipt {
         if (cancelled() || assignment() || cancelled()) return {0, false};
-        const auto before = writer->Report().confirmed_rows;
+        const auto before = writer->Report();
         int rc;
         try {
             rc = writer->Write(batch);
         } catch (const std::exception&) {
             rc = Fail(EIO, "WINDOW_DELIVERY_FAILED", "sink_deliver");
         }
-        const auto after = writer->Report().confirmed_rows;
-        return {static_cast<int64_t>(after - before), rc == 0};
+        const auto after = writer->Report();
+        const auto size = static_cast<uint64_t>(batch->num_rows());
+        const auto confirmed = after.confirmed_rows - before.confirmed_rows;
+        const auto unknown = after.unknown_rows - before.unknown_rows;
+        const auto unsent = after.not_sent_rows - before.not_sent_rows;
+        if (confirmed > size || unknown > size - confirmed || unsent > size - confirmed - unknown ||
+            (!rc && after.input_rows - before.input_rows != size)) {
+            Fail(EPROTO, "WINDOW_RECEIPT_INVALID", "sink_deliver");
+            return {0, false};
+        }
+        return {static_cast<int64_t>(confirmed), rc == 0 && confirmed == size};
     };
-    StreamAggregation windows(plan, binding.partitions, limits, deliver, cancelled);
+    StreamAggregation windows(
+        plan, binding.partitions, limits,
+        [&](const auto& batch) {
+            // Publish the pending source block before a synchronous writer can stall.
+            progress = windows.Progress();
+            publish();
+            return deliver(batch);
+        },
+        cancelled);
     auto update = [&] {
         progress = windows.Progress();
         publish();
@@ -120,18 +141,29 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
             if (event.err == ESTALE) return Fail(ESTALE, "WINDOW_ASSIGNMENT_LOST", "source_assignment");
             return Fail(EIO, "WINDOW_READ_FAILED", "source_read");
         }
+        ++source_batches;
+        unacknowledged_rows = event.batch->num_rows();
         // The acquired block must be released once, including on plugin exceptions.
         int rc;
         bool committing = false;
         try {
-            rc = computed(windows.Process(event.batch));
+            WindowBatch batch{event.batch, {}};
+            rc = owner->WindowPartitions(event.batch, &batch.partitions);
+            if (rc)
+                rc = Fail(rc, "WINDOW_ASSIGNMENT_LOST", "source_assignment");
+            else
+                rc = computed(windows.Process(batch));
             if (!rc) rc = assignment();
             if (cancelled()) rc = cancel();
             if (!rc) {
                 committing = true;
                 const int ack = acknowledger->AcknowledgeBlock(event.batch);
-                if (ack)
+                if (ack) {
                     rc = Fail(ack, ack == ETIMEDOUT ? "WINDOW_COMMIT_UNKNOWN" : "WINDOW_COMMIT_FAILED", "source_ack");
+                } else {
+                    ++acknowledged_batches;
+                    unacknowledged_rows = 0;
+                }
             }
         } catch (const std::exception&) {
             progress = windows.Progress();

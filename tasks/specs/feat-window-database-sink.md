@@ -1,6 +1,6 @@
 # Feature · 实时窗口直接写库
 
-标识 `window-database-sink`，P2，`[ ]` 待办。前置为[实时窗口通用化](feat-stream-window-core.md)。
+标识 `window-database-sink`，P2，`[ ]` 待办。前置为[实时窗口通用化](../archive/feat-stream-window-core.md)。
 
 ## Non-Goals
 

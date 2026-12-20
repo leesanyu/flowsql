@@ -8,8 +8,8 @@
 #include <framework/interfaces/iblock_stream_reader.h>
 #include <framework/interfaces/ichannel_dataset_descriptor.h>
 #include <framework/interfaces/ipacket_sink.h>
-#include <framework/interfaces/iresult_sink.h>
 #include <framework/interfaces/irouter_handle.h>
+#include <framework/interfaces/istream_window.h>
 #include <memory>
 #include <set>
 #include "kafka_client.h"
@@ -22,7 +22,7 @@ class Plugin final : public IPlugin,
                      public IBlockStreamFactory,
                      public IBlockStreamReaderFactory,
                      public IBlockStreamChannelDescriptor,
-                     public IResultSinkFactory,
+                     public IWindowSinkFactory,
                      public IPacketSinkFactory,
                      public IFilterDomainResolver,
                      public IChannelDatasetDescriptor {
@@ -36,6 +36,7 @@ class Plugin final : public IPlugin,
     void ReleaseSession(IKafkaClientSession* session) override;
     void EnumRoutes(std::function<void(const RouteItem&)> callback) override;
     ~Plugin() override { Unload(); }
+    bool SupportsWindowTarget(const std::string& target) override;
     int CreateWriter(const ResultSinkContext&, std::unique_ptr<IResultSinkWriter>*) override;
     int CreateWriter(const PacketSinkContext&, std::unique_ptr<IPacketSinkWriter>*) override;
     int DescribeChannel(const char* name, KafkaChannelDescription* description) override;

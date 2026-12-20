@@ -1166,7 +1166,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             return error::CONFLICT;
         }
     }
-    const bool stream_window = stmt.aggregation && stmt.aggregation->streaming;
+    const bool stream_window = source_resolved.window_sink != nullptr;
     if (stream_window && !SchedulerBatchRuntime::CurrentControl()) {
         rsp = BuildExecutionErrorJson("ASYNC_EXECUTION_REQUIRED", "ASYNC_EXECUTION_REQUIRED", "request");
         return error::BAD_REQUEST;
@@ -1261,12 +1261,12 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             return reader_rc == EEXIST ? error::CONFLICT : error::INTERNAL_ERROR;
         }
     }
-    if (stmt.dest.rfind("kafka.", 0) == 0) {
+    if (stream_window || stmt.dest.rfind("kafka.", 0) == 0) {
         if (input_channels.size() != 1) {
             rsp = BuildExecutionErrorJson("SINK_SOURCE_UNSUPPORTED", "SINK_SOURCE_UNSUPPORTED", "sink_resolve");
             return error::BAD_REQUEST;
         }
-        return ExecuteResultSink(input_channels.front(), stmt, block_source_residual, rsp);
+        return ExecuteResultSink(input_channels.front(), stmt, block_source_residual, source_resolved.window_sink, rsp);
     }
     std::string input_database_category, input_database_name, input_database_relation;
     const bool database_block_candidate =

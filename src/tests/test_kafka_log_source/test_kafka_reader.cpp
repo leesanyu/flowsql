@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 #include <channels/kafka/kafka_plugin.h>
 #include <channels/kafka/kafka_reader.h>
+#include <channels/kafka/kafka_writer.h>
 #include <librdkafka/rdkafka_mock.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -211,16 +212,19 @@ int main() {
         assert(client->AcquireWindows({"results", ""}, &partitions) == 0);
         assert(partitions == std::vector<int32_t>({0, 1}));
         assert(client->CheckAssignment() == 0);
-        assert(reader.CheckAssignment() == EINVAL);
+        assert(reader.CheckAssignment("absent") == EINVAL);
         auto event = Read(reader);
         assert(reader.AcknowledgeBlock(event.batch) == 0 && reader.ReleaseBlock(event.batch) == 0);
     }
     {
         auto client = Session(brokers, "loop");
         StructuredReader reader("loop", Config(), client);
-        KafkaWindowBinding binding;
+        WindowBinding binding;
+        auto sink =
+            ParseSinkConfig(Parse(R"({"encoding":"json","entity":"evt","schema_version":1,"record_kind":"event"})"));
+        ResultWriter writer(sink, {1, "kafka.loop", "loop"}, client);
         assert(reader.Open() == 0);
-        assert(reader.AcquireWindows({"events", client->ClusterId()}, &binding) == ELOOP);
+        assert(reader.AcquireWindows(writer, &binding) == ELOOP);
     }
     int32_t replay_partition = -1;
     {

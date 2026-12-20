@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 #pragma once
 #include <framework/interfaces/ikafka_recovery.h>
-#include <framework/interfaces/ikafka_window.h>
+#include "kafka_window.h"
 
 #include <framework/interfaces/ikafka_consumer_session.h>
 #include <framework/interfaces/ikafka_producer_session.h>
@@ -48,7 +48,7 @@ class Client final : public IKafkaClientSession,
     std::string ClusterId() const;
     int AcquireWindows(const KafkaWindowTarget& target, std::vector<int32_t>* partitions);
     int CheckAssignment();
-    int CheckDedicatedGroup();
+    int CheckDedicatedGroup(std::string* owner);
     int VerifyCommitted(const std::vector<KafkaOffset>& positions) override;
     int Resume(const std::vector<KafkaOffset>& positions);
     int StartConsumer(const char* reset, uint32_t max_message_bytes) override;

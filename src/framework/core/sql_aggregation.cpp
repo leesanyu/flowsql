@@ -8,6 +8,7 @@
 
 #include <arrow/api.h>
 #include <arrow/util/byte_size.h>
+#include <framework/interfaces/istream_window.h>
 #include <cmath>
 #include <map>
 #include <set>
@@ -403,19 +404,20 @@ struct StreamAggregation::State {
         }
         return arrow::Status::OK();
     }
-    arrow::Status Process(const std::shared_ptr<arrow::RecordBatch>& batch) {
-        auto ids = batch->GetColumnByName("__kafka_partition");
-        if (!ids || ids->type_id() != arrow::Type::INT32 || ids->null_count())
+    arrow::Status Process(const WindowBatch& input) {
+        const auto& batch = input.rows;
+        const auto& ids = input.partitions;
+        if (!ids || ids->length() != batch->num_rows() || ids->null_count())
             return arrow::Status::Invalid("window_partition: missing partition");
-        const auto& partitions = static_cast<const arrow::Int32Array&>(*ids);
+        // Ownership covers the entire block, including filtered rows that will be acknowledged.
+        for (int64_t row = 0; row < ids->length(); ++row)
+            if (!progress.count(ids->Value(row))) return arrow::Status::Invalid("window_partition: outside assignment");
         return table.Process(batch, [&](int64_t row, int64_t start, Wide nanos) -> arrow::Status {
-            auto it = progress.find(partitions.Value(row));
-            if (it == progress.end()) return arrow::Status::Invalid("window_partition: outside assignment");
             if (Closed(start)) return arrow::Status::Invalid("window_late: window already closed");
             auto added = table.Add(batch, row, start);
             summary.active_groups = table.groups.size();
             ARROW_RETURN_NOT_OK(added);
-            auto& previous = it->second;
+            auto& previous = progress.at(ids->Value(row));
             if (previous && nanos <= *previous) return arrow::Status::OK();
             if (previous)
                 maxima.erase(maxima.find(*previous));
@@ -439,9 +441,7 @@ StreamAggregation::StreamAggregation(AggregatePlan plan, const std::vector<int32
     : state_(std::make_unique<State>(std::move(plan), partitions, limits, std::move(deliver), std::move(interrupted))) {
 }
 StreamAggregation::~StreamAggregation() = default;
-arrow::Status StreamAggregation::Process(const std::shared_ptr<arrow::RecordBatch>& batch) {
-    return state_->Process(batch);
-}
+arrow::Status StreamAggregation::Process(const WindowBatch& batch) { return state_->Process(batch); }
 arrow::Status StreamAggregation::Stop() { return state_->Flush(true); }
 WindowProgress StreamAggregation::Progress() const {
     auto result = state_->summary;

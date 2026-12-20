@@ -1,6 +1,6 @@
 # Feature · 窗口后算子组合
 
-标识 `stream-window-pipeline`，P2，`[ ]` 待办。前置为[实时窗口通用化](feat-stream-window-core.md)。
+标识 `stream-window-pipeline`，P2，`[ ]` 待办。前置为[实时窗口通用化](../archive/feat-stream-window-core.md)。
 
 ## Non-Goals
 

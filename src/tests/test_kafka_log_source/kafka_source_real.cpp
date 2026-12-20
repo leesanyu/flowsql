@@ -595,6 +595,10 @@ void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const s
     Check(first["result"]["window"]["watermark_ms"].GetInt64() == 300000 &&
               first["result"]["window"]["active_groups"].GetInt() == 1,
           "window_sealed");
+    const auto& progress = first["result"]["window"];
+    Check(progress["source_batches"].GetUint64() == 6 && progress["acknowledged_batches"].GetUint64() == 6 &&
+              progress["unacknowledged_rows"].GetUint64() == 0,
+          "window_source_receipts");
     Check(ReadWindows(servers, output, group + "audit").size() == 2, "window_before_stop");
     auto stopped = close(task);
     Check(stopped["rows_affected"].GetInt64() == 3 && stopped["result"]["window"]["stopped_rows"].GetInt() == 1 &&
@@ -663,6 +667,10 @@ void Windows(Runtime& runtime, Broker& broker, const std::string& topic, const s
     Check(failed["error_stage"] == "sink_encode" && failed["result"]["publication"]["not_sent_rows"].GetInt64() == 2 &&
               !failed["rows_affected"].GetInt64(),
           "window_write_failure");
+    const auto& failure = failed["result"]["window"];
+    Check(failure["source_batches"].GetUint64() == failure["acknowledged_batches"].GetUint64() + 1 &&
+              failure["unacknowledged_rows"].GetUint64() == 1,
+          "window_unconfirmed_block");
     Check(broker.Committed(topic, group + "failure", 0) < 3 || broker.Committed(topic, group + "failure", 1) < 3,
           "window_failed_offset");
     Check(ReadWindows(servers, output, group + "audit").size() == 8, "window_replay_visible");

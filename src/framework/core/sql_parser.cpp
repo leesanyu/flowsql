@@ -366,14 +366,11 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
     const auto& source = stmt->sources.front();
     const bool db = HasDatabaseReferenceShape(source);
     const bool dataframe = source.rfind("dataframe.", 0) == 0;
-    const bool kafka = source.rfind("kafka.", 0) == 0;
     const bool df_output = stmt->dest.empty() || stmt->dest.rfind("dataframe.", 0) == 0;
     auto fail = [&](const std::string& msg) { stmt->error = "aggregate_parse: " + msg; };
     // Only an explicit FlowSQL window opts a database SELECT into the shared aggregate grammar.
-    if (db && !dataframe && !kafka && !clauses.tumbling) return;
-    if (watermark && !kafka && window) return fail("WATERMARK is unavailable on finite inputs");
-    if (kafka && !window && (watermark || group)) return fail("Kafka aggregation requires WINDOW TUMBLING");
-    if (!kafka && !window && (stmt->HasOperator() || !df_output || stmt->sources.size() != 1) && !dataframe) return;
+    if (db && !dataframe && !clauses.tumbling) return;
+    if (!dataframe && !window && watermark) return fail("WATERMARK requires WINDOW TUMBLING");
     if (native && !window && !dataframe) return;
     auto query = std::make_shared<AggregateQuery>();
     static const std::unordered_map<std::string, AggregateKind> functions = {{"COUNT", AggregateKind::Count},
@@ -418,12 +415,9 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
         if (dataframe && native) return fail("unsupported DataFrame projection or clause");
         return;
     }
-    if (kafka && !window) return fail("Kafka aggregation requires WINDOW TUMBLING");
-    if (!window && !dataframe && (expression || !aggregate)) return;
-    query->streaming = kafka;
-    const bool valid_io = kafka ? source.size() > 6 && stmt->dest.rfind("kafka.", 0) == 0 && stmt->dest.size() > 6
-                                : (db || dataframe) && df_output;
-    if (!aggregate || expression || native || (kafka && stmt->HasOperator()) || !valid_io || stmt->sources.size() != 1)
+    if (!dataframe && !window && !aggregate) return;
+    if (!dataframe && !window) return fail("continuous aggregation requires WINDOW TUMBLING");
+    if (!aggregate || expression || native || (!window && !df_output) || stmt->sources.size() != 1)
         return fail("unsupported aggregation source, projection, clause or destination");
     const char* first = std::min(group ? group : end, window ? window : end);
     pos_ = begin;
@@ -490,7 +484,8 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
             return true;
         };
         if (!take(',') || !interval(1, &query->width_ms) || !take(')')) return fail("invalid window interval");
-        if (kafka && MatchKeyword("WATERMARK") && (!MatchKeyword("DELAY") || !interval(0, &query->delay_ms)))
+        query->explicit_delay = MatchKeyword("WATERMARK");
+        if (query->explicit_delay && (!MatchKeyword("DELAY") || !interval(0, &query->delay_ms)))
             return fail("invalid WATERMARK DELAY interval");
     }
     SkipWhitespace();

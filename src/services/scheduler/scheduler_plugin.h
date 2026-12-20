@@ -196,7 +196,7 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
         std::string* contract_checks = nullptr);
 
     int32_t ExecuteResultSink(IChannel*, const SqlStatement&, const std::shared_ptr<const BoundFilterExpr>&,
-                              std::string&);
+                              IResultSinkFactory* window_sink, std::string&);
 
     // 执行路径
     int ExecuteTransfer(IChannel* source, IChannel* sink, const std::string& source_type, const std::string& sink_type,
@@ -281,6 +281,7 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
         bool has_stream_source = false;
         bool has_non_stream_source = false;
         bool has_block_source = false;
+        IResultSinkFactory* window_sink = nullptr;
     };
     static rapidjson::Document DatabaseLocator(const std::string& source);
     struct PreviewBinding {

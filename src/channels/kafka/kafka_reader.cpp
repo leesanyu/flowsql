@@ -27,18 +27,21 @@ int StructuredReader::Open() {
     if (!rc) opened_ = true;
     return rc;
 }
-int StructuredReader::AcquireWindows(const KafkaWindowTarget& target, KafkaWindowBinding* binding) {
+int StructuredReader::AcquireWindows(const IResultSinkWriter& writer, WindowBinding* binding) {
     auto* client = dynamic_cast<Client*>(session_.get());
     if (!client || !opened_ || outstanding_) return ENOTSUP;
+    KafkaWindowTarget target;
+    auto* sink = dynamic_cast<const IKafkaWindowSink*>(&writer);
+    if (sink && sink->WindowTarget(&target)) return ENOTSUP;
     int rc = client->AcquireWindows(target, &binding->partitions);
-    if (!rc) rc = client->CheckDedicatedGroup();
+    if (!rc) rc = client->CheckDedicatedGroup(&binding->ownership);
     if (rc) return rc;
     const auto& snapshot = session_->Snapshot();
     binding->commit_policy = config_.commit_policy;
     binding->offset_reset = config_.offset_reset;
     binding->channel_revision = snapshot.channel_revision;
     binding->connection_revision = snapshot.connection_revision;
-    windowed_ = true;
+    window_owner_ = binding->ownership;
     return 0;
 }
 int StructuredReader::Resume(const std::vector<KafkaOffset>& positions) {
@@ -46,8 +49,16 @@ int StructuredReader::Resume(const std::vector<KafkaOffset>& positions) {
     auto* client = dynamic_cast<Client*>(session_.get());
     return client ? client->Resume(positions) : ENOTSUP;
 }
-int StructuredReader::CheckAssignment() {
-    return windowed_ ? static_cast<Client*>(session_.get())->CheckAssignment() : EINVAL;
+int StructuredReader::CheckAssignment(const std::string& ownership) {
+    if (window_owner_.empty()) return EINVAL;
+    if (ownership != window_owner_) return ESTALE;
+    return static_cast<Client*>(session_.get())->CheckAssignment();
+}
+int StructuredReader::WindowPartitions(const std::shared_ptr<arrow::RecordBatch>& block,
+                                       std::shared_ptr<arrow::Int32Array>* partitions) {
+    if (!block || block != outstanding_ || window_owner_.empty()) return EINVAL;
+    *partitions = std::static_pointer_cast<arrow::Int32Array>(block->GetColumnByName("__kafka_partition"));
+    return 0;
 }
 int StructuredReader::Close() {
     Cancel();
@@ -113,10 +124,14 @@ int StructuredReader::ReleaseBlock(const std::shared_ptr<arrow::RecordBatch>& bl
     return 0;
 }
 namespace {
-class Definition final : public IBlockStreamChannel, public IBlockStreamSchema {
+class Definition final : public IBlockStreamChannel, public IBlockStreamSchema, public IWindowSourceDefinition {
  public:
-    Definition(std::string name, std::shared_ptr<arrow::Schema> schema)
-        : name_(std::move(name)), schema_(schema->ToString(true)), arrow_schema_(std::move(schema)) {}
+    Definition(std::string name, std::shared_ptr<arrow::Schema> schema, bool structured)
+        : name_(std::move(name)),
+          schema_(schema->ToString(true)),
+          arrow_schema_(std::move(schema)),
+          structured_(structured) {}
+    bool SupportsPartitionedWindows() const override { return structured_; }
     const char* Category() override { return "kafka"; }
     const char* Name() override { return name_.c_str(); }
     const char* Type() override { return ChannelType::kBlockStream; }
@@ -134,6 +149,7 @@ class Definition final : public IBlockStreamChannel, public IBlockStreamSchema {
  private:
     std::string name_, schema_;
     std::shared_ptr<arrow::Schema> arrow_schema_;
+    bool structured_;
 };
 }  // namespace
 IBlockStreamChannel* Plugin::Get(const char* type, const char* name) {
@@ -152,7 +168,7 @@ IBlockStreamChannel* Plugin::Get(const char* type, const char* name) {
         const auto key = std::string(name) + ":" + std::to_string(row["revision"].GetUint64());
         std::lock_guard<std::mutex> lock(readers_mutex_);
         auto& definition = definitions_[key];
-        if (!definition) definition = std::make_unique<Definition>(name, schema);
+        if (!definition) definition = std::make_unique<Definition>(name, schema, kind == "structured");
         return definition.get();
     } catch (...) {
         return nullptr;

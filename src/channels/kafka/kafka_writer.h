@@ -2,11 +2,11 @@
 // Licensed under the MIT License.
 #pragma once
 #include <framework/interfaces/ikafka_connection_service.h>
-#include <framework/interfaces/ikafka_window.h>
 #include <framework/interfaces/iresult_sink.h>
 #include <atomic>
 #include <mutex>
 #include "kafka_result_codec.h"
+#include "kafka_window.h"
 namespace flowsql::channels::kafka {
 class ResultWriter final : public IResultSinkWriter, public IKafkaWindowSink {
  public:

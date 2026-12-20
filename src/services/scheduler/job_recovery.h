@@ -66,7 +66,6 @@ inline void DescribeBindings(IQuerier* q, const SqlStatement& stmt, Json& bindin
             if (reference == stmt.dest) Set(bindings, "output_database", Hash(Canonical(parsed)), a);
         });
     }
-    if (stmt.aggregation && stmt.aggregation->streaming) bindings.AddMember("active_window", true, a);
 }
 
 inline std::vector<KafkaOffset> Positions(const Value& evidence) {
