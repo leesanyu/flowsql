@@ -9,6 +9,7 @@
 #include <framework/interfaces/ichannel_dataset_descriptor.h>
 #include <framework/interfaces/idatabase_factory.h>
 #include <framework/interfaces/irouter_handle.h>
+#include <framework/interfaces/istream_window.h>
 
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@ namespace database {
 class __attribute__((visibility("default"))) DatabasePlugin : public IPlugin,
                                                               public IDatabaseFactory,
                                                               public IDatabaseChannelLeaseProvider,
+                                                              public IWindowSinkFactory,
                                                               public IChannelDatasetDescriptor,
                                                               public IRouterHandle {
  public:
@@ -45,6 +47,9 @@ class __attribute__((visibility("default"))) DatabasePlugin : public IPlugin,
                                   const char* config_json)> callback) override;
     int Release(const char* type, const char* name) override;
     const char* LastError() override;
+
+    bool SupportsWindowTarget(const std::string& target) override;
+    int CreateWriter(const ResultSinkContext& context, std::unique_ptr<IResultSinkWriter>* writer) override;
 
     // IDatabaseFactory 动态管理（Epic 6）
     int AddChannel(const char* config_str) override;

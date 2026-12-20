@@ -206,7 +206,7 @@ INTO dataframe.store_5min;
 
 ### 实时分区窗口
 
-要持续汇总事件，选择能独占全部分区、提供逐行分区信息的来源，在 `WINDOW TUMBLING (...)` 后指定 `INTO` 出口并异步执行。出口需要逐批返回交付结果。执行预览中的 `stream_window` 表示实时窗口。当前生产通道支持[结构化 Kafka 输入与事件输出](kafka.md#结构化流时间窗口)，不支持在窗口后接算子或直接写库。
+要持续汇总事件，选择能独占全部分区、提供逐行分区信息的来源，在 `WINDOW TUMBLING (...)` 后指定 `INTO` 出口并异步执行。出口需要逐批返回交付结果。执行预览中的 `stream_window` 表示实时窗口。[结构化 Kafka 输入](kafka.md#结构化流时间窗口)可发布到 Kafka 事件出口或[直接写入已有数据库表](#实时窗口直接写库)。持续窗口后不能接算子。
 
 同一分组跨分区合并。每个分区都出现通过过滤的事件后，最小的分区进度减去 `WATERMARK DELAY` 即为水位，省略延迟时按零计算。水位到达窗口右端时输出 `watermark`，右端点的记录计入下一窗。正常停止会排空尚未封闭的窗口并标为 `stopped`，取消不会补发。
 
@@ -221,7 +221,7 @@ INTO dataframe.store_5min;
 | `closed_rows`、`stopped_rows` | 按水位封窗和正常停止时分别确认的输出行数。 |
 | `acknowledged_offsets`、`pending_offsets` | 各分区最近处理成功和当前待确认的下一位置。Kafka 的 `commit_policy=none` 只记录处理进度，不提交位点。 |
 | `last_delivery` | 最近一次交付的窗口起止、状态、当时已读取的来源批次序号 `source_batch`、本次运行从 1 开始的输出起始行号 `first_row`、批次行数和已确认行数。尾窗排空不会另取来源批次。 |
-| `publication.confirmed_rows`、`not_sent_rows`、`unknown_rows` | 出口已确认、未发送和交付结果未知的行数。 |
+| `publication` 的四类计数 | `confirmed_rows` 已确认、`rolled_back_rows` 已发送且确认回滚、`not_sent_rows` 未发送、`unknown_rows` 结果未知。 |
 
 出口变慢时暂停取数。某一批输出只得到部分确认、分区归属变化或任务取消时，未完成的输入批次不会继续确认。已经写出的结果可能仍然可见。
 
@@ -243,6 +243,34 @@ INTO dataframe.store_5min;
 每批先记录处理意图，再交付封窗结果，持久化活动状态后才确认输入。即使本批没有输出也保存状态。若中断时处于 `candidate`，只有摘要、输出依据、任务修订、计算计划、通道、集群、消费组、完整分区及全部有效提交位点都匹配，才能在取得独占分配并复核实际起点后续算。
 
 看到「待核对」时，先根据 `recovery.reason` 检查持久目录、通道和消费组，再对照出口记录。无法核实的批次不会自动重发，也不会回退到更早代次或重置位点。手动新开运行前应评估缺失和重复风险。正常停止已交付的 `stopped` 尾窗不会重新打开。跨系统交付不保证端到端恰好一次。
+
+### 实时窗口直接写库
+
+要把每个应用的五分钟请求数写入数据库，先登记可写的数据库通道并在目标库中建表。以下是可在 SQLite 文件库、MySQL InnoDB 或 PostgreSQL 的 `public` 模式中使用的表结构。建表语句在数据库客户端执行。
+
+```sql
+CREATE TABLE app_5min (
+    app TEXT,
+    window_start BIGINT NOT NULL,
+    window_end BIGINT NOT NULL,
+    window_status TEXT NOT NULL,
+    n BIGINT NOT NULL
+);
+```
+
+假设结构化来源 `kafka.requests` 提供文本列 `app` 和 Unix 毫秒整数列 `ts`，SQLite 通道名为 `work`。在 FlowSQL 中异步提交以下查询。使用另外两种数据库时，分别改用 `mysql.work.app_5min` 或 `postgres.work.app_5min`。
+
+```sql
+SELECT app, window_start, window_end, window_status, COUNT(*) AS n
+FROM kafka.requests GROUP BY app
+WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE)
+INTO sqlite.work.app_5min;
+```
+
+- 使用三段表名。任务在订阅前按列名核对整张表，允许列顺序不同。缺列、多列、类型不匹配或可空输出对应非空列都会失败。可在 `result.publication.detail` 查看结构冲突。任务只追加行，不建表、改表或覆盖主键。
+- 窗口边界保持 UTC Unix 毫秒。计数和有符号整数用 `BIGINT`，SQLite 也可用 `INTEGER`。均值使用 SQLite `REAL`、MySQL `DOUBLE` 或 PostgreSQL `DOUBLE PRECISION`，允许 NULL。文本可用 `TEXT`，MySQL 长文本可用 `LONGTEXT`。无符号 64 位结果仅支持 MySQL `BIGINT UNSIGNED`。
+- 每个输出批次最多 256 个分组，一次只提交一个事务。核对 `result.publication.input_rows` 是否等于四类计数之和。一个窗口可能跨多个事务，单批提交或 `watermark`、`stopped` 标记都不能证明整桶已完整发布。
+- 提交结果未知时任务停止，不自动重投。若失败在 `source_ack`，数据库可能已提交，Kafka 位点仍待核对。重提前按最近窗口范围查询目标表，核对分组键和实际消费位点。两端没有共同事务，重放可能重复写入。
 
 ### 将汇总结果交给算子
 

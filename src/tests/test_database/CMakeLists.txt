@@ -143,3 +143,13 @@ set_target_properties(test_managed_orders PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${
 add_dependencies(test_managed_orders flowsql_database fixture_order_metadata)
 add_test(NAME test_managed_orders COMMAND $<TARGET_FILE:test_managed_orders>
     $<TARGET_FILE:flowsql_database> $<TARGET_FILE:fixture_order_metadata>)
+
+add_executable(test_window_database_sink test_window_database_sink.cpp
+    ${CMAKE_SOURCE_DIR}/services/database/window_sink.cpp
+    ${CMAKE_SOURCE_DIR}/services/scheduler/scheduler_stream_window.cpp)
+target_include_directories(test_window_database_sink PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(test_window_database_sink arrow rapidjson)
+target_compile_options(test_window_database_sink PRIVATE -UNDEBUG)
+target_link_libraries(test_window_database_sink flowsql_common flowsql_database)
+set_target_properties(test_window_database_sink PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
+add_test(NAME test_window_database_sink COMMAND $<TARGET_FILE:test_window_database_sink>)

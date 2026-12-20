@@ -88,6 +88,7 @@ struct Output final : IResultSinkWriter {
             if (in->fault == "inflight") in->control->Request(true);
             return EIO;
         }
+        if (in->fault == "extra_rollback") ++report.rolled_back_rows;
         if (in->fault == "overcount") ++report.confirmed_rows;
         if (in->fault == "unknown_success") ++report.unknown_rows;
         report.confirmed_rows += batch->num_rows();
@@ -148,7 +149,7 @@ void TestStreamWindow() {
     }
 
     for (std::string fault :
-         {"ok", "commit", "drain", "partial", "cancel", "inflight", "lost", "lost_after", "overcount",
+         {"ok", "commit", "drain", "partial", "cancel", "inflight", "lost", "lost_after", "overcount", "extra_rollback",
           "unknown_success", "late", "throw_ack", "throw_write", "restore", "full", "delivery_intent", "unpublished"}) {
         Input in;
         Output out;
@@ -207,7 +208,7 @@ void TestStreamWindow() {
             assert(run.pending_offsets.at(1) == 2);
         else
             assert(run.pending_offsets.empty());
-        if (fault == "overcount" || fault == "unknown_success")
+        if (fault == "overcount" || fault == "extra_rollback" || fault == "unknown_success")
             assert(!run.progress.closed_rows && run.code == "WINDOW_RECEIPT_INVALID");
         else
             assert(run.progress.stopped_rows + run.progress.closed_rows == out.report.confirmed_rows);

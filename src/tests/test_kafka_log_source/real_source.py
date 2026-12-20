@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--location', choices=('native', 'docker'), required=True)
     parser.add_argument('--config')
     parser.add_argument('--windows', action='store_true')
+    parser.add_argument('--database', action='store_true')
     args = parser.parse_args()
     config = Config(args.config)
     manifest = prepare_kafka(config, args.location)
@@ -43,7 +44,7 @@ def main():
         private_write(plan, json.dumps({'manifest': str(manifest), 'profile': profile,
             'topic': config.data['kafka']['topic'] + '_source_' + suffix,
             'group': config.data['kafka']['group'] + '_source_' + suffix,
-            'workspace': str(case), 'windows': args.windows}))
+            'workspace': str(case), 'windows': args.windows, 'database': args.database}))
         binary = REPO / 'build/output/kafka_source_real'
         command = runtime_command(config, [str(binary), str(plan)], location=args.location)
         try:

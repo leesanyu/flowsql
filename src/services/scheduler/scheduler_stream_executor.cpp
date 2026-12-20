@@ -1999,10 +1999,14 @@ std::string PublicationJson(const ResultSinkReport& r, const std::string& target
     w.Uint64(r.input_rows);
     w.Key("confirmed_rows");
     w.Uint64(r.confirmed_rows);
+    w.Key("rolled_back_rows");
+    w.Uint64(r.rolled_back_rows);
     w.Key("not_sent_rows");
     w.Uint64(r.not_sent_rows);
     w.Key("unknown_rows");
     w.Uint64(r.unknown_rows);
+    w.Key("detail");
+    w.String(r.detail.c_str());
     w.Key("binding");
     if (r.binding_json.empty()) {
         w.StartObject();
@@ -3060,7 +3064,8 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
                     out->window_sink = factory;
                     return -1;
                 });
-            if (!out->window_sink) return fail(error::BAD_REQUEST, "WINDOW_EVENT_SINK_REQUIRED");
+            if (!out->window_sink)
+                return fail(error::BAD_REQUEST, "实时窗口需要事件出口或支持事务的数据库表（类型.通道.表）");
         }
         if (source_type == ChannelType::kBlockStream) {
             if (ref.has_selector) {

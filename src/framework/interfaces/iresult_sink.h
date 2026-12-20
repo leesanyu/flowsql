@@ -18,7 +18,9 @@ struct ResultSinkContext {
 };
 struct ResultSinkReport {
     std::string publication_id, state, code, stage, binding_json;
-    uint64_t input_rows = 0, confirmed_rows = 0, not_sent_rows = 0, unknown_rows = 0;
+    // A completed write partitions all input rows into these four mutually exclusive outcomes.
+    uint64_t input_rows = 0, confirmed_rows = 0, rolled_back_rows = 0, not_sent_rows = 0, unknown_rows = 0;
+    std::string detail;
 };
 // Open/Write/Finish are serialized by the caller. Cancel/Report may run concurrently.
 interface IResultSinkWriter {

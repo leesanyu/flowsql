@@ -10,7 +10,7 @@ namespace flowsql::scheduler {
 struct DatabaseDelivery : ResultSinkReport {
     TransferLimits limits;
     TransferReadStats read;
-    uint64_t rolled_back_rows = 0, batches = 0, confirmed_batches = 0;
+    uint64_t batches = 0, confirmed_batches = 0;
     int64_t pending_peak = 0, driver_reservation = 0, accounted_peak = 0;
     int64_t write_peak = 0, snapshot_peak = 0, first_batch_us = -1, first_confirmation_us = -1;
     std::string confirmation, target;

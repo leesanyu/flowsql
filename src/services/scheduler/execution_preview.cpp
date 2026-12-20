@@ -285,7 +285,10 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
     }
     if (!stmt.dest.empty() && !IsDataframeRefName(stmt.dest) && !native)
         transfer(stmt.aggregation ? "summary" : stmt.HasOperator() ? "unknown" : "detail");
-    if (direct) {
+    if (sources.window_sink && ParseDatabaseDestination(stmt.dest, &dialect, &destination, &relation) &&
+        !relation.empty()) {
+        add("output", stmt.dest, "output", "batch", "订阅前校验已有表，按窗口批次事务追加，重放可能重复写入");
+    } else if (direct) {
         std::string reason = dialect == "clickhouse" ? "同步 INSERT 响应确认" : "按批事务提交确认";
         reason += stmt.transfer_summary ? "，仅摘要" : "，完整快照";
         add("output", stmt.dest, "output", "batch", reason + "，运行时校验表结构");

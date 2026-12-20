@@ -54,7 +54,7 @@ GROUP BY store;
 | 有哪些数据和算子可用？ | 查看通道结构、字段含义、单位、算子输入与参数，用 `DESC` 核对具体对象 | [通道与算子管理](docs/data-semantics.md) |
 | 各门店每五分钟有多少订单，平均金额是多少？ | 对 DataFrame 或 SQLite、MySQL、PostgreSQL、ClickHouse 单表做过滤、分组和固定时间窗口聚合，回看数据、图表和计算依据 | [SQL 查询与任务结果](docs/sql-workflow.md) |
 | 持续监控 SQL 如何在重启后继续运行？ | 保存为长期任务，按需开启重启自启和故障重试，核对各次运行的进度和缺口 | [长期任务](docs/durable-tasks.md) |
-| 怎样持续统计和发布事件？ | 处理 Kafka JSON 事件，按分区事件时间划分窗口，将汇总结果发布到 Kafka | [Kafka 接入与发布](docs/kafka.md) |
+| 怎样持续统计和发布事件？ | 处理 Kafka JSON 事件，按分区事件时间划分窗口，将汇总结果发布到 Kafka 或[直接写入数据库](docs/sql-workflow.md#实时窗口直接写库) | [Kafka 接入与发布](docs/kafka.md) |
 | 哪些字段相关，哪些样本异常？ | 交互绘图，或用 11 个内置 Python 算子做统计检验、降维、聚类、回归和异常识别，追查样本明细 | [数据探索与统计分析](docs/exploration.md) |
 | 当前指标偏离常态多少？ | 用 `explore.baseliner` 对比观测值与预期区间，查看偏离程度和后续时段预测 | [基线分析与预测](docs/baseliner.md) |
 | 如何核对异常原因并分享证据？ | 从问题或探索选区发起调查，关联授权来源，追问具体记录，导出带证据的 Markdown 或 PDF 报告 | [智能诊断、MCP 与报告](docs/diagnosis.md) |
@@ -97,7 +97,7 @@ GROUP BY store;
 | --- | --- | --- | --- |
 | [数据库普通聚合](docs/sql-workflow.md#选择聚合的计算位置) | 已登记的 SQLite、MySQL、PostgreSQL 或 ClickHouse | 源库计算汇总，结果可直接交给相容算子 | 单库执行，按该库的分组和数值规则计算 |
 | [DataFrame 聚合与固定窗口](docs/sql-workflow.md#有限数据聚合与时间窗口) | DataFrame，或显式指定固定窗口的数据库单表 | 本地计算，可 `INTO dataframe.<名称>` | 统一聚合使用一个来源。要继续调用算子，先发布汇总表 |
-| [Kafka 流窗口](docs/kafka.md#结构化流时间窗口) | 单个结构化 Kafka 来源 | Kafka `event` 目标 | 独占消费组并持有全部分区，按事件时间封窗 |
+| [Kafka 流窗口](docs/kafka.md#结构化流时间窗口) | 单个结构化 Kafka 来源 | Kafka `event` 目标或已有的 SQLite、MySQL InnoDB、PostgreSQL 表 | 独占消费组并持有全部分区，按事件时间封窗 |
 | [标准统计与探索](docs/exploration.md#标准统计与探索算子) | 符合输入要求的有限表 | 主表、附属表、计算依据和图表 | `THEN` 和 `INTO` 只传递主表 |
 | [离线网络分析](docs/npm.md#选择模块和结果) | PCAP 或 PCAPNG | DataFrame 或托管数据库 | 普通输出用 `observing` 选一个实体，托管目标保存所有启用实体 |
 | [持续网络分析](docs/npm.md#保存所有实体并查询) | 网卡或 Kafka 原始包 | SQLite、MySQL、PostgreSQL、ClickHouse 托管结果 | `npm.basic` 要求两段数据库目标，例如 `sqlite.npm` |

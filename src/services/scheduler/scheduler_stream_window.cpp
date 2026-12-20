@@ -155,8 +155,9 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
         const auto confirmed = after.confirmed_rows - before.confirmed_rows;
         const auto unknown = after.unknown_rows - before.unknown_rows;
         const auto unsent = after.not_sent_rows - before.not_sent_rows;
+        const auto rolled = after.rolled_back_rows - before.rolled_back_rows;
         if (confirmed > size || unknown > size - confirmed || unsent > size - confirmed - unknown ||
-            (!rc && after.input_rows - before.input_rows != size)) {
+            rolled > size - confirmed - unknown - unsent || (!rc && after.input_rows - before.input_rows != size)) {
             Fail(EPROTO, "WINDOW_RECEIPT_INVALID", "sink_deliver");
             return {0, false};
         }
