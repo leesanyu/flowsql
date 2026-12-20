@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 #include "task_result_store.h"
 
 #include <arrow/io/api.h>
@@ -279,6 +282,9 @@ int TaskResultStore::Publish(const TaskResultPublish& request, std::string* outp
 }
 int TaskResultStore::PublishResult(const TaskResultPublish& request, StagedResultSnapshot* staged, std::string* output,
                                    std::string* error) {
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    testing::Timer timer{testing::Probe().snapshot_ms};
+#endif
     std::lock_guard<std::mutex> lock(mutex_);
     output->clear();
     error->clear();
@@ -386,6 +392,10 @@ int TaskResultStore::PublishResult(const TaskResultPublish& request, StagedResul
         insert.Bind(7, encoded);
         insert.Bind(8, Hash(encoded));
         insert.Next();
+#ifdef FLOWSQL_AGGREGATE_PROBE
+        ++testing::Probe().snapshots;
+        testing::Probe().bytes += bytes;
+#endif
         *output = encoded;
         return 0;
     } catch (const std::exception& exception) {

@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 
 #include "job_recovery.h"
 #include "scheduler_plugin.h"
@@ -1973,6 +1976,9 @@ int ReadDatabaseSource(IDatabaseChannel* db, const SqlStatement& stmt, IDataFram
         if (error) *error = "native SELECT requires a database relation";
         return -1;
     }
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    ++testing::Probe().queries;
+#endif
     return ChannelAdapter::ReadToDataFrame(db, stmt.DatabaseQuery().c_str(), dst, error, ResultColumns(db, stmt));
 }
 
@@ -2601,7 +2607,7 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
     std::vector<Json> source_snapshots(inputs.size);
     std::vector<std::string> source_bindings(inputs.size);
     std::vector<Json> source_locators(inputs.size);
-    if (invocations.front().component.contract_state == "declared") {
+    if (!stmt.aggregation && invocations.front().component.contract_state == "declared") {
         for (size_t n = 0; n < inputs.size; ++n) {
             const auto name = n < stmt.sources.size() ? stmt.sources[n] : stmt.sources.front();
             if (name.compare(0, 10, "dataframe.") || std::string(inputs[n]->Type()) != ChannelType::kDataFrame)
@@ -2638,7 +2644,7 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
             stage_input_holder.clear();
             stage_input_holder.push_back(tmp_in.get());
             stage_inputs = Span<IChannel*>(stage_input_holder);
-        } else if (source_type == ChannelType::kDataFrame && !stmt.where_clause.empty()) {
+        } else if (!stmt.aggregation && source_type == ChannelType::kDataFrame && !stmt.where_clause.empty()) {
             auto* df_src = dynamic_cast<IDataFrameChannel*>(single);
             if (!df_src) return -1;
 
@@ -2687,6 +2693,13 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
                 DataFrame frame;
                 if (df->Read(&frame))
                     return fail_contract({"SOURCE_UNAVAILABLE", "cannot retain stage input snapshot", ""});
+#ifdef FLOWSQL_AGGREGATE_PROBE
+                if (i == 0) {
+                    auto& probe = testing::Probe();
+                    probe.rows = frame.RowCount();
+                    probe.shared = !probe.active && probe.output.lock() == frame.ToArrow();
+                }
+#endif
                 auto frozen = std::make_shared<DataFrameChannel>("_contract", std::to_string(++tmp_channel_seq_));
                 if (frozen->Open() || frozen->Write(&frame))
                     return fail_contract({"SOURCE_UNAVAILABLE", "cannot freeze stage input", ""});
@@ -2731,11 +2744,19 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
         context.AddMember("input_shapes", shapes, context.GetAllocator());
         Set(context, "contract_run_id", contract_run, context.GetAllocator());
         context.AddMember("contract_stage_index", static_cast<unsigned>(i), context.GetAllocator());
-        Set(context, "source", i == 0 ? stmt.sources.front() : "temporary", context.GetAllocator());
+        if (stmt.aggregation) context.AddMember("finite_aggregation", true, context.GetAllocator());
+        Set(context, "source", i == 0 && !stmt.aggregation ? stmt.sources.front() : "temporary",
+            context.GetAllocator());
         if (contracts::CheckInvocation(querier_, &invocation, dynamic_cast<IOperatorConfigAdapter*>(ops[i]), parameters,
                                        input_snapshots, context, &contract_error)) {
             if (invocation.check.IsObject())
                 checks.PushBack(Copy(invocation.check, checks.GetAllocator()), checks.GetAllocator());
+            if (stmt.aggregation) {
+                contract_error.message = "operator " + std::to_string(i + 1) + " " + ops[i]->Category() + "." +
+                                         ops[i]->Name() + ": " + contract_error.message;
+                if (invocation.check.IsObject() && invocation.check.HasMember("reasons"))
+                    contract_error.message += " " + Encode(invocation.check["reasons"]);
+            }
             return fail_contract(contract_error);
         }
         checks.PushBack(Copy(invocation.check, checks.GetAllocator()), checks.GetAllocator());
@@ -2774,13 +2795,20 @@ int SchedulerPlugin::ExecuteWithOperatorChain(
                     return run_control->cancel_requested.load() || run_control->stop_requested.load();
                 });
             }
+#ifdef FLOWSQL_AGGREGATE_PROBE
+            auto& probe = testing::Probe();
+            ++probe.operators;
+            testing::Timer timer{probe.work_ms};
+#endif
             return ops[i]->Work(execution_inputs, actual_sink);
         }();
         if (work_result != 0) {
             if (error && error->empty()) {
                 std::string op_error = ops[i]->LastError();
                 if (!op_error.empty()) {
-                    *error = op_error;
+                    *error = stmt.aggregation ? "operator " + std::to_string(i + 1) + " " + ops[i]->Category() + "." +
+                                                    ops[i]->Name() + ": " + op_error
+                                              : op_error;
                 } else {
                     *error = "operator " + ops[i]->Category() + "." + ops[i]->Name() + " execution failed";
                 }
@@ -3817,6 +3845,12 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
                                                    &ambiguous, &traversal);
         if (ambiguous || traversal != 0) {
             *err_rsp = BuildErrorJson("operator policy lookup failed");
+            return error::BAD_REQUEST;
+        }
+        if (provider && stmt.aggregation) {
+            *err_rsp = BuildExecutionErrorJson("aggregate requires a finite table operator: " +
+                                                   stmt.operators.front().category + "." + stmt.operators.front().name,
+                                               "CONTRACT_INCOMPATIBLE", "aggregate_bind");
             return error::BAD_REQUEST;
         }
         if (provider) {

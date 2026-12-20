@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 #include <arrow/io/api.h>
 #include <arrow/ipc/api.h>
 #include <framework/core/dataframe.h>
@@ -16,6 +19,8 @@
 #include <framework/interfaces/ioperator_registry.h>
 #include <framework/interfaces/iresult_sink.h>
 #include <framework/interfaces/irouter_handle.h>
+#include <framework/interfaces/ischeduler_control_service.h>
+#include <framework/interfaces/itask_result_store.h>
 #include <unistd.h>
 #include <atomic>
 #include <cassert>
@@ -63,12 +68,16 @@ class FailureFixture : public AnalysisFixture {
     int Work(IChannel*, IChannel*) override { return -1; }
     std::string LastError() override { return "controlled downstream failure"; }
 };
+std::weak_ptr<arrow::RecordBatch> cancelled_summary;
 std::atomic<bool> slow_started{false}, slow_released_by_probe{false};
 class CancellationFixture : public AnalysisFixture, public IOperatorCancellation {
  public:
     void SetCancellationProbe(std::function<bool()> probe) override { probe_ = std::move(probe); }
     std::string Name() override { return "slow"; }
-    int Work(IChannel*, IChannel*) override {
+    int Work(IChannel* input, IChannel*) override {
+        DataFrame frame;
+        assert(!dynamic_cast<IDataFrameChannel*>(input)->Read(&frame));
+        cancelled_summary = frame.ToArrow();
         slow_started = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while ((!probe_ || !probe_()) && std::chrono::steady_clock::now() < deadline)
@@ -160,7 +169,7 @@ void CheckInterruptedAggregation(PluginLoader* loader, IChannelRegistry* channel
     assert(input->Open() == 0 && input->Write(frame) == 0 && channels->Register("controlled", input) == 0);
     input->mode = ControlledAggregateInput::Mode::Fail;
     auto previous = channels->Get("totals");
-    const std::string sql = "SELECT SUM(x) FROM dataframe.controlled INTO dataframe.totals";
+    const std::string sql = "SELECT SUM(x) FROM dataframe.controlled USING builtin.passthrough INTO dataframe.totals";
     const auto failure = Call(loader, "/tasks/batch/execute", Object({{"sql_text", sql}, {"mode", "sync"}}));
     assert(Get(failure, "status") == "failed" && channels->Get("totals") == previous);
     assert(Encode(failure).find("aggregate_read") != std::string::npos);
@@ -301,6 +310,14 @@ void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
            !transform.created);
     auto managed = explain("SELECT * FROM kafka.requests USING fixture.declared INTO sqlite.sink");
     assert(managed["plans"][0]["stages"][2]["name"] == "sqlite.sink" && bindings.write_leases == 0);
+    const auto incompatible =
+        Call(loader, "/tasks/sql/analyze",
+             Object({{"sql_text",
+                      "EXPLAIN SELECT window_start,window_end,window_status,COUNT(*) AS n "
+                      "FROM sqlite.readonly.orders WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 1 SECOND) "
+                      "USING fixture.declared INTO dataframe.out"}}),
+             error::BAD_REQUEST);
+    assert(Get(incompatible, "error").find("fixture.declared") != std::string::npos && !transform.created);
     auto missing =
         Call(loader, "/tasks/sql/analyze",
              Object({{"sql_text", "EXPLAIN SELECT * FROM kafka.requests USING fixture.missing"}}), error::BAD_REQUEST);
@@ -315,19 +332,117 @@ void CheckPreviewIsolation(PluginLoader* loader, const std::string& root) {
     assert(bindings.source->queries == 0 && bindings.source->writes == 0 && bindings.write_leases == 0 &&
            bindings.polls == 0);
 }
+void CheckAggregateQuota(PluginLoader* loader, const std::string& root) {
+    const char* libraries[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH,
+                            SCHEDULER_PLUGIN_PATH};
+    const std::string query = "SELECT SUM(x) AS x, AVG(y) AS y FROM dataframe.source";
+    const std::string op = " USING resulttest.analysis";
+    uint64_t prefix = 0, total = 0;
+    for (int round = 0; round < 4; ++round) {
+        const auto quota = round == 0 ? 65536 : round == 1 ? total - 1 : round == 2 ? prefix - 1 : 1;
+        const auto path = root + "/quota" + std::to_string(round);
+        std::filesystem::create_directories(path + "/frames");
+        const auto config = "db_path=" + path + "/config.db";
+        const auto catalog = "data_dir=" + path + "/frames;operator_db_path=" + path + "/catalog.db";
+        const auto options = "result_dir=" + path + "/results;result_task_bytes=" + std::to_string(quota);
+        const char* settings[]{config.c_str(), nullptr, catalog.c_str(), options.c_str()};
+        Runtime runtime{loader};
+        assert(!loader->Load(".", libraries, settings, 4) && !loader->StartAll());
+        auto* channels = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));
+        auto* registry = static_cast<IOperatorRegistry*>(loader->First(IID_OPERATOR_REGISTRY));
+        auto* directory = static_cast<IOperatorCatalog*>(loader->First(IID_OPERATOR_CATALOG));
+        auto* scheduler = static_cast<ISchedulerControlService*>(loader->First(IID_SCHEDULER_CONTROL_SERVICE));
+        auto* store = static_cast<ITaskResultStore*>(loader->First(IID_TASK_RESULT_STORE));
+        assert(!registry->Register("resulttest.analysis", [] { return new AnalysisFixture; }));
+        assert(!directory->UpsertBatch({{"resulttest", "analysis", "cpp", "test", "analysis", "data"}}).failed_count);
+        assert(!directory->SetActive("resulttest", "analysis", true));
+        for (const auto* name : {"source", "target"}) {
+            auto frame = std::make_shared<DataFrameChannel>("dataframe", name);
+            DataFrame data;
+            data.SetSchema(
+                {{"x", DataType::INT64, 0, ""}, {"y", DataType::DOUBLE, 0, ""}, {"keycol", DataType::STRING, 0, ""}});
+            data.AppendRow({int64_t(2), 1.5, std::string("a")});
+            assert(!frame->Open() && !frame->Write(&data) && !channels->Register(name, frame));
+        }
+        const auto old = channels->Get("target");
+        auto run = [&](const std::string& id, const std::string& sql, bool success) {
+            std::string text;
+#ifdef FLOWSQL_AGGREGATE_PROBE
+            testing::Probe() = {};
+#endif
+            auto rc = scheduler->ExecuteBatch(Encode(Object({{"execution_id", id}, {"sql", sql}})).c_str(), &text);
+            if ((rc == 0) != success) std::cerr << sql << " quota=" << quota << " " << text << '\n';
+            assert((rc == 0) == success);
+            return task_results::Parse(text);
+        };
+        if (round == 1) {
+            run("first", query + " INTO dataframe.subtotal", true);
+            run("second", "SELECT * FROM dataframe.subtotal" + op + " INTO dataframe.split", true);
+        }
+        auto result = run("direct", query + op + " INTO dataframe.target", round == 0);
+        const auto& snapshots = result["results"];
+        assert(snapshots.Size() == static_cast<unsigned>(3 - round));
+        if (!round) {
+            for (const auto& snapshot : snapshots.GetArray()) {
+                auto id = Get(snapshot, "result_id");
+                std::string manifest;
+                assert(!store->Query(
+                    "describe", Encode(Object({{"execution_id", "direct"}, {"result_id", id}})).c_str(), &manifest));
+                auto description = task_results::Parse(manifest);
+                total += manifest.size();
+                for (const auto& data : description["datasets"].GetArray())
+                    total +=
+                        std::filesystem::file_size(path + "/results/" + id + "_" + Get(data, "dataset_id") + ".arrow");
+                if (snapshot["stage_index"].GetInt() == 1) {
+                    assert(description["datasets"].Size() == 3);
+                    prefix = total;
+                }
+            }
+#ifdef FLOWSQL_AGGREGATE_PROBE
+            assert(static_cast<uint64_t>(testing::Probe().bytes) == total);
+#endif
+        } else {
+            assert(channels->Get("target") == old);
+#ifdef FLOWSQL_AGGREGATE_PROBE
+            assert(testing::Probe().output.expired());
+            assert(testing::Probe().aggregates == 1 && testing::Probe().operators == (round == 3 ? 0 : 1));
+#endif
+            if (round < 3) {
+                assert(Get(result, "error_code") == "RESULT_CAPTURE_FAILED");
+                assert(Get(result, "error").find(round == 1 ? "sql.final" : "resulttest.analysis") !=
+                       std::string::npos);
+            } else {
+                assert(Get(result, "error").find("aggregate_budget: state") != std::string::npos);
+                auto empty = run("empty",
+                                 "SELECT keycol,COUNT(*) AS n FROM dataframe.source WHERE x<0 GROUP BY keycol" + op +
+                                     " INTO dataframe.absent",
+                                 false);
+                assert(Get(empty, "error").find("aggregate_budget: result") != std::string::npos &&
+                       !channels->Get("absent"));
+#ifdef FLOWSQL_AGGREGATE_PROBE
+                assert(testing::Probe().operators == 0 && testing::Probe().output.expired());
+#endif
+            }
+        }
+        registry->RemoveFactory("resulttest.analysis");
+    }
+}
+
 int main() {
     char directory[] = "/tmp/flowsql_result_execution_XXXXXX";
     assert(mkdtemp(directory));
     const std::string root = directory;
     auto* loader = PluginLoader::Single();
     CheckPreviewIsolation(loader, root);
+    CheckAggregateQuota(loader, root);
     std::filesystem::create_directories(root + "/frames");
     std::ofstream(root + "/frames/lazy.csv") << "name\nvalue\n";
     const char* libraries[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH,
                             SCHEDULER_PLUGIN_PATH,      TASK_PLUGIN_PATH,    DATABASE_PLUGIN_PATH};
     const auto semantics = "db_path=" + root + "/semantics.db";
     const auto catalog = "data_dir=" + root + "/frames;operator_db_path=" + root + "/catalog.db";
-    const auto scheduler = "batch_workers=2;stream_workers=1;result_dir=" + root + "/results";
+    const auto scheduler =
+        "batch_workers=2;stream_workers=1;result_task_bytes=67108864;result_dir=" + root + "/results";
     const auto task = "db_path=" + root + "/tasks.db";
     const auto database = "config_file=" + root + "/databases.yml";
     const char* options[]{semantics.c_str(), nullptr,      catalog.c_str(),
@@ -421,6 +536,20 @@ int main() {
         assert(Get(invalid, "status") == "failed" && channels->Get("totals") == saved);
         CheckFilterExecutionFailure(loader, channels);
         CheckInterruptedAggregation(loader, channels, &frame);
+        auto rejected = Call(loader, "/tasks/batch/execute",
+                             Object({{"sql_text",
+                                      "SELECT SUM(x) AS x, AVG(y) AS y FROM dataframe.metrics USING resulttest.failure "
+                                      "THEN builtin.passthrough INTO dataframe.totals"},
+                                     {"mode", "sync"}}));
+        assert(Get(rejected, "status") == "failed" && channels->Get("totals") == saved &&
+               rejected["results"].Size() == 1);
+        assert(Get(rejected, "error").find("resulttest.failure") != std::string::npos);
+        auto aggregate_meta = Call(
+            loader, "/tasks/results/describe",
+            Object({{"task_id", Get(rejected, "task_id")}, {"result_id", Get(rejected["results"][0], "result_id")}}));
+        assert(aggregate_meta["producer"] == "sql.aggregate" &&
+               aggregate_meta["basis"]["source"] == "dataframe.metrics");
+        assert(aggregate_meta["context"]["fields"][1]["operation"]["configuration"]["group_by"].IsArray());
         // Batch classification resolves all sources before execution. Overwrite the registered total (5) with 6.
         const auto script = Call(loader, "/tasks/batch/execute",
                                  Object({{"sql_text",
@@ -503,22 +632,31 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         } while (std::chrono::steady_clock::now() < deadline);
         assert(Get(detail, "status") == "completed" && detail["results"].Size() == 2);
-        const auto cancelled =
-            Call(loader, "/tasks/batch/execute",
-                 Object({{"sql_text", "SELECT * FROM dataframe.metrics USING resulttest.analysis THEN resulttest.slow"},
-                         {"mode", "async"}}));
-        const auto cancelled_id = Get(cancelled, "task_id");
-        const auto cancel_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (!slow_started && std::chrono::steady_clock::now() < cancel_deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        assert(slow_started);
-        Call(loader, "/tasks/cancel", Object({{"task_id", cancelled_id}}));
-        do {
-            detail = Call(loader, "/tasks/detail", Object({{"task_id", cancelled_id}}));
-            if (Get(detail, "status") == "cancelled") break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        } while (std::chrono::steady_clock::now() < cancel_deadline);
-        assert(Get(detail, "status") == "cancelled" && detail["results"].Size() == 1 && slow_released_by_probe);
+        auto cancel_slow_stage = [&](const std::string& statement) {
+            slow_started = false;
+            slow_released_by_probe = false;
+            const auto cancelled =
+                Call(loader, "/tasks/batch/execute", Object({{"sql_text", statement}, {"mode", "async"}}));
+            const auto cancelled_id = Get(cancelled, "task_id");
+            const auto cancel_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (!slow_started && std::chrono::steady_clock::now() < cancel_deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            assert(slow_started && !cancelled_summary.expired());
+            Call(loader, "/tasks/cancel", Object({{"task_id", cancelled_id}}));
+            do {
+                detail = Call(loader, "/tasks/detail", Object({{"task_id", cancelled_id}}));
+                if (Get(detail, "status") == "cancelled") break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while (std::chrono::steady_clock::now() < cancel_deadline);
+            assert(Get(detail, "status") == "cancelled" && detail["results"].Size() == 1 && slow_released_by_probe);
+        };
+        cancel_slow_stage("SELECT * FROM dataframe.metrics USING resulttest.analysis THEN resulttest.slow");
+        const auto previous = channels->Get("totals");
+        cancel_slow_stage(
+            "SELECT COUNT(*) AS n FROM dataframe.metrics USING resulttest.slow THEN builtin.passthrough INTO "
+            "dataframe.totals");
+        assert(cancelled_summary.expired() && channels->Get("totals") == previous);
+        assert(detail["results"][0]["producer"] == "sql.aggregate");
         Call(loader, "/tasks/results/read",
              Object({{"task_id", async_id}, {"result_id", result_id}, {"dataset_id", "primary"}}), 404);
         auto* databases = static_cast<IDatabaseFactory*>(loader->First(IID_DATABASE_FACTORY));
@@ -553,6 +691,58 @@ int main() {
             "SELECT window_start, window_end, window_status, COUNT(*) AS n FROM sqlite.test.input WHERE x > 0 WINDOW "
             "TUMBLING(x UNIT unix_ms, INTERVAL 1 SECOND)",
             false);
+#ifdef FLOWSQL_AGGREGATE_PROBE
+        auto* control = static_cast<ISchedulerControlService*>(loader->First(IID_SCHEDULER_CONTROL_SERVICE));
+        auto probe = [&](const std::string& statement) {
+            testing::Probe() = {};
+            std::string response;
+            assert(!control->ExecuteBatch(Encode(Object({{"sql", statement}})).c_str(), &response));
+            return testing::Probe();
+        };
+        auto local = probe("SELECT x,AVG(y) AS m FROM dataframe.metrics GROUP BY x USING builtin.passthrough");
+        assert(!local.queries && local.aggregates == 1 && local.operators == 1 && local.rows == 3 && local.shared &&
+               local.output.expired());
+        auto native = probe("SELECT AVG(y) AS m FROM sqlite.test.input USING builtin.passthrough");
+        assert(native.queries == 1 && native.rows == 1 && !native.aggregates);
+        auto finite = probe(
+            "SELECT window_start,window_end,window_status,COUNT(*) AS n FROM sqlite.test.input WINDOW TUMBLING(x UNIT "
+            "unix_ms, INTERVAL 1 SECOND) USING builtin.passthrough");
+        assert(finite.queries == 1 && finite.aggregates == 1 && finite.rows == 1 && finite.shared &&
+               finite.output.expired());
+#endif
+        auto run = [&](const std::string& query, const std::string& name) {
+            auto actual = Call(loader, "/tasks/batch/execute",
+                               Object({{"sql_text", query + " INTO dataframe." + name}, {"mode", "sync"}}));
+            if (Get(actual, "status") != "completed") std::cerr << Encode(actual) << '\n';
+            assert(Get(actual, "status") == "completed");
+            DataFrame result;
+            auto channel = channels->Get(name.c_str());
+            assert(channel && !dynamic_cast<IDataFrameChannel*>(channel.get())->Read(&result));
+            return result.ToArrow();
+        };
+        const std::string pass = " USING builtin.passthrough";
+        const std::string window = " WINDOW TUMBLING(x UNIT unix_ms, INTERVAL 1 SECOND)";
+        for (const auto* origin : {"dataframe.metrics", "sqlite.test.input"}) {
+            const std::string query =
+                std::string("SELECT window_start,window_end,window_status, AVG(y) AS mean FROM ") + origin +
+                " WHERE x>1" + window;
+            const auto summary = run(query, "window_summary");
+            const auto direct = run(query + pass, "window_direct");
+            const auto split = run("SELECT * FROM dataframe.window_summary" + pass, "window_split");
+            assert(direct->Equals(*summary, true) && direct->Equals(*split, true));
+            assert(direct->schema()->field(0)->metadata()->Get("unit").ValueOrDie() == "unix_ms");
+            assert(direct->num_rows() == 1 && direct->column(3)->GetScalar(0).ValueOrDie()->ToString() == "5");
+        }
+        const std::string grouped = "SELECT x, AVG(y) AS m FROM dataframe.metrics WHERE x>1 GROUP BY x";
+        auto filtered = run(grouped + pass + " WHERE m>4 THEN builtin.passthrough", "filtered");
+        assert(filtered->num_rows() == 1 && filtered->column(1)->GetScalar(0).ValueOrDie()->ToString() == "6");
+        const auto zero =
+            run("SELECT x,COUNT(*) AS n FROM dataframe.metrics WHERE x<0 GROUP BY x" + pass, "zero_groups");
+        assert(!zero->num_rows() && zero->schema()->field(1)->name() == "n");
+        const auto global =
+            run("SELECT COUNT(*) AS n,AVG(y) AS m FROM dataframe.metrics WHERE x<0" + pass, "one_group");
+        assert(global->num_rows() == 1 && global->column(1)->IsNull(0) &&
+               global->column(0)->GetScalar(0).ValueOrDie()->ToString() == "0");
         auto sqlite = Call(
             loader, "/tasks/batch/execute",
             Object({{"sql_text", "SELECT * FROM sqlite.test.input USING resulttest.analysis INTO sqlite.test.saved"},

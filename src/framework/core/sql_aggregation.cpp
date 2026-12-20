@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 
 #include "sql_aggregation.h"
 
@@ -14,6 +17,12 @@
 #include "filter_executor.h"
 
 namespace flowsql {
+#ifdef FLOWSQL_AGGREGATE_PROBE
+testing::AggregateProbe& testing::Probe() {
+    static thread_local AggregateProbe probe;
+    return probe;
+}
+#endif
 namespace {
 std::string FieldUnit(const arrow::Field& field) {
     const auto& metadata = field.metadata();
@@ -328,6 +337,15 @@ struct AggregateTable {
 
 AggregateBatch ComputeAggregation(const AggregatePlan& plan, const std::function<AggregateBatch()>& next,
                                   uint64_t budget_bytes, const std::function<bool()>& interrupted) {
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    auto& probe = testing::Probe();
+    ++probe.aggregates;
+    testing::Timer timer{probe.aggregate_ms};
+    probe.active = true;
+    struct Lifetime {
+        ~Lifetime() { testing::Probe().active = false; }
+    } lifetime;
+#endif
     AggregateTable table{plan, {UINT64_MAX, budget_bytes}, interrupted};
     if (plan.keys.empty() && !plan.query->width_ms) {
         if (table.group_bytes > budget_bytes) return arrow::Status::CapacityError("aggregate_budget: state");
@@ -340,7 +358,11 @@ AggregateBatch ComputeAggregation(const AggregatePlan& plan, const std::function
         ARROW_RETURN_NOT_OK(
             table.Process(batch, [&](int64_t row, int64_t start, Wide) { return table.Add(batch, row, start); }));
     }
-    return table.Result(table.groups.end(), table.groups.size(), "input_end");
+    auto result = table.Result(table.groups.end(), table.groups.size(), "input_end");
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    if (result.ok()) probe.output = *result;
+#endif
+    return result;
 }
 
 struct StreamAggregation::State {

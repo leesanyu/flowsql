@@ -268,6 +268,19 @@ void TestSqlAggregation() {
         assert(!plan.query->streaming && plan.query->width_ms == 300000);
         assert(!parser.Parse(projected + " FROM " + channel + "requests" + window + " HAVING 1=1").error.empty());
     }
+    auto chain = parse(
+        "SELECT app, AVG(ms) AS mean FROM dataframe.r WHERE ms>=0 GROUP BY app "
+        "USING builtin.passthrough WHERE mean>2 THEN statistic.hist WITH value_column='mean' "
+        "INTO dataframe.distribution");
+    assert(plan.filter && plan.output->GetFieldByName("mean")->type()->id() == arrow::Type::DOUBLE);
+    assert(chain.operators.size() == 2 && chain.operator_with_params[1].at("value_column") == "mean");
+    assert(chain.stage_filters.size() == 1 && chain.stage_filters[0].after_stage == 1 &&
+           chain.stage_filters[0].filter_text == "mean>2");
+    for (const auto& source : {"dataframe.r", "sqlite.work.r"}) {
+        auto finite = parse(projected + " FROM " + source + window + " USING builtin.passthrough");
+        assert(finite.HasOperator() && !finite.aggregation->streaming && plan.query->width_ms == 300000);
+    }
+    parse("SELECT count(*) AS n FROM dataframe.r USING builtin.passthrough");
     const auto stream = projected + " FROM kafka.requests" + window;
     const std::string sink = " INTO kafka.results";
     parse(stream + sink);
@@ -306,7 +319,7 @@ void TestSqlAggregation() {
              "SELECT count(*) FROM dataframe.r" + window,
              "SELECT count(*) AS window_status, window_start, window_end FROM dataframe.r" + window,
              projected + " FROM dataframe.r WINDOW TUMBLING(ts, INTERVAL 5 MINUTE)",
-             projected + " FROM dataframe.r" + window + " USING builtin.passthrough",
+             projected + " FROM dataframe.r" + window + " USING builtin.passthrough INTO sqlite.work.r",
              projected + " FROM dataframe.r" + window + " WATERMARK DELAY INTERVAL 1 SECOND",
              projected + " FROM dataframe.r WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 0 MINUTE)",
              projected + " FROM sqlite.work.r WINDOW TUMBLING(ts UNIT unix_ms, INTERVAL 99999999999999999 HOUR)",

@@ -4,6 +4,8 @@
 // operation, NULL/empty semantics, exact decimal, calendar buckets, histograms and budgets.
 
 #include <arrow/api.h>
+#include <framework/core/sql_aggregation.h>
+#include <framework/core/sql_parser.h>
 #include <rapidjson/document.h>
 #include <services/visualization/dataframe_workflow.h>
 #include <services/visualization/exploration_semantics.h>
@@ -203,6 +205,77 @@ void TestFilters() {
                     R"([{"type":"filter","filters":[{"fid":"f0","rule":{"type":"comparison","op":"gt","value":1}}]},
                         {"type":"view","query":[{"op":"raw","fields":["f0"]}]}])") == "UNSUPPORTED_TYPE");
     std::puts("[PASS] comparison/set/NULL/range filters, AND/OR, type guards");
+}
+
+void TestFiniteAggregateParity() {
+    const std::string measures = R"({"field":"*","agg":"count","asFieldKey":"rows"},
+        {"field":"f1","agg":"count","asFieldKey":"present"},{"field":"f1","agg":"sum","asFieldKey":"total"},
+        {"field":"f1","agg":"mean","asFieldKey":"mean"},{"field":"f1","agg":"min","asFieldKey":"lowest"},
+        {"field":"f1","agg":"max","asFieldKey":"highest"})";
+    auto compare = [&](const std::shared_ptr<arrow::RecordBatch>& batch, bool grouped) {
+        auto workflow = std::string(R"([{"type":"view","query":[{"op":"aggregate","groupBy":[)") +
+                        (grouped ? R"("f0")" : "") + R"(],"measures":[)" + measures + R"(]}]}])";
+        auto chart = Run(batch, workflow);
+        auto sql = std::string("SELECT ") + (grouped ? "store," : "") +
+                   "COUNT(*),COUNT(amount),SUM(amount),AVG(amount),MIN(amount),MAX(amount) FROM dataframe.orders" +
+                   (grouped ? " GROUP BY store" : "") + " USING builtin.passthrough";
+        const auto stmt = SqlParser().Parse(sql);
+        AggregatePlan plan;
+        std::string error;
+        CHECK(stmt.error.empty() && BindAggregation(stmt.aggregation, batch->schema(), &plan, &error));
+        auto input = batch;
+        auto summary =
+            ComputeAggregation(
+                plan, [&]() -> AggregateBatch { return std::exchange(input, nullptr); }, 65536, [] { return false; })
+                .ValueOrDie();
+        CHECK(chart.scope == "complete" && chart.rows.size() == static_cast<size_t>(summary->num_rows()));
+        for (int64_t row = 0; row < summary->num_rows(); ++row) {
+            size_t index = 0;
+            if (grouped) {
+                const auto& keys = static_cast<const arrow::StringArray&>(*summary->column(0));
+                for (; index < chart.rows.size(); ++index) {
+                    const auto& key = chart.rows[index][0];
+                    if (keys.IsNull(row) ? std::holds_alternative<std::monostate>(key)
+                                         : (std::holds_alternative<std::string>(key) &&
+                                            Text(chart, index, 0) == keys.GetString(row)))
+                        break;
+                }
+            }
+            CHECK(index < chart.rows.size());
+            if (index == chart.rows.size()) continue;
+            for (int col = grouped ? 1 : 0; col < summary->num_columns(); ++col) {
+                const auto& array = *summary->column(col);
+                CHECK(array.IsNull(row) == std::holds_alternative<std::monostate>(chart.rows[index][col]));
+                if (array.IsNull(row)) continue;
+                if (array.type_id() == arrow::Type::INT64)
+                    CHECK(static_cast<const arrow::Int64Array&>(array).Value(row) == Integer(chart, index, col));
+                else
+                    CHECK(std::abs(static_cast<const arrow::DoubleArray&>(array).Value(row) -
+                                   Real(chart, index, col)) <= 1e-9);
+            }
+        }
+        return summary;
+    };
+    std::shared_ptr<arrow::RecordBatch> first;
+    for (const auto& order : {std::vector<int>{0, 1, 2, 3, 4, 5}, std::vector<int>{4, 5, 2, 0, 3, 1}}) {
+        arrow::StringBuilder keys;
+        arrow::Int64Builder values;
+        const std::optional<int64_t> amounts[] = {10, std::nullopt, 20, 7, std::nullopt, std::nullopt};
+        for (int i : order) {
+            CHECK((i < 3 ? keys.AppendNull() : keys.Append(i == 5 ? "all_null" : "")).ok());
+            CHECK((amounts[i] ? values.Append(*amounts[i]) : values.AppendNull()).ok());
+        }
+        auto batch = arrow::RecordBatch::Make(
+            arrow::schema({arrow::field("store", arrow::utf8()), arrow::field("amount", arrow::int64())}), order.size(),
+            {keys.Finish().ValueOrDie(), values.Finish().ValueOrDie()});
+
+        auto grouped = compare(batch, true);
+        if (first) CHECK(grouped->Equals(*first, true));
+        first = grouped;
+        compare(batch, false);
+        compare(batch->Slice(0, 0), false);
+        compare(batch->Slice(0, 0), true);
+    }
 }
 
 void TestAggregates() {
@@ -497,6 +570,7 @@ int main() {
     TestProjectionAndSort();
     TestFilters();
     TestAggregates();
+    TestFiniteAggregateParity();
     TestTopNAndStability();
     TestDecimals();
     TestBuckets();

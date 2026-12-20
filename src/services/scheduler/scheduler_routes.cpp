@@ -89,10 +89,12 @@ rapidjson::Document SchedulerPlugin::DatabaseLocator(const std::string& source) 
     return locator;
 }
 
-static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution& execution, bool database) {
+static std::string QueryBasis(const SqlStatement& stmt, const AggregateExecution& execution, bool database,
+                              bool summary = false) {
     auto basis = task_results::Parse(R"({"scope":"final_output","description":"SQL 最终输出，阶段过滤后"})");
     auto& a = basis.GetAllocator();
-    if (stmt.aggregation) {
+    if (stmt.aggregation && (!stmt.HasOperator() || summary)) {
+        if (summary) dataset::Set(basis, "scope", "aggregate_output", a);
         const auto& query = *stmt.aggregation;
         dataset::Set(basis, "description", "有限输入已读完，按过滤后的全部记录聚合", a);
         dataset::Set(basis, "query_mode", "finite_aggregation", a);
@@ -1300,6 +1302,12 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                                      op_ref.name);
                 return error::CONFLICT;
             }
+            if (stmt.aggregation && transform_provider) {
+                rsp = BuildExecutionErrorJson(
+                    "aggregate requires a finite table operator: " + op_ref.category + "." + op_ref.name,
+                    "CONTRACT_INCOMPATIBLE", "aggregate_bind");
+                return error::BAD_REQUEST;
+            }
             if (database_block_candidate && !input_database_relation.empty() &&
                 (!transform_provider.capability ||
                  !dynamic_cast<IBlockTransformSourceConfigProvider*>(transform_provider.capability)))
@@ -1639,6 +1647,14 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             }
         }
 
+        if (stmt.aggregation && !op_chain.empty()) {
+            std::string reason;
+            if (!CheckAggregateOperators(querier_, input_channels.front(), stmt, op_chain, &reason)) {
+                rsp = BuildExecutionErrorJson(reason, "CONTRACT_INCOMPATIBLE", "aggregate_bind");
+                return error::BAD_REQUEST;
+            }
+        }
+
         std::shared_ptr<DataFrameChannel> temp_sink;
         std::shared_ptr<IDataFrameChannel> named_df_sink;
         std::shared_ptr<IChannel> named_sink_holder;
@@ -1704,6 +1720,40 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
         std::string sink_type(sink->Type());
         DataFrame captured_final;
         AggregateExecution aggregate;
+        const bool pipeline = stmt.aggregation && !op_chain.empty();
+        auto source_context = [&](const std::vector<std::string>& names) {
+            semantic_capture.Finish(input_channels.size() == 1 &&
+                                    (std::string(input_channels.front()->Type()) != ChannelType::kDataFrame ||
+                                     FindChannel(stmt.sources.front()) == input_channels.front()));
+            if (stmt.aggregation) {
+                for (size_t i = 0; i < projections.size(); ++i) {
+                    const auto& metadata = aggregate.plan.output->field(i)->metadata();
+                    if (metadata && metadata->Contains("unit") && projections[i].function != "count")
+                        projections[i].result_unit = *metadata->Get("unit");
+                }
+            }
+            return semantic_capture.Context(semantic_subject, names, projections, stmt.SqlPart());
+        };
+        auto save_table = [&](const std::shared_ptr<arrow::RecordBatch>& batch, const dataset::Value& context,
+                              bool summary) {
+            TaskResultPublish publish;
+            publish.execution_id = execution_id;
+            publish.statement_index = statement_index;
+            publish.stage_index = summary ? 0 : op_chain.size() + pipeline;
+            publish.producer = summary ? "sql.aggregate" : "sql.final";
+            publish.context_json = dataset::Encode(context);
+            publish.analysis.basis_json = QueryBasis(stmt, aggregate, database_block_candidate, summary);
+            auto table = arrow::Table::FromRecordBatches({batch});
+            std::string manifest, issue;
+            if (!table.ok())
+                issue = table.status().ToString();
+            else {
+                publish.primary = *table;
+                if (!Publish(publish, &manifest, &issue)) return true;
+            }
+            exec_error = pipeline ? "RESULT_CAPTURE_FAILED: " + publish.producer + ": " + issue : issue;
+            return false;
+        };
         const auto capture_stage = [&](size_t stage, IOperator* op, std::shared_ptr<arrow::Table> table,
                                        const std::string& check, std::string* issue) {
             try {
@@ -1720,7 +1770,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 TaskResultPublish publish;
                 publish.execution_id = execution_id;
                 publish.statement_index = statement_index;
-                publish.stage_index = stage;
+                publish.stage_index = stage + pipeline;
                 publish.producer = op->Category() + "." + op->Name();
                 if (auto* analysis = dynamic_cast<IOperatorAnalysisOutput*>(op)) {
                     if (analysis->CollectAnalysisOutput(&publish.analysis, issue)) {
@@ -1740,7 +1790,8 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 publish.primary = std::move(table);
                 std::string manifest;
                 if (Publish(publish, &manifest, issue)) {
-                    *issue = "RESULT_CAPTURE_FAILED: " + *issue;
+                    *issue = "RESULT_CAPTURE_FAILED: " + publish.producer + " [" + std::to_string(publish.stage_index) +
+                             "]: " + *issue;
                     return -1;
                 }
                 return 0;
@@ -1767,7 +1818,14 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             }
         }
 
-        if (op_chain.empty()) {
+        auto execute_chain = [&](Span<IChannel*> inputs) {
+            return ExecuteWithOperatorChain(
+                inputs, sink, op_chain, sink_type, stmt, &affected_rows, &exec_error, &contract_checks,
+                capture_result ? capture_stage
+                               : std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>,
+                                                   const std::string&, std::string*)>{});
+        };
+        if (op_chain.empty() || stmt.aggregation) {
             if (input_channels.size() != 1) {
                 rsp = BuildErrorJson("invalid source count");
                 return error::BAD_REQUEST;
@@ -1857,11 +1915,25 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                 } else {
                     DataFrame result;
                     result.FromArrow(*output);
-                    rc = dynamic_cast<IDataFrameChannel*>(sink)->Write(&result);
-                    if (rc)
-                        exec_error = "aggregate_write: cannot write output";
-                    else
-                        affected_rows = result.RowCount();
+                    if (op_chain.empty()) {
+                        rc = dynamic_cast<IDataFrameChannel*>(sink)->Write(&result);
+                        if (rc)
+                            exec_error = "aggregate_write: cannot write output";
+                        else
+                            affected_rows = result.RowCount();
+                    } else if (capture_result &&
+                               !save_table(*output, source_context(aggregate.plan.output->field_names()), true)) {
+                        rc = -1;
+                    } else {
+                        DataFrameChannel summary("_aggregate", std::to_string(++tmp_channel_seq_));
+                        if (summary.Open() || summary.Write(&result)) {
+                            rc = -1;
+                            exec_error = "aggregate_write: cannot prepare operator input";
+                        } else {
+                            IChannel* input = &summary;
+                            rc = execute_chain(Span<IChannel*>(input));
+                        }
+                    }
                 }
             } else if (capture_result && sink_type == ChannelType::kDatabase &&
                        source_type == ChannelType::kDataFrame) {
@@ -1882,12 +1954,7 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                                      &exec_error);
             }
         } else {
-            rc = ExecuteWithOperatorChain(Span<IChannel*>(input_channels), sink, op_chain, sink_type, stmt,
-                                          &affected_rows, &exec_error, &contract_checks,
-                                          capture_result
-                                              ? capture_stage
-                                              : std::function<int(size_t, IOperator*, std::shared_ptr<arrow::Table>,
-                                                                  const std::string&, std::string*)>{});
+            rc = execute_chain(Span<IChannel*>(input_channels));
         }
 
         if (rc != 0) {
@@ -1921,32 +1988,31 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             return error::INTERNAL_ERROR;
         }
 
-        // INTO dataframe.<name>：覆盖语义（已存在则先注销，再注册新结果）
-        if (!stmt.dest.empty() && IsDataframeRefName(stmt.dest) && named_df_sink) {
-            std::string df_name = DataframeNamePart(stmt.dest);
-            if (ch_registry->Get(df_name.c_str())) {
-                (void)ch_registry->Unregister(df_name.c_str());
-            }
-            if (ch_registry->Register(df_name.c_str(), std::static_pointer_cast<IChannel>(named_df_sink)) != 0) {
-                rsp = BuildErrorJson("failed to register dataframe channel: " + df_name);
+        const auto register_output = [&]() -> int32_t {
+            const auto name = DataframeNamePart(stmt.dest);
+            auto previous = ch_registry->Get(name.c_str());
+            if (previous && ch_registry->Unregister(name.c_str())) {
+                rsp = BuildErrorJson("failed to replace dataframe channel: " + name);
                 return error::INTERNAL_ERROR;
             }
-            DataSemanticsError issue;
-            if (contracts::BindNamedOutput(querier_, df_name, &contract_checks, &issue)) {
-                return ContractExecutionError(issue.code + ": " + issue.message, contract_checks, &rsp);
+            int32_t status = error::INTERNAL_ERROR;
+            if (ch_registry->Register(name.c_str(), named_df_sink)) {
+                rsp = BuildErrorJson("failed to register dataframe channel: " + name);
+            } else {
+                DataSemanticsError issue;
+                if (!contracts::BindNamedOutput(querier_, name, &contract_checks, &issue)) return error::OK;
+                status = ContractExecutionError(issue.code + ": " + issue.message, contract_checks, &rsp);
+                if (pipeline) ch_registry->Unregister(name.c_str());
             }
-            auto registered = ch_registry->Get(df_name.c_str());
-            if (!registered) {
-                rsp = BuildErrorJson("failed to fetch registered dataframe channel: " + df_name);
+            if (pipeline && previous && ch_registry->Register(name.c_str(), previous)) {
+                rsp = BuildErrorJson("failed to restore dataframe channel: " + name);
                 return error::INTERNAL_ERROR;
             }
-            auto* registered_df = dynamic_cast<IDataFrameChannel*>(registered.get());
-            if (!registered_df) {
-                rsp = BuildErrorJson("registered channel is not dataframe: " + df_name);
-                return error::INTERNAL_ERROR;
-            }
-            sink = registered_df;
-            sink_type = sink->Type();
+            return status;
+        };
+        if (named_df_sink && !pipeline) {
+            const auto status = register_output();
+            if (status != error::OK) return status;
         }
 
         auto* df_sink = dynamic_cast<IDataFrameChannel*>(sink);
@@ -1964,19 +2030,11 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
 
         std::vector<std::string> result_names;
         for (const auto& field : result.GetSchema()) result_names.push_back(field.name);
-        semantic_capture.Finish(input_channels.size() == 1 &&
-                                (std::string(input_channels.front()->Type()) != ChannelType::kDataFrame ||
-                                 FindChannel(stmt.sources.front()) == input_channels.front()));
-        if (stmt.aggregation) {
-            for (size_t i = 0; i < projections.size(); ++i) {
-                auto& projection = projections[i];
-                const auto& metadata = aggregate.plan.output->field(i)->metadata();
-                if (metadata && metadata->Contains("unit") && projection.function != "count")
-                    projection.result_unit = *metadata->Get("unit");
-            }
-        }
-        auto semantic_context = semantic_capture.Context(semantic_subject, result_names, projections, stmt.SqlPart());
-        if (stmt.HasOperator() && named_dataframe_result) {
+        // A chained result has the last operator's structure, not the source aggregate projection.
+        auto semantic_context =
+            pipeline ? semantics::ResultContext(semantic_subject, dataset::Value(), result_names, {}, stmt.SqlPart())
+                     : source_context(result_names);
+        if (stmt.HasOperator() && named_dataframe_result && !pipeline) {
             dataset::Json target;
             target.Parse(R"({"kind":"channel","locator":{"kind":"dataframe","name":""}})");
             dataset::Set(target["locator"], "name", DataframeNamePart(stmt.dest), target.GetAllocator());
@@ -1985,26 +2043,31 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
             semantic_context = output_capture.Context(semantic_subject, result_names,
                                                       {{"*", "identity", "", "{}", "", true}}, stmt.SqlPart());
         }
-        if (capture_result && result.ToArrow()) {
-            TaskResultPublish publish;
-            publish.execution_id = execution_id;
-            publish.statement_index = statement_index;
-            publish.stage_index = op_chain.size();
-            publish.producer = "sql.final";
-            publish.context_json = dataset::Encode(semantic_context);
-            publish.analysis.basis_json = QueryBasis(stmt, aggregate, database_block_candidate);
-            const auto table = arrow::Table::FromRecordBatches({result.ToArrow()});
-            std::string manifest, issue;
-            if (!table.ok() || (publish.primary = *table, Publish(publish, &manifest, &issue))) {
-                dataset::Json failure(rapidjson::kObjectType);
-                dataset::Set(failure, "error", issue, failure.GetAllocator());
-                dataset::Set(failure, "error_code", "RESULT_CAPTURE_FAILED", failure.GetAllocator());
-                dataset::Set(failure, "error_stage", "result_capture", failure.GetAllocator());
-                dataset::Set(failure, "result_target", stmt.dest, failure.GetAllocator());
-                failure.AddMember("rows_affected", affected_rows, failure.GetAllocator());
-                rsp = dataset::Encode(failure);
+        if (capture_result && result.ToArrow() && !save_table(result.ToArrow(), semantic_context, false)) {
+            dataset::Json failure(rapidjson::kObjectType);
+            dataset::Set(failure, "error", exec_error, failure.GetAllocator());
+            dataset::Set(failure, "error_code", "RESULT_CAPTURE_FAILED", failure.GetAllocator());
+            dataset::Set(failure, "error_stage", "result_capture", failure.GetAllocator());
+            dataset::Set(failure, "result_target", stmt.dest, failure.GetAllocator());
+            failure.AddMember("rows_affected", pipeline ? 0 : affected_rows, failure.GetAllocator());
+            rsp = dataset::Encode(failure);
+            attach_results(&rsp);
+            return error::INTERNAL_ERROR;
+        }
+        if (pipeline) {
+            auto control = SchedulerBatchRuntime::CurrentControl();
+            if (control && (control->cancel_requested.load() || control->stop_requested.load())) {
+                rsp = BuildExecutionErrorJson("aggregate_cancel: interrupted before publication",
+                                              ErrorCodeId::kOpExecFail, "aggregate_cancel");
                 attach_results(&rsp);
                 return error::INTERNAL_ERROR;
+            }
+            if (named_df_sink) {
+                const auto status = register_output();
+                if (status != error::OK) {
+                    attach_results(&rsp);
+                    return status;
+                }
             }
         }
         dataset::Json result_table;

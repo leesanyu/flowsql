@@ -275,8 +275,8 @@ int32_t SchedulerPlugin::BuildExecutionPreview(const SqlStatement& stmt, const S
                 return fail("算子不存在或未激活：" + name);
         }
         const auto location = block ? "local" : OperatorLocation(querier_, op);
+        if (location == "worker" && !native) transfer(i == 0 ? (stmt.aggregation ? "summary" : "detail") : "unknown");
         fields = Fields(i == 0 ? binding.foreground : nullptr, a);
-        if (location == "worker" && !native) transfer(i == 0 ? "detail" : "unknown");
         add("operator", name, location, block ? "batch" : "table",
             block ? "按块处理输入" : "需要完整的 DataFrame 输入");
         if (location == "worker") transfer("unknown");

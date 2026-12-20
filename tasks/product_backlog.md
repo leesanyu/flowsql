@@ -30,7 +30,6 @@
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
 | [x] | 数据库间有界批量传输 (`database-batch-transfer`) | P2 | 让用户在 SQLite、MySQL、PostgreSQL 和 ClickHouse 之间搬运大表时，按包含两端驱动缓冲的内存预算持续读写，遇到慢目标、取消或失败时能核对已确认、已回滚、未发送和结果未知的范围。 | [归档](archive/feat-database-batch-transfer.md) |
-| [ ] | 有限聚合直连算子 (`finite-aggregate-pipeline`) | P2 | 让分析者在一次提交中将 DataFrame 聚合或有限时间窗口的汇总结果交给相容算子，无需管理中间通道。 | [规格](specs/feat-finite-aggregate-pipeline.md) |
 | [ ] | 实时窗口通用化 (`stream-window-core`) | P2 | 让能提供分区进度的实时来源复用事件时间窗口，无需在解析器、调度器或窗口计算中增加来源专属判断，封窗结果和来源确认可核对。 | [规格](specs/feat-stream-window-core.md) |
 | [ ] | 窗口后算子组合 (`stream-window-pipeline`) | P2 | 让实时指标用户将封窗结果直接交给相容的无状态逐批算子，保留窗口身份和状态，变换与交付失败时可核对未确认范围。 | [规格](specs/feat-stream-window-pipeline.md) |
 | [ ] | 实时窗口直接写库 (`window-database-sink`) | P2 | 让需要持久化窗口指标的用户直接向数据库表交付结果，无需中间 Topic，写入未确认时可定位受影响范围。 | [规格](specs/feat-window-database-sink.md) |
@@ -81,6 +80,7 @@
 | [x] | SQLite 查询结果类型保真 (`sqlite-result-types`) | P1 | 让继续分析 SQLite 查询结果的用户保留表达式的实际数值类型，均值可直接参与后续计算，无法确定的类型有明确说明。 | [归档](archive/feat-sqlite-result-types.md) |
 | [x] | 数据库原生查询边界 (`database-native-query`) | P1 | 让查询已登记数据库的用户使用源库支持的表达式，正常空白、别名和引号不改变执行结果，仍能将结果交给后续阶段。 | [归档](archive/feat-database-native-query.md) |
 | [x] | 数据库普通聚合源端执行 (`database-aggregate-routing`) | P1 | 让单库汇总用户只取回源库计算的结果，减少明细搬运，并能区分数据库与跨来源统一计算的口径。 | [归档](archive/feat-database-aggregate-routing.md) |
+| [x] | 有限聚合直连算子 (`finite-aggregate-pipeline`) | P2 | 让分析者一次提交即可将 DataFrame 聚合或有限固定窗口的汇总结果交给相容算子，避免重复读取明细和管理中间通道，结果与分步执行一致。 | [归档](archive/feat-finite-aggregate-pipeline.md) |
 | [x] | 数据流执行前预览 (`flow-execution-preview`) | P2 | 让工作台用户在提交前核对计算位置、数据搬运、阶段结构和恢复限制，识别会读取明细或占用整表内存的任务。 | [归档](archive/feat-flow-execution-preview.md) |
 | [x] | 流式算子时间驱动 (`stream-time-drive`) | P0 | 让实时有状态算子在暂时无包、持续繁忙及输出背压期间仍能获得版本化时间通知并按期维护；正常 EOF 单次终结且错误/取消不伪装成 EOF，使 `npm.basic` 可按最早截止时间驱动同一任务内全部已启用模块而不受当前观察结果影响。 | [归档](archive/feat-stream-time-drive.md) |
 | [x] | 配置资源通道 (`config-channel`) | P1 | 让需要跨任务复用静态规则、映射或字典的用户和算子不再绑定各自的本地配置目录；交付 JSON/YAML/XML 文件上传、具名配置通道、永久保存、重启恢复和不可变递增版本，消费者可用 `config.<name>@<revision>` 精确取得带格式、业务 Schema 与内容摘要的只读快照；不把配置通道作为普通 SQL 数据面或密钥管理系统。 | [归档](archive/feat-config-channel.md) |

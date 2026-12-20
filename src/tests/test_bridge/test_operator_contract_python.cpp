@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 #include <common/error_code.h>
 #include <framework/core/dataframe.h>
 #include <framework/core/dataframe_channel.h>
@@ -31,8 +34,101 @@ std::string Read(const std::string& path) {
     assert(in);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+class Orders : public DataFrameChannel {
+ public:
+    Orders() : DataFrameChannel("dataframe", "orders") {}
+    int Read(IDataFrame* output) override {
+        ++reads;
+        return DataFrameChannel::Read(output);
+    }
+    int reads = 0;
+};
+
+void CheckAggregateBinding(IChannelRegistry* channels, ISchedulerControlService* scheduler) {
+    auto orders = std::make_shared<Orders>();
+    DataFrame frame;
+    frame.SetSchema({{"store", DataType::STRING, 0, ""}, {"amount", DataType::INT64, 0, ""}});
+    for (int64_t amount : {-1, 20, 60, 120, 160}) frame.AppendRow({std::string(amount < 100 ? "A" : "B"), amount});
+    assert(!orders->Open() && !orders->Write(&frame) && !channels->Register("orders", orders));
+    // Register persists the fixture as CSV. Only count reads made by the query.
+    orders->reads = 0;
+    const std::string query =
+        "SELECT store, AVG(amount) AS mean_amount FROM dataframe.orders WHERE amount>=0 GROUP BY store";
+    const std::string pipeline = " USING builtin.passthrough THEN statistic.hist WITH value_column='";
+    for (const auto* column : {"amount", "store"}) {
+        auto request = Parse("{}");
+        Set(request, "sql", query + pipeline + column + "' INTO dataframe.rejected", request.GetAllocator());
+        std::string response;
+        assert(scheduler->ExecuteBatch(Encode(request).c_str(), &response) != 0);
+        if (response.find(column) == std::string::npos || response.find("statistic.hist") == std::string::npos)
+            std::cerr << response << '\n';
+        assert(response.find(column) != std::string::npos && response.find("statistic.hist") != std::string::npos);
+        assert(orders->reads == 0 && !channels->Get("rejected"));
+    }
+    auto run = [&](const std::string& sql, const char* target) {
+        auto request = Parse("{}");
+        Set(request, "sql", sql + " INTO dataframe." + target, request.GetAllocator());
+        Set(request, "execution_id", target, request.GetAllocator());
+        std::string response;
+        auto rc = scheduler->ExecuteBatch(Encode(request).c_str(), &response);
+        if (rc) std::cerr << response << '\n';
+        assert(!rc);
+        if (std::string(target) == "distribution") {
+            auto decoded = Parse(response);
+            const auto& stages = decoded["results"];
+            assert(stages.Size() == 4 && stages[0]["producer"] == "sql.aggregate" &&
+                   stages[1]["producer"] == "builtin.passthrough" && stages[2]["producer"] == "statistic.hist" &&
+                   stages[3]["producer"] == "sql.final");
+            for (rapidjson::SizeType i = 0; i < 4; ++i) assert(stages[i]["stage_index"].GetUint() == i);
+        }
+        DataFrame result;
+        auto channel = channels->Get(target);
+        assert(channel && !dynamic_cast<IDataFrameChannel*>(channel.get())->Read(&result));
+        return result.ToArrow();
+    };
+    const auto tail = pipeline + "mean_amount', edges='[0,100,200]'";
+    const auto direct = run(query + tail, "distribution");
+    assert(orders->reads == 1 && direct->num_rows() == 2);
+    auto counts = direct->GetColumnByName("count");
+    for (int i = 0; i < 2; ++i) assert(counts->GetScalar(i).ValueOrDie()->ToString() == "1");
+    const auto means = run(query, "means");
+    assert(orders->reads == 2 && means->num_rows() == 2);
+    for (int i = 0; i < 2; ++i) assert(means->column(1)->GetScalar(i).ValueOrDie()->ToString() == (i ? "140" : "40"));
+    const auto split = run("SELECT * FROM dataframe.means" + tail, "split_distribution");
+    assert(direct->Equals(*split, true));
+
+    // An undeclared first stage only exposes its output types at runtime.
+    auto dynamic = Parse("{}");
+    Set(dynamic, "execution_id", "runtime_type", dynamic.GetAllocator());
+    Set(dynamic, "sql",
+        "SELECT store, COUNT(*) AS x FROM dataframe.orders GROUP BY store USING py.legacy "
+        "THEN statistic.hist WITH value_column='store', edges='[0,100,200]' INTO dataframe.rejected",
+        dynamic.GetAllocator());
+    std::string failure;
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    testing::Probe() = {};
+#endif
+    assert(scheduler->ExecuteBatch(Encode(dynamic).c_str(), &failure));
+    if (failure.find("operator 2 statistic.hist") == std::string::npos) std::cerr << failure << '\n';
+    assert(failure.find("operator 2 statistic.hist") != std::string::npos &&
+           failure.find("store") != std::string::npos);
+    assert(orders->reads == 3 && !channels->Get("rejected"));
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    const auto& probe = testing::Probe();
+    assert(probe.aggregates == 1 && probe.operators == 1 && probe.snapshots == 2 && probe.output.expired());
+#endif
+}
+
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include "finite_aggregate_benchmark.h"
+#endif
+
 int main(int argc, char** argv) {
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    assert(argc == 3 || argc == 8);
+#else
     assert(argc == 3);
+#endif
     const std::string port = argv[1], root = argv[2];
     auto* loader = PluginLoader::Single();
     struct Owner {
@@ -47,6 +143,18 @@ int main(int argc, char** argv) {
     const auto scheduler_options = "result_dir=" + root + "/results";
     const char* options[]{config.c_str(), nullptr, catalog_options.c_str(), bridge_options.c_str(),
                           scheduler_options.c_str()};
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    if (argc == 8) {
+        int count = 5;
+        if (port == "0") {
+            libs[3] = libs[4];
+            options[3] = options[4];
+            --count;
+        }
+        assert(!loader->Load(".", libs, options, count) && !loader->StartAll());
+        return flowsql::testing::Benchmark(loader, argv);
+    }
+#endif
     assert(loader->Load(".", libs, options, 5) == 0 && loader->StartAll() == 0);
     auto* contracts = static_cast<IOperatorContractCatalog*>(loader->First(IID_OPERATOR_CONTRACT_CATALOG));
     auto* publisher = static_cast<IPythonOperatorPublisher*>(loader->First(IID_PYTHON_OPERATOR_PUBLISHER));
@@ -205,6 +313,9 @@ int main(int argc, char** argv) {
     auto* channels = static_cast<IChannelRegistry*>(loader->First(IID_CHANNEL_REGISTRY));
     auto* scheduler = static_cast<ISchedulerControlService*>(loader->First(IID_SCHEDULER_CONTROL_SERVICE));
     assert(channels && scheduler);
+    assert(directory->SetActive("builtin", "passthrough", true) == 0);
+    assert(!directory->SetActive("py", "legacy", true));
+    CheckAggregateBinding(channels, scheduler);
     assert(directory && directory->SetActive("py", "demo", true) == 0);
     auto registered_input = std::make_shared<DataFrameChannel>("dataframe", "input");
     assert(registered_input->Open() == 0 && registered_input->Write(&input) == 0 &&

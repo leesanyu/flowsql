@@ -1,5 +1,8 @@
 // Copyright (C) 2026 LIHUO. All rights reserved.
 // Licensed under the MIT License.
+#ifdef FLOWSQL_AGGREGATE_PROBE
+#include <tests/test_task/aggregate_probe.h>
+#endif
 #include "scheduler_aggregation.h"
 
 #include <arrow/api.h>
@@ -9,6 +12,9 @@
 #include <framework/core/sql_parser.h>
 #include <framework/interfaces/idatabase_channel.h>
 #include <framework/interfaces/idatabase_result_binding.h>
+#include <framework/interfaces/idataframe_metadata.h>
+#include <framework/interfaces/ioperator.h>
+#include <common/operator_contract_execution.hpp>
 #include <set>
 
 #include "scheduler_internal_utils.h"
@@ -123,6 +129,82 @@ arrow::Status ValidateStorage(const arrow::RecordBatch& batch, int count) {
 }
 }  // namespace
 
+bool CheckAggregateOperators(IQuerier* querier, IChannel* source, const SqlStatement& stmt,
+                             const std::vector<IOperator*>& ops, std::string* error) {
+    using namespace dataset;
+    Json fields(rapidjson::kArrayType);
+    auto& a = fields.GetAllocator();
+    if (auto* metadata = dynamic_cast<IDataFrameMetadata*>(source)) {
+        auto schema = metadata->DescribeMetadata().schema;
+        if (schema) {
+            AggregatePlan plan;
+            if (!BindAggregation(stmt.aggregation, schema, &plan, error)) return false;
+            fields.CopyFrom(ArrowFields(*plan.output, a), a);
+        }
+    }
+    // A lazy frame or database window still has known output names. Leave physical types pending.
+    if (fields.Empty()) {
+        for (const auto& column : stmt.aggregation->columns) {
+            const auto kind = column.kind;
+            Value type;
+            if (kind == AggregateKind::Count || kind == AggregateKind::Start || kind == AggregateKind::End)
+                type = Type("arrow", "int64", a);
+            if (kind == AggregateKind::Avg) type = Type("arrow", "double", a);
+            if (kind == AggregateKind::Status) type = Type("arrow", "string", a);
+            auto field = Field(column.name, std::move(type), true, a);
+            if (kind == AggregateKind::Key)
+                field["nullable"].SetNull();
+            else
+                field["nullable"].SetBool(kind > AggregateKind::Count);
+            fields.PushBack(field, a);
+        }
+    }
+    auto* service = static_cast<IOperatorDataContract*>(querier->First(IID_OPERATOR_DATA_CONTRACT));
+    for (size_t i = 0; i < ops.size(); ++i) {
+        auto* op = ops[i];
+        DataSemanticsError issue;
+        contracts::Invocation invocation;
+        auto fail = [&] {
+            *error =
+                "operator " + std::to_string(i + 1) + " " + op->Category() + "." + op->Name() + ": " + issue.message;
+            if (invocation.check.IsObject() && invocation.check.HasMember("reasons"))
+                *error += " " + Encode(invocation.check["reasons"]);
+            return false;
+        };
+        if (contracts::Component(querier, dynamic_cast<IOperatorContractIdentity*>(op), op->Category(), op->Name(),
+                                 &invocation.component, &issue))
+            return fail();
+        if (invocation.component.contract_state != "declared") break;
+        OperatorContractSnapshot definition;
+        if (!service) {
+            *error = "declared contract service unavailable";
+            return false;
+        }
+        if (service->Resolve(invocation.component.contract_ref.c_str(), &definition, &issue)) return fail();
+        Json params(rapidjson::kObjectType), inputs(rapidjson::kArrayType), context(rapidjson::kObjectType);
+        for (const auto& [key, value] : stmt.operator_with_params[i]) Set(params, key.c_str(), value, a);
+        Value locator(rapidjson::kObjectType);
+        Set(locator, "kind", "dataframe", a);
+        Set(locator, "name", "temporary", a);
+        auto snapshot = Snapshot("operator_stage", Token(), locator, fields, Value(rapidjson::kObjectType), "");
+        Value input(rapidjson::kObjectType);
+        Set(input, "port_id", Get((*definition.document)["inputs"][0], "port_id"), a);
+        input.AddMember("input_index", 0, a).AddMember("snapshot", Copy(snapshot, a), a);
+        inputs.PushBack(input, a);
+        Value shapes(rapidjson::kArrayType);
+        shapes.PushBack("dataframe", a);
+        context.AddMember("input_shapes", shapes, a).AddMember("finite_aggregation", true, a);
+        Set(context, "source", "temporary", a);
+        if (contracts::CheckInvocation(querier, &invocation, dynamic_cast<IOperatorConfigAdapter*>(op), params, inputs,
+                                       context, &issue))
+            return fail();
+        const auto& previews = invocation.check["output_previews"];
+        if (previews.Empty() || previews[0]["expected_fields"].IsNull()) break;
+        fields.CopyFrom(previews[0]["expected_fields"], a);
+    }
+    return true;
+}
+
 AggregateBatch ComputeDatabaseWindow(IDatabaseChannel* source, const SqlStatement& stmt, AggregateExecution* execution,
                                      uint64_t budget_bytes, const std::function<bool()>& interrupted) {
     if (interrupted()) return arrow::Status::Cancelled("aggregate_cancel: interrupted");
@@ -165,6 +247,9 @@ AggregateBatch ComputeDatabaseWindow(IDatabaseChannel* source, const SqlStatemen
     }
     sql = "SELECT " + projection + from;
     DatabaseInput input;
+#ifdef FLOWSQL_AGGREGATE_PROBE
+    ++testing::Probe().queries;
+#endif
     ARROW_RETURN_NOT_OK(input.Open(source, sql, columns));
     ARROW_RETURN_NOT_OK(Bind(stmt, input.schema, &plan));
     auto next = [&]() -> AggregateBatch {

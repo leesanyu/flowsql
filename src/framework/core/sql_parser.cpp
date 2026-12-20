@@ -423,12 +423,13 @@ void SqlParser::ParseAggregation(const SourceClauses& clauses, SqlStatement* stm
     query->streaming = kafka;
     const bool valid_io = kafka ? source.size() > 6 && stmt->dest.rfind("kafka.", 0) == 0 && stmt->dest.size() > 6
                                 : (db || dataframe) && df_output;
-    if (!aggregate || expression || native || stmt->HasOperator() || !valid_io || stmt->sources.size() != 1)
+    if (!aggregate || expression || native || (kafka && stmt->HasOperator()) || !valid_io || stmt->sources.size() != 1)
         return fail("unsupported aggregation source, projection, clause or destination");
     const char* first = std::min(group ? group : end, window ? window : end);
     pos_ = begin;
     end_ = first;
-    stmt->stage_filters.clear();
+    if (!stmt->stage_filters.empty() && stmt->stage_filters.front().after_stage == 0)
+        stmt->stage_filters.erase(stmt->stage_filters.begin());
     if (MatchKeyword("WHERE")) {
         stmt->where_clause = TrimRange(pos_, first);
         std::string reason;

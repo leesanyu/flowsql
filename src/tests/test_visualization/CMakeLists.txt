@@ -44,10 +44,10 @@ add_executable(test_visualization_dataframe_workflow test_dataframe_workflow.cpp
 target_include_directories(test_visualization_dataframe_workflow PRIVATE ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/services/visualization)
 add_thirddepen(test_visualization_dataframe_workflow arrow rapidjson httplib)
-target_link_libraries(test_visualization_dataframe_workflow OpenSSL::Crypto)
+target_link_libraries(test_visualization_dataframe_workflow flowsql_common OpenSSL::Crypto)
 target_compile_options(test_visualization_dataframe_workflow PRIVATE -UNDEBUG)
 set_target_properties(test_visualization_dataframe_workflow PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)
-add_test(NAME test_visualization_dataframe_workflow COMMAND test_visualization_dataframe_workflow)
+add_test(NAME test_visualization_dataframe_workflow COMMAND $<TARGET_FILE:test_visualization_dataframe_workflow>)
 add_test(NAME test_visualization_dataframe_transfer COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_dataframe_transfer.py ${CMAKE_BINARY_DIR}/output)
 set_tests_properties(test_visualization_dataframe_transfer PROPERTIES TIMEOUT 180
