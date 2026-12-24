@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <vector>
 
 namespace flowsql {
 namespace builtin {
@@ -17,6 +19,31 @@ namespace builtin {
 namespace {
 
 const char component_anchor = 0;
+
+class PassthroughWindowTask final : public IBlockTransformTask {
+ public:
+    int Open(std::shared_ptr<arrow::Schema> input_schema, std::shared_ptr<arrow::Schema>* output_schema) override {
+        if (!input_schema || !output_schema) return EINVAL;
+        *output_schema = std::move(input_schema);
+        return 0;
+    }
+
+    int ProcessBlock(const std::shared_ptr<arrow::RecordBatch>& input, int64_t ts_ms,
+                     std::vector<BlockTransformOutput>* outputs) override {
+        if (!input || !outputs || !outputs->empty()) return EINVAL;
+        outputs->push_back({input, ts_ms});
+        return static_cast<int>(BlockTransformStatus::kContinue);
+    }
+
+    int Flush(std::vector<BlockTransformOutput>* outputs) override {
+        if (!outputs || !outputs->empty()) return EINVAL;
+        return 0;
+    }
+
+    void Cancel() override {}
+    std::string LastError() const override { return {}; }
+};
+
 class ContractOperator final : public IOperator, public IOperatorContractIdentity {
  public:
     ContractOperator(IOperator* op, OperatorComponentContract identity) : op_(op), identity_(std::move(identity)) {}
@@ -40,6 +67,21 @@ std::string ToLowerAscii(std::string s) {
 }
 
 }  // namespace
+
+int BuiltinRegistryPlugin::CreateTask(const BlockTransformTaskConfig& config, IBlockTransformTask** task) {
+    if (!task) return EINVAL;
+    *task = nullptr;
+    if (config.struct_size < kBlockTransformTaskConfigSize ||
+        config.contract_version != kBlockTransformContractVersion || !config.task_id || !config.with_params_json ||
+        !config.pushed_filter_plan_json)
+        return EINVAL;
+    *task = new PassthroughWindowTask();
+    return 0;
+}
+
+void BuiltinRegistryPlugin::ReleaseTask(IBlockTransformTask* task) { delete task; }
+
+WindowBatchOperatorCapabilities BuiltinRegistryPlugin::WindowCapabilities() const { return {true, true, true, true}; }
 
 int BuiltinRegistryPlugin::Load(IQuerier* querier) {
     querier_ = querier;

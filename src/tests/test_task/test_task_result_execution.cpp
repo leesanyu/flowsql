@@ -375,11 +375,14 @@ void CheckWindowExecution(PluginLoader* loader, const std::string& root) {
     loader->Regist(IID_CHANNEL, static_cast<IChannel*>(&fixture.definition));
     loader->Regist(IID_BLOCK_STREAM_READER_FACTORY, static_cast<IBlockStreamReaderFactory*>(&fixture));
     loader->Regist(IID_RESULT_SINK_FACTORY, static_cast<IResultSinkFactory*>(&fixture));
-    const char* libs[]{SCHEDULER_PLUGIN_PATH, TASK_PLUGIN_PATH};
+    const char* libs[]{CONFIG_CHANNEL_PLUGIN_PATH, BUILTIN_PLUGIN_PATH, CATALOG_PLUGIN_PATH, SCHEDULER_PLUGIN_PATH,
+                       TASK_PLUGIN_PATH};
+    const auto config = "db_path=" + root + "/window-config.db";
+    const auto catalog = "data_dir=" + root + "/window-frames;operator_db_path=" + root + "/window-catalog.db";
     const auto task = "db_path=" + root + "/window.db";
     const auto scheduler = "result_dir=" + root + "/windows";
-    const char* options[]{scheduler.c_str(), task.c_str()};
-    assert(loader->Load(".", libs, options, 2) == 0 && loader->StartAll() == 0);
+    const char* options[]{config.c_str(), nullptr, catalog.c_str(), scheduler.c_str(), task.c_str()};
+    assert(loader->Load(".", libs, options, 5) == 0 && loader->StartAll() == 0);
     const auto sync =
         Call(loader, "/tasks/batch/execute", Object({{"sql_text", query}, {"mode", "sync"}}), error::BAD_REQUEST);
     assert(sync["error_code"] == "ASYNC_EXECUTION_REQUIRED" && !fixture.polls);
@@ -459,6 +462,30 @@ void CheckWindowExecution(PluginLoader* loader, const std::string& root) {
                 ++index;
             }
     }
+
+    fixture.Reset(false);
+    fixture.next = true;
+    fixture.resume = true;
+    const auto pipeline_sql =
+        query.substr(0, query.find(" INTO events.summary")) + " USING builtin.passthrough INTO events.summary";
+    const auto started = Call(loader, "/tasks/batch/execute", Object({{"sql_text", pipeline_sql}, {"mode", "async"}}));
+    const auto runtime_id = Get(started, "runtime_task_id");
+    const auto task_id = Get(started, "task_id");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (fixture.acknowledged < 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    assert(fixture.acknowledged == 2);
+    Call(loader, "/scheduler/batch/stop", Object({{"runtime_task_id", runtime_id}, {"mode", "stop"}}));
+    Json pipeline_detail;
+    do {
+        pipeline_detail = Call(loader, "/tasks/detail", Object({{"task_id", task_id}}));
+        if (Get(pipeline_detail, "status") == "stopped") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    assert(Get(pipeline_detail, "status") == "stopped");
+    assert(pipeline_detail["result"]["window"]["transform"]["enabled"].GetBool());
+    assert(pipeline_detail["result"]["window"]["transform_batches"].GetUint64() == 2);
+    assert(fixture.output.size() == 2 && fixture.output[0]->num_rows() == 2 && fixture.output[1]->num_rows() == 1);
 }
 
 void CheckAggregateQuota(PluginLoader* loader, const std::string& root) {

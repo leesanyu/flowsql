@@ -206,7 +206,18 @@ INTO dataframe.store_5min;
 
 ### 实时分区窗口
 
-要持续汇总事件，选择能独占全部分区、提供逐行分区信息的来源，在 `WINDOW TUMBLING (...)` 后指定 `INTO` 出口并异步执行。出口需要逐批返回交付结果。执行预览中的 `stream_window` 表示实时窗口。[结构化 Kafka 输入](kafka.md#结构化流时间窗口)可发布到 Kafka 事件出口或[直接写入已有数据库表](#实时窗口直接写库)。持续窗口后不能接算子。
+要持续汇总事件，选择能独占全部分区、提供逐行分区信息的来源，在 `WINDOW TUMBLING (...)` 后指定 `INTO` 出口并异步执行。出口需要逐批返回交付结果。执行预览中的 `stream_window` 表示实时窗口。[结构化 Kafka 输入](kafka.md#结构化流时间窗口)可发布到 Kafka 事件出口或[直接写入已有数据库表](#实时窗口直接写库)。
+
+窗口结果可以在出口前交给一个显式声明为“单批完成、无跨批状态、保序且输入输出一一对应”的算子：
+
+```sql
+SELECT app, window_start, window_end, window_status, COUNT(*) AS n
+FROM kafka.requests GROUP BY app
+WINDOW TUMBLING (ts UNIT unix_ms, INTERVAL 5 MINUTE)
+USING builtin.passthrough INTO kafka.app_5min
+```
+
+算子必须保留分组键、窗口起止、`window_status` 和原行序，可在此基础上增加指标列。算子在消费前完成能力和结构绑定；封窗行及正常停止的尾窗逐批变换，只有变换成功且出口全部确认后才确认来源。变换或出口失败时，`result.window.transform`、`result.publication` 和错误阶段用于核对已发范围与未确认来源位置。首期不支持跨批状态、多实体或改变行数的算子，也不恢复算子自身状态。
 
 同一分组跨分区合并。每个分区都出现通过过滤的事件后，最小的分区进度减去 `WATERMARK DELAY` 即为水位，省略延迟时按零计算。水位到达窗口右端时输出 `watermark`，右端点的记录计入下一窗。正常停止会排空尚未封闭的窗口并标为 `stopped`，取消不会补发。
 

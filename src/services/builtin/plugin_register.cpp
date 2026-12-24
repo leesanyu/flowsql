@@ -12,6 +12,8 @@
 #include "builtin_registry_plugin.h"
 
 BEGIN_PLUGIN_REGIST(flowsql::builtin::BuiltinRegistryPlugin)
-    ____INTERFACE(flowsql::IID_PLUGIN, flowsql::IPlugin)
-    ____INTERFACE(flowsql::IID_BUILTIN_REGISTRY, flowsql::IBuiltinRegistry)
+____INTERFACE(flowsql::IID_PLUGIN, flowsql::IPlugin)
+____INTERFACE(flowsql::IID_BUILTIN_REGISTRY, flowsql::IBuiltinRegistry)
+____INTERFACE(flowsql::IID_BLOCK_TRANSFORM_OPERATOR, flowsql::IBlockTransformOperator)
+____INTERFACE(flowsql::IID_WINDOW_BATCH_OPERATOR, flowsql::IWindowBatchOperator)
 END_PLUGIN_REGIST()

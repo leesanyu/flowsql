@@ -7,7 +7,10 @@
 #include <framework/interfaces/iblock_stream_schema.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <cerrno>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace flowsql::scheduler {
 int StreamWindowExecution::Fail(int rc, const char* reason, const char* phase) {
@@ -17,13 +20,35 @@ int StreamWindowExecution::Fail(int rc, const char* reason, const char* phase) {
 }
 
 int StreamWindowExecution::Bind(const std::shared_ptr<const AggregateQuery>& query, IBlockStreamChannel* definition,
-                                IResultSinkWriter* writer, BlockTransformRunControl* control) {
+                                IResultSinkWriter* writer, BlockTransformRunControl* control,
+                                IBlockTransformTask* transform_task) {
     if (!control) return Fail(EINVAL, "ASYNC_EXECUTION_REQUIRED", "request");
     std::string reason;
     auto input = dynamic_cast<IBlockStreamSchema&>(*definition).ArrowSchema();
     if (!input || !BindAggregation(query, input, &plan, &reason))
         return Fail(EINVAL, "WINDOW_BIND_FAILED", "aggregate_bind");
-    const int rc = writer->Open(plan.output);
+    transform = transform_task;
+    transform_output = plan.output;
+    if (transform) {
+        try {
+            const int rc = transform->Open(plan.output, &transform_output);
+            if (rc != 0 || !transform_output) {
+                try {
+                    detail = transform->LastError();
+                } catch (...) {
+                    detail = "window transform Open failed";
+                }
+                return Fail(rc != 0 ? rc : EPROTO, "WINDOW_TRANSFORM_OPEN_FAILED", "transform_open");
+            }
+        } catch (const std::exception& ex) {
+            detail = ex.what();
+            return Fail(EIO, "WINDOW_TRANSFORM_OPEN_FAILED", "transform_open");
+        } catch (...) {
+            detail = "unknown transform Open exception";
+            return Fail(EIO, "WINDOW_TRANSFORM_OPEN_FAILED", "transform_open");
+        }
+    }
+    const int rc = writer->Open(transform_output);
     return rc ? Fail(rc, "WINDOW_SINK_OPEN_FAILED", "sink_open") : 0;
 }
 
@@ -65,6 +90,23 @@ std::string StreamWindowExecution::Summary() const {
     count("source_batches", source_batches);
     count("acknowledged_batches", acknowledged_batches);
     count("unacknowledged_rows", unacknowledged_rows);
+    count("transform_batches", transform_batches);
+    count("transform_rows", transform_rows);
+    w.Key("transform");
+    w.StartObject();
+    w.Key("enabled");
+    w.Bool(transform != nullptr);
+    if (!code.empty() && stage.rfind("transform", 0) == 0) {
+        w.Key("code");
+        w.String(code.c_str());
+        w.Key("stage");
+        w.String(stage.c_str());
+        if (!detail.empty()) {
+            w.Key("detail");
+            w.String(detail.c_str());
+        }
+    }
+    w.EndObject();
     auto positions = [&](const char* key, const auto& offsets) {
         w.Key(key);
         w.StartArray();
@@ -128,6 +170,56 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
     };
     auto deliver = [&](const std::shared_ptr<arrow::RecordBatch>& batch, StreamAggregation& windows) -> WindowReceipt {
         if (cancelled() || assignment() || cancelled()) return {0, false};
+        std::shared_ptr<arrow::RecordBatch> delivery_batch = batch;
+        if (transform) {
+            std::vector<BlockTransformOutput> outputs;
+            int transform_rc = 0;
+            try {
+                transform_rc = transform->ProcessBlock(batch, 0, &outputs);
+            } catch (const std::exception& ex) {
+                detail = ex.what();
+                Fail(EIO, "WINDOW_TRANSFORM_FAILED", "transform");
+                return {0, false};
+            } catch (...) {
+                detail = "unknown transform ProcessBlock exception";
+                Fail(EIO, "WINDOW_TRANSFORM_FAILED", "transform");
+                return {0, false};
+            }
+            if (transform_rc != static_cast<int>(BlockTransformStatus::kContinue) || outputs.size() != 1 ||
+                !outputs.front().batch || outputs.front().batch->num_rows() != batch->num_rows() ||
+                !outputs.front().batch->schema()->Equals(*transform_output, true)) {
+                if (transform_rc != 0) {
+                    try {
+                        detail = transform->LastError();
+                    } catch (...) {
+                        detail = "transform ProcessBlock failed";
+                    }
+                } else if (outputs.size() != 1) {
+                    detail = "window transform must return exactly one output batch";
+                } else if (!outputs.front().batch) {
+                    detail = "window transform returned a null output batch";
+                } else if (outputs.front().batch->num_rows() != batch->num_rows()) {
+                    detail = "window transform changed row count";
+                } else {
+                    detail = "window transform returned an unexpected schema";
+                }
+                Fail(EINVAL, "WINDOW_TRANSFORM_CONTRACT", "transform");
+                return {0, false};
+            }
+            for (int i = 0; i < batch->num_columns(); ++i) {
+                const auto& input_field = batch->schema()->field(i);
+                const auto& output_field = outputs.front().batch->schema()->field(i);
+                if (input_field->name() != output_field->name() || !input_field->type()->Equals(output_field->type()) ||
+                    !outputs.front().batch->column(i)->Equals(batch->column(i))) {
+                    detail = "window transform changed input columns or row order";
+                    Fail(EINVAL, "WINDOW_TRANSFORM_CONTRACT", "transform");
+                    return {0, false};
+                }
+            }
+            delivery_batch = outputs.front().batch;
+            ++transform_batches;
+            transform_rows += static_cast<uint64_t>(delivery_batch->num_rows());
+        }
         const auto before = writer->Report();
         // Flush delivers one page of one nonempty window at a time.
         auto boundary = [&](const char* name) {
@@ -146,12 +238,12 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
         publish();
         int rc;
         try {
-            rc = writer->Write(batch);
+            rc = writer->Write(delivery_batch);
         } catch (const std::exception&) {
             rc = Fail(EIO, "WINDOW_DELIVERY_FAILED", "sink_deliver");
         }
         const auto after = writer->Report();
-        const auto size = static_cast<uint64_t>(batch->num_rows());
+        const auto size = static_cast<uint64_t>(delivery_batch->num_rows());
         const auto confirmed = after.confirmed_rows - before.confirmed_rows;
         const auto unknown = after.unknown_rows - before.unknown_rows;
         const auto unsent = after.not_sent_rows - before.not_sent_rows;
@@ -247,6 +339,27 @@ int StreamWindowExecution::Run(IBlockStreamChannel* reader, IResultSinkWriter* w
     if (int rc = computed(windows.Stop())) return rc;
     update();
     if (cancelled()) return cancel();
+    if (transform && transform_batches != 0) {
+        std::vector<BlockTransformOutput> outputs;
+        int rc = 0;
+        try {
+            rc = transform->Flush(&outputs);
+        } catch (const std::exception& ex) {
+            detail = ex.what();
+            return Fail(EIO, "WINDOW_TRANSFORM_FAILED", "transform_flush");
+        } catch (...) {
+            detail = "unknown transform Flush exception";
+            return Fail(EIO, "WINDOW_TRANSFORM_FAILED", "transform_flush");
+        }
+        if (rc != 0 || !outputs.empty()) {
+            try {
+                detail = transform->LastError();
+            } catch (...) {
+                detail = "window transform Flush failed";
+            }
+            return Fail(rc != 0 ? rc : EINVAL, "WINDOW_TRANSFORM_CONTRACT", "transform_flush");
+        }
+    }
     const int rc = writer->Finish();
     if (cancelled()) return cancel();
     return rc ? Fail(rc, "WINDOW_DRAIN_FAILED", "sink_finish") : record(Phase::Stopped, windows);

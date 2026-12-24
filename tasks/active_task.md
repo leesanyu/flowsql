@@ -1,5 +1,15 @@
 # 即时工作台
 
+2026-12-24 · WIP=0 · [窗口后算子组合](archive/feat-stream-window-pipeline.md) 已完成并归档
+
+- 业务意图：让固定时间窗口的封窗行和停止尾窗行，在来源确认前经显式声明的无状态逐批算子变换后交付 Kafka 或数据库，保留窗口身份并可核对变换/出口失败范围。
+- Non-Goals：不改窗口水位、分区分配、来源位点和检查点算法；不支持跨批状态、改行数、多实体输出、算子恢复或 Baseliner 在线建模。
+- 允许修改文件：`src/framework/interfaces/istream_window.h`、`src/services/builtin/{builtin_registry_plugin.h,builtin_registry_plugin.cpp,plugin_register.cpp,CMakeLists.txt}`、`src/services/scheduler/{scheduler_plugin.h,scheduler_routes.cpp,scheduler_stream_executor.cpp,scheduler_stream_window.h,scheduler_stream_window.cpp}`、`src/tests/test_task/test_task_result_execution.cpp`、`docs/sql-workflow.md`、`tasks/{active_task,product_backlog,midterm-assessment}.md`、`tasks/archive/{feat-stream-window-pipeline,feat-window-database-sink}.md`。
+- 验收命令：`cmake -B build src`；`cmake --build build --target test_task test_framework flowsql_builtin flowsql_scheduler -j$(nproc)`；定向运行 `test_task` 与 `test_framework` 中窗口/聚合用例；`clang-format --dry-run -Werror`、`git diff --check`。
+- 时间盒：30 分钟；停止条件：接口、绑定前置检查、逐批变换、窗口身份/行数校验及失败阶段完成并有定向测试证据；超出范围的问题只记录。
+
+- 完成：接口、内置直通能力、窗口逐批变换、窗口身份/行数/结构校验、取消唤醒、错误阶段摘要及文档已交付。`test_task_result_execution`、`test_kafka_execution`、`test_window_database_sink`、`test_framework`、`test_task` 全部通过；格式和 diff 检查通过。未执行需要外部受管 Kafka/数据库认证的 native/docker 矩阵。
+
 2026-12-20 16:54 · WIP=0 · [活动窗口检查点恢复](archive/feat-window-checkpoint-recovery.md) 已完成并归档
 
 - T1 快照、预算和存储通过 t1.log 2/2。T2 通过 t2-repeat.log 8/8（含 3 个环境检查）、real2.log 1/1。真实双分区 Kafka 进程异常退出后，第 3 代从 [2,1] 到 [5,4]，首窗 5/4/100/25/10/40，逐行对照一致。证据缓存 evidence/window-checkpoint-recovery/。

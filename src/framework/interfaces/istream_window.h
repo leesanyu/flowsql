@@ -3,6 +3,7 @@
 #pragma once
 
 #include <arrow/type_fwd.h>
+#include <framework/interfaces/iblock_transform_operator.h>
 #include <framework/interfaces/iresult_sink.h>
 #include <map>
 #include <vector>
@@ -44,5 +45,22 @@ interface IWindowSource {
     virtual int CheckAssignment(const std::string& ownership) = 0;
     // Input is the outstanding rows. Fill partition identities and available offsets.
     virtual int DescribeWindowBatch(WindowBatch * batch) = 0;
+};
+
+// {0x6d1f0c34-8b8f-4d6b-a91e-3d0f6aa3b1c2}
+const Guid IID_WINDOW_BATCH_OPERATOR = {0x6d1f0c34, 0x8b8f, 0x4d6b, {0xa9, 0x1e, 0x3d, 0x0f, 0x6a, 0xa3, 0xb1, 0xc2}};
+
+struct WindowBatchOperatorCapabilities {
+    bool single_batch = false;
+    bool stateless = false;
+    bool preserves_order = false;
+    bool one_to_one = false;
+};
+
+// Optional provider capability for a window-after transform. The scheduler checks this
+// before acquiring the source; the task itself is still created through the block-transform ABI.
+interface IWindowBatchOperator {
+    virtual ~IWindowBatchOperator() = default;
+    virtual WindowBatchOperatorCapabilities WindowCapabilities() const = 0;
 };
 }  // namespace flowsql

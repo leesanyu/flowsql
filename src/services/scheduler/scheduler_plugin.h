@@ -32,6 +32,7 @@
 #include <framework/interfaces/irouter_handle.h>
 #include <framework/interfaces/ischeduler_control_service.h>
 #include <framework/interfaces/istream_channel.h>
+#include <framework/interfaces/istream_window.h>
 
 #include <rapidjson/document.h>
 
@@ -282,6 +283,8 @@ class SchedulerPlugin : public IPlugin, public IRouterHandle, public ISchedulerC
         bool has_non_stream_source = false;
         bool has_block_source = false;
         IResultSinkFactory* window_sink = nullptr;
+        BlockTransformProviderRef window_provider;
+        CppOperatorCapabilityLease window_provider_lease;
     };
     static rapidjson::Document DatabaseLocator(const std::string& source);
     struct PreviewBinding {

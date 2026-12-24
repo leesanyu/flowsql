@@ -1307,12 +1307,6 @@ int32_t SchedulerPlugin::ExecuteStatement(const SqlStatement& stmt, const std::s
                                      op_ref.name);
                 return error::CONFLICT;
             }
-            if (stmt.aggregation && transform_provider) {
-                rsp = BuildExecutionErrorJson(
-                    "aggregate requires a finite table operator: " + op_ref.category + "." + op_ref.name,
-                    "CONTRACT_INCOMPATIBLE", "aggregate_bind");
-                return error::BAD_REQUEST;
-            }
             if (database_block_candidate && !input_database_relation.empty() &&
                 (!transform_provider.capability ||
                  !dynamic_cast<IBlockTransformSourceConfigProvider*>(transform_provider.capability)))

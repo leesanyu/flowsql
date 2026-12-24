@@ -445,6 +445,8 @@ SchedulerPlugin::BlockTransformProviderRef SchedulerPlugin::FindBlockTransformOp
         });
         if (traversal_rc != 0) return traversal_rc;
 
+        void* static_selected = *selected;
+        const auto static_component = selected_component;
         CppOperatorCapabilityLease acquired_dynamic_lease;
         bool invalid_dynamic_lease = false;
         traversal_rc = querier_->Traverse(IID_CPP_OPERATOR_PLUGIN_REGISTRY, [&](void* value) -> int {
@@ -482,6 +484,11 @@ SchedulerPlugin::BlockTransformProviderRef SchedulerPlugin::FindBlockTransformOp
         if (traversal_rc != 0) return traversal_rc;
         if (invalid_dynamic_lease) return EPROTO;
         *contract_ambiguous = matches > 1;
+        if (matches == 0) {
+            *selected = static_selected;
+            selected_component = static_component;
+            return 0;
+        }
         if (matches != 1) {
             *selected = nullptr;
             return 0;
@@ -2086,6 +2093,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
             report.code = window.code;
             report.stage = window.stage;
         }
+        if (!window.detail.empty() && report.detail.empty()) report.detail = window.detail;
         const auto result = summary(report);
         if (control) control->Publish(result);
         rapidjson::StringBuffer b;
@@ -2188,6 +2196,30 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     if (!defer_writer) {
         if (int rc = create_writer()) return finish_response(rc, "failed");
     }
+    using WindowTaskHolder = std::unique_ptr<IBlockTransformTask, std::function<void(IBlockTransformTask*)>>;
+    WindowTaskHolder window_transform(nullptr, [provider](IBlockTransformTask* task) {
+        if (!task || !provider) return;
+        try {
+            provider.capability->ReleaseTask(task);
+        } catch (...) {
+        }
+    });
+    if (window_sink && provider) {
+        FilterTaskSessionPlan empty_filter;
+        empty_filter.pushed_filter_plan_json = kEmptyCanonicalFilterPlan;
+        IBlockTransformTask* raw_task = nullptr;
+        std::string task_error;
+        const auto create = CreateBlockTransformTaskSession(provider.capability, NextStreamTaskId(),
+                                                            MakeWithParamsJson(stmt.operator_with_params.front()),
+                                                            empty_filter, &raw_task, &task_error);
+        if (create != FilterPlanError::kNone || !raw_task) {
+            fallback.code = "WINDOW_TRANSFORM_CREATE_FAILED";
+            fallback.stage = "transform_open";
+            fallback.detail = task_error;
+            return finish_response(EIO, "failed");
+        }
+        window_transform.reset(raw_task);
+    }
     std::shared_ptr<IBlockStreamChannel> window_reader;
     struct WakeGuard {
         std::shared_ptr<BlockTransformRunControl> c;
@@ -2197,9 +2229,10 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
     } wake{control};
     auto bind_writer = [&](IBatchReader* reader = nullptr) {
         if (control)
-            control->BindWake([control, p = writer.get(), reader] {
+            control->BindWake([control, p = writer.get(), reader, transform = window_transform.get()] {
                 if (control->cancel_requested.load()) {
                     p->Cancel();
+                    if (transform) transform->Cancel();
                     if (reader) reader->Cancel();
                 }
             });
@@ -2209,7 +2242,7 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
         int rc;
         try {
             // Creating the exclusive reader may already subscribe. Validate the sink first.
-            rc = window.Bind(stmt.aggregation, block, writer.get(), control.get());
+            rc = window.Bind(stmt.aggregation, block, writer.get(), control.get(), window_transform.get());
             if (!rc && !control->cancel_requested.load()) {
                 std::string reason;
                 rc = CreateExclusiveBlockReader(
@@ -2219,9 +2252,10 @@ int32_t SchedulerPlugin::ExecuteResultSink(IChannel* source, const SqlStatement&
                     window.Fail(rc, "WINDOW_READER_OPEN_FAILED", "source_open");
                 } else {
                     block = window_reader.get();
-                    control->BindWake([control, block, p = writer.get()] {
+                    control->BindWake([control, block, p = writer.get(), transform = window_transform.get()] {
                         if (control->cancel_requested.load()) {
                             p->Cancel();
+                            if (transform) transform->Cancel();
                             block->Cancel();
                         }
                     });
@@ -2958,6 +2992,8 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
     out->has_non_stream_source = false;
     out->has_block_source = false;
     out->window_sink = nullptr;
+    out->window_provider = {};
+    out->window_provider_lease = {};
     if (err_rsp) err_rsp->clear();
 
     auto fail = [&](int32_t status, const std::string& message,
@@ -3052,8 +3088,28 @@ int32_t SchedulerPlugin::ResolveSourceBindings(const SqlStatement& stmt, SourceR
             auto* provider = dynamic_cast<IBlockStreamSchema*>(source_ch);
             auto schema = provider ? provider->ArrowSchema() : nullptr;
             if (source_type != ChannelType::kBlockStream || !definition || !definition->SupportsPartitionedWindows() ||
-                !schema || !stmt.aggregation->width_ms || stmt.HasOperator())
+                !schema || !stmt.aggregation->width_ms)
                 return fail(error::BAD_REQUEST, "WINDOW_SOURCE_UNSUPPORTED");
+            if (stmt.HasOperator()) {
+                if (stmt.operators.size() != 1 ||
+                    std::any_of(stmt.stage_filters.begin(), stmt.stage_filters.end(),
+                                [](const auto& filter) { return filter.after_stage > 0; }))
+                    return fail(error::BAD_REQUEST, "WINDOW_OPERATOR_INCOMPATIBLE");
+                bool ambiguous = false;
+                int traversal = 0;
+                CppOperatorCapabilityLease lease;
+                auto candidate = FindBlockTransformOperator(
+                    stmt.operators.front().category, stmt.operators.front().name, &lease, &ambiguous, &traversal);
+                auto* capability =
+                    candidate.capability ? dynamic_cast<IWindowBatchOperator*>(candidate.capability) : nullptr;
+                const auto declared = capability ? capability->WindowCapabilities() : WindowBatchOperatorCapabilities{};
+                if (ambiguous || traversal != 0 || !candidate || !capability || !declared.single_batch ||
+                    !declared.stateless || !declared.preserves_order || !declared.one_to_one) {
+                    return fail(error::BAD_REQUEST, "WINDOW_OPERATOR_INCOMPATIBLE");
+                }
+                out->window_provider = candidate;
+                out->window_provider_lease = std::move(lease);
+            }
             AggregatePlan plan;
             std::string reason;
             if (!BindAggregation(stmt.aggregation, schema, &plan, &reason)) return fail(error::BAD_REQUEST, reason);
@@ -3897,12 +3953,6 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
             *err_rsp = BuildErrorJson("operator policy lookup failed");
             return error::BAD_REQUEST;
         }
-        if (provider && stmt.aggregation) {
-            *err_rsp = BuildExecutionErrorJson("aggregate requires a finite table operator: " +
-                                                   stmt.operators.front().category + "." + stmt.operators.front().name,
-                                               "CONTRACT_INCOMPATIBLE", "aggregate_bind");
-            return error::BAD_REQUEST;
-        }
         if (provider) {
             bool snapshot_transform = false;
             if (source_resolved.channels.size() == 1) {
@@ -3911,39 +3961,49 @@ int32_t SchedulerPlugin::ClassifySqlTaskKind(const SqlStatement& stmt, std::stri
                 auto* frame = dynamic_cast<IBlockTransformDataFrameInputProvider*>(provider.capability);
                 const bool dataframe =
                     dynamic_cast<IDataFrameChannel*>(source) && frame && frame->SupportsDataFrameInput();
-                snapshot_transform = database || dataframe;
-                if (snapshot_transform && !ValidSnapshotTransform(stmt)) {
-                    *err_rsp = BuildErrorJson("snapshot block input requires one operator, SELECT *, and no WHERE");
-                    return error::BAD_REQUEST;
-                }
-                if (database) {
-                    std::string category, name, relation;
-                    if (!ParseDatabaseDestination(stmt.sources.front(), &category, &name, &relation) ||
-                        (!relation.empty() &&
-                         !dynamic_cast<IBlockTransformSourceConfigProvider*>(provider.capability))) {
-                        *err_rsp = BuildErrorJson("unsupported database block input");
+                if ((dynamic_cast<IDataFrameChannel*>(source) && !dataframe) ||
+                    (database && !dynamic_cast<IBlockTransformSourceConfigProvider*>(provider.capability))) {
+                    provider = {};
+                } else {
+                    snapshot_transform = database || dataframe;
+                    if (snapshot_transform && !ValidSnapshotTransform(stmt)) {
+                        *err_rsp = BuildErrorJson("snapshot block input requires one operator, SELECT *, and no WHERE");
                         return error::BAD_REQUEST;
+                    }
+                    if (database) {
+                        std::string category, name, relation;
+                        if (!ParseDatabaseDestination(stmt.sources.front(), &category, &name, &relation) ||
+                            (!relation.empty() &&
+                             !dynamic_cast<IBlockTransformSourceConfigProvider*>(provider.capability))) {
+                            *err_rsp = BuildErrorJson("unsupported database block input");
+                            return error::BAD_REQUEST;
+                        }
                     }
                 }
             }
-            TransformDestination destination;
-            const auto target_rc = preview ? destination.Describe(provider.capability, stmt, err_rsp)
-                                           : destination.Resolve(querier_, provider.capability, stmt, err_rsp);
-            if (target_rc != error::OK) return target_rc;
-            TransformOutputPlan plan;
-            std::string reason;
-            if (PlanTransformOutput(querier_, provider.capability, stmt, continuous_input,
-                                    !destination.name.empty() && destination.relation.empty(), &plan, &reason)) {
-                *err_rsp = BuildErrorJson(reason);
-                return error::BAD_REQUEST;
+            if (provider && source_resolved.window_sink) {
+                operator_async = true;
+                operator_continuous = true;
+            } else if (provider) {
+                TransformDestination destination;
+                const auto target_rc = preview ? destination.Describe(provider.capability, stmt, err_rsp)
+                                               : destination.Resolve(querier_, provider.capability, stmt, err_rsp);
+                if (target_rc != error::OK) return target_rc;
+                TransformOutputPlan plan;
+                std::string reason;
+                if (PlanTransformOutput(querier_, provider.capability, stmt, continuous_input,
+                                        !destination.name.empty() && destination.relation.empty(), &plan, &reason)) {
+                    *err_rsp = BuildErrorJson(reason);
+                    return error::BAD_REQUEST;
+                }
+                if (preview && (snapshot_transform || source_resolved.has_block_source)) {
+                    binding.transform = true;
+                    binding.foreground = plan.policy.foreground_schema;
+                    binding.checkpoint = dynamic_cast<ICheckpointRecovery*>(provider.capability) != nullptr;
+                }
+                operator_async = plan.policy.requires_async;
+                operator_continuous = plan.policy.continuous;
             }
-            if (preview && (snapshot_transform || source_resolved.has_block_source)) {
-                binding.transform = true;
-                binding.foreground = plan.policy.foreground_schema;
-                binding.checkpoint = dynamic_cast<ICheckpointRecovery*>(provider.capability) != nullptr;
-            }
-            operator_async = plan.policy.requires_async;
-            operator_continuous = plan.policy.continuous;
         }
     }
     *task_kind = source_resolved.has_stream_source ? "stream" : "batch";
