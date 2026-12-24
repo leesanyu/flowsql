@@ -25,12 +25,10 @@
 
 ## 待办 Feature
 
-[中期评估](midterm-assessment.md#L1203)对应的 15 项主线中已有 14 项完成。剩余的非网络指标持续消费按下表顺序推进。具体前置关系见各规格。另两项列入[长远规划](#长远规划)。
+[中期评估](midterm-assessment.md#L1203)对应的 15 项近期主线已全部完成，按类别列在[已完成能力](#已完成能力)。当前待办如下，具体边界见各规格；长远事项列在[长远规划](#长远规划)。
 
 | 状态 | Feature | 优先级 | 目标 | 规格 |
 | --- | --- | --- | --- | --- |
-| [x] | 窗口后算子组合 (`stream-window-pipeline`) | P2 | 让实时指标用户将封窗结果直接交给相容的无状态逐批算子，保留窗口身份和状态，变换与交付失败时可核对未确认范围。 | [归档](archive/feat-stream-window-pipeline.md) |
-| [ ] | 非网络指标持续消费 (`published-metrics-poll`) | P2 | 让已有可靠发布依据的非网络指标生产者接入持续基线分析，消费端可按完整时间桶续算，接入时无需修改调度器、公共数据库逻辑或基线算法。 | [规格](specs/feat-published-metrics-poll.md) |
 | [ ] | 规则检测与告警闭环 (`rule-detection-alerting`) | P2 | 让持续关注网络性能与安全异常的用户，将已有协议事实、统计或基线结果转化为可复用的检测条件与可追溯告警，并交付给使用者或外部系统，减少反复人工查询；当前聚焦检测、告警与结果交付的能力目标，后续再明确规则体系、告警生命周期、通知方式及集成范围。 | 待明确后创建 |
 | [ ] | 原始报文保存与调查 (`packet-evidence-investigation`) | P2 | 让网络调查用户能够从分析结果定位相关原始报文，复核会话与协议事实并取得调查所需证据；首期围绕已有 PCAP 与分析结果建立来源关联、按条件检索、证据回溯及导出路径，明确原始数据未保留、缺失或过期时的可用边界；实时滚动留包与存储策略后续作为独立能力规划。 | 待创建 |
 
@@ -81,6 +79,7 @@
 | [x] | 实时窗口通用化 (`stream-window-core`) | P2 | 让能提供分区进度的实时来源复用事件时间窗口，无需在解析器、调度器或窗口计算中增加来源专属判断，封窗结果和来源确认可核对。 | [归档](archive/feat-stream-window-core.md) |
 | [x] | 实时窗口直接写库 (`window-database-sink`) | P2 | 让需要持久化窗口指标的用户直接向数据库表交付结果，无需中间 Topic，写入未确认时可定位受影响范围。 | [归档](archive/feat-window-database-sink.md) |
 | [x] | 活动窗口检查点恢复 (`window-checkpoint-recovery`) | P2 | 让持续计算用户在中断后核验输入位点、未封窗状态与输出确认，能证明连续时续算，证据不足时保留待核对原因。 | [归档](archive/feat-window-checkpoint-recovery.md) |
+| [x] | 窗口后算子组合 (`stream-window-pipeline`) | P2 | 让实时指标用户将封窗结果直接交给相容的无状态逐批算子，保留窗口身份和状态，变换与交付失败时可核对未确认范围。 | [归档](archive/feat-stream-window-pipeline.md) |
 | [x] | 数据流执行前预览 (`flow-execution-preview`) | P2 | 让工作台用户在提交前核对计算位置、数据搬运、阶段结构和恢复限制，识别会读取明细或占用整表内存的任务。 | [归档](archive/feat-flow-execution-preview.md) |
 | [x] | 流式算子时间驱动 (`stream-time-drive`) | P0 | 让实时有状态算子在暂时无包、持续繁忙及输出背压期间仍能获得版本化时间通知并按期维护；正常 EOF 单次终结且错误/取消不伪装成 EOF，使 `npm.basic` 可按最早截止时间驱动同一任务内全部已启用模块而不受当前观察结果影响。 | [归档](archive/feat-stream-time-drive.md) |
 | [x] | 配置资源通道 (`config-channel`) | P1 | 让需要跨任务复用静态规则、映射或字典的用户和算子不再绑定各自的本地配置目录；交付 JSON/YAML/XML 文件上传、具名配置通道、永久保存、重启恢复和不可变递增版本，消费者可用 `config.<name>@<revision>` 精确取得带格式、业务 Schema 与内容摘要的只读快照；不把配置通道作为普通 SQL 数据面或密钥管理系统。 | [归档](archive/feat-config-channel.md) |
@@ -184,6 +183,7 @@
 | [x] | 通用基线检测 (`baseline`) | P1 | 提供 Value、Ratio、Relation 三类基线的 bootstrap、在线 rolling、可信度和风险融合能力。 | [归档](archive/feat-baseline.md) |
 | [x] | Baseline 插件检视修复 (`baseline-review-fixes`) | P1 | 为使用 Value、Ratio、Relation 进行历史预热和在线检测的调用方，修复观测顺序、训练兼容、检测口径及资源累积问题；交付一致的历史/在线处理、隔离的状态替换、完整状态释放与可选容量约束，以及纳入常规 CTest 的回归保证，保持既有公共接口和数据格式。 | [归档](archive/feat-baseline-review-fixes.md) |
 | [x] | Baseline 封装算子 (`baseline-operator`) | P1 | 让分析已落库 NPM 流量数据的用户，通过显式表/字段配置持续获得实际值、预期值、上下条带和偏离结果，并按配置产出未来预测；交付 explore.baseliner 的三类基线分析、独立结果表与模型/消费位置一致持久化，使结果可查询、源表保持原始事实且重启延续学习，同时提供有限容量与在线不活跃维护；字段映射可复用于普通业务表，探索性分析算子统一归属 explore 类别。 | [归档](archive/feat-baseline-operator.md) |
+| [x] | 非网络指标持续消费 (`published-metrics-poll`) | P2 | 让已有可靠发布依据的非网络指标生产者接入持续基线分析，消费端可按完整时间桶续算，接入时无需修改调度器、公共数据库逻辑或基线算法。 | [归档](archive/feat-published-metrics-poll.md) |
 | [x] | Baseliner 单表与 DataFrame 分析及输出 (`baseliner-single-source`) | P1 | 让测试指定数据库表和上传 CSV 的离线分析用户，直接通过三段数据库或 DataFrame 来源执行基线任务，在 WITH 内配置少量指标并指定模型参数出口，通过单一 INTO 指定评估/预测结果出口；交付可分别查询的最终模型与一致的分析结果，减少重复配置并保持源数据、有限快照、原持续发布进度及托管恢复保证。 | [归档](archive/feat-baseliner-single-source.md) |
 | [x] | Baseline/Baseliner 生命周期与评估契约修复 (`baseliner-contract-safety`) | P1 | 为通过 Scheduler 加载并调度 Baseline 分析的用户，修复停机清理与活动任务冲突、取消与输出会话交接冲突，以及冷启动依赖诊断文本的问题；交付先排空任务再释放插件状态、在途取消结束后再关闭会话、通过插件显式状态输出有效评估结果的保证。 | [归档](archive/feat-baseliner-contract-safety.md) |
 

@@ -1,0 +1,5 @@
+add_library(flowsql_retail_metrics SHARED retail_published.cpp)
+target_include_directories(flowsql_retail_metrics PRIVATE ${CMAKE_SOURCE_DIR})
+add_thirddepen(flowsql_retail_metrics arrow rapidjson)
+target_compile_options(flowsql_retail_metrics PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+set_target_properties(flowsql_retail_metrics PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output)

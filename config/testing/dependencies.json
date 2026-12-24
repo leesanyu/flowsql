@@ -1330,6 +1330,9 @@
       "resources": [
         "visualization_browser"
       ]
-    }
+    },
+    "test_retail_published": {"services":["postgres"],"role":"source","location":"native","resources":["database_baseliner"]},
+    "test_retail_published_recovery": {"services":["postgres"],"role":"production","location":"native","resources":["database_baseliner"]},
+    "test_retail_published_cost": {"services":["postgres"],"role":"source","location":"native","resources":["database_baseliner"]}
   }
 }

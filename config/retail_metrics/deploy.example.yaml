@@ -1,0 +1,10 @@
+# Merge this plugins list into the existing execution service in deploy-single.yaml.
+# Keep its Gateway/Router/Scheduler/Task/Catalog/Binaddon configuration.
+# The database file contains the registered postgres.retail and postgres.baseline channels.
+# Activate explore.baseliner in the operator catalog as described in docs/baseliner.md.
+plugins:
+  - name: libflowsql_retail_metrics.so
+    option: retail.settled
+  - name: libflowsql_baseline.so
+  - name: libflowsql_database.so
+    option: config_file=config/flowsql.yml

@@ -102,7 +102,7 @@ GROUP BY store;
 | [离线网络分析](docs/npm.md#选择模块和结果) | PCAP 或 PCAPNG | DataFrame 或托管数据库 | 普通输出用 `observing` 选一个实体，托管目标保存所有启用实体 |
 | [持续网络分析](docs/npm.md#保存所有实体并查询) | 网卡或 Kafka 原始包 | SQLite、MySQL、PostgreSQL、ClickHouse 托管结果 | `npm.basic` 要求两段数据库目标，例如 `sqlite.npm` |
 | [快照基线分析](docs/baseliner.md#输入与配置) | DataFrame 或四类数据库 | 评估、预测和可选模型参数，或托管结果 | 数据库出口支持 SQLite、MySQL、PostgreSQL。ClickHouse 可作输入 |
-| [持续基线分析](docs/baseliner.md#结果保存与恢复) | 提供已提交位置和时间桶闭合依据的数据库来源 | 托管数据库中的结果、模型与消费进度 | `poll` 要求可验证的输入进度，普通业务时间列不足以证明完整性 |
+| [持续基线分析](docs/baseliner.md#结果保存与恢复) | 提供已提交位置和时间桶闭合依据的数据库来源 | 托管数据库中的结果、模型与消费进度 | `poll` 要求可验证的输入进度；参见[门店结算接入示例](docs/retail-metrics.md) |
 | [结果事件发布](docs/kafka.md#分析结果发布) | DataFrame、数据库查询或相容的单一结构结果 | Kafka JSON 事件或按键更新 | NPM 多实体、基线专用结果先落表再选取发布 |
 | [原始包远端发布](docs/kafka.md#原始包接入与发布) | 网卡 | Kafka `flowsql_packet` | 仅 `SELECT *` 直通，不能同时过滤、投影或使用算子 |
 | [流式算子](docs/sql-workflow.md#任务组与流式通道) | Stream 通道 | Stream、可追加的 DataFrame 或明确的数据库表 | 单条 Stream 需要一个流式算子和 `INTO`，通道须支持对应读写方式 |

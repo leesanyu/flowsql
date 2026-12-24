@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "task_key": "store-minute-baseline",
+  "source": "postgres.retail",
+  "mode": "poll",
+  "clock": {"bucket_seconds": 60, "timezone": "UTC"},
+  "calendar": {"calendar_id": "cn-holiday", "calendar_version": "2026.1"},
+  "read_policy": {"page_rows": 4096, "poll_interval_ms": 1000, "max_pending_bytes": 16777216},
+  "forecast": {"horizon_buckets": 2},
+  "persistence": {"checkpoint_every_buckets": 4, "checkpoint_interval_ms": 1000, "restore": "if_exists"},
+  "datasets": [{
+    "id": "sales",
+    "table": "retail_sales_facts",
+    "fields": {"bucket": "int64", "store_id": "int64", "sale_id": "int64", "amount": "float64"},
+    "scope": {"contract": "retail.settled", "producer_scope": "store-demo"},
+    "series_keys": ["store_id"],
+    "deduplicate": {"keys": ["store_id", "sale_id", "bucket"], "on_duplicate": "require_equal"},
+    "bucket": {"column": "bucket", "unit": "bucket_id"},
+    "metrics": [{"id": "amount", "kind": "value", "column": "amount", "aggregate": "sum", "feature_type": "value_basic", "profile": "default"}]
+  }]
+}

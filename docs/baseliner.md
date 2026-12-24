@@ -121,7 +121,7 @@ INTO mysql.baseline;
 
 `mode=snapshot` 读完约定范围后结束。`mode=poll` 通过[异步 Batch](sql-workflow.md#任务类型与结束方式)运行，需要两段托管出口。每个数据集必须能提供同一代来源身份、已提交位置、已关闭时间桶和仍可读取的历史范围。仅有时间戳列、不断插入新行或读到一次空结果，都无法证明前面时段的数据已经到齐。
 
-当前内置的 `npm.basic` 发布契约支持 SQLite、MySQL、PostgreSQL 和 ClickHouse 中有发布记录的 IPv4、IPv6 历史关系。执行进程需加载 `libflowsql_npm_metadata.so`。输入无需登记为托管数据集。仅有普通表或窗口写入成功记录时，请使用有限快照。
+当前内置的 `npm.basic` 发布契约支持 SQLite、MySQL、PostgreSQL 和 ClickHouse 中有发布记录的 IPv4、IPv6 历史关系。执行进程需加载 `libflowsql_npm_metadata.so`。输入无需登记为托管数据集。非网络指标也可使用 PostgreSQL [门店结算生产者](retail-metrics.md)，加载 `libflowsql_retail_metrics.so` 并选择 `retail.settled` 契约。仅有普通表或窗口写入成功记录时，请使用有限快照。
 
 将[上面的网络指标示例](#从网络指标建立基线)用于持续轮询时，按以下步骤调整配置。
 
